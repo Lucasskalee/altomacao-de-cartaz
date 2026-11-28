@@ -9,8 +9,10 @@ const SHORTCUT_GROUPS: ShortcutGroup[] = [
   {
     title: 'Editor de Cartazes',
     items: [
-      { keys: ['Alt', 'P'], description: 'Imprimir o cartaz atual (ou selecionados na aba ativa)' },
+      { keys: ['Ctrl', 'O'], description: 'Abrir pasta/arquivo PSD de referência para editar' },
+      { keys: ['Ctrl', 'P'], description: 'Imprimir o cartaz atual no Editor com o formato selecionado (ou Alt+P)' },
       { keys: ['Ctrl', 'S'], description: 'Salvar alterações no cartaz atual' },
+      { keys: ['Ctrl', 'Shift', 'S'], description: 'Salvar Como (criar nova cópia com outro nome)' },
       { keys: ['G'], description: 'Ativar ou ocultar a grade de alinhamento na prévia' },
       { keys: ['Alt', '→'], description: 'Salvar e ir para o próximo item na edição em lote' },
       { keys: ['Alt', '←'], description: 'Voltar ao item anterior na edição em lote' },
@@ -30,6 +32,7 @@ const SHORTCUT_GROUPS: ShortcutGroup[] = [
   {
     title: 'Pastas de Oferta & Biblioteca',
     items: [
+      { keys: ['Ctrl', 'O'], description: 'Abrir PSD de referência direto no Editor (em Meus Cartazes)' },
       { keys: ['Arrastar'], description: 'Desenhar caixa azul para selecionar múltiplos cartazes (Ctrl/Shift soma)' },
       { keys: ['Shift', 'Clique'], description: 'Selecionar intervalo contínuo de produtos na Pasta de Ofertas' },
       { keys: ['Alt', 'P'], description: 'Imprimir os produtos selecionados na Pasta de Ofertas' },

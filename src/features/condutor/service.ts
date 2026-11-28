@@ -12,6 +12,38 @@ import type {
   ConductorScannedEntry,
   ConductorSourceType,
 } from './types';
+import type { PosterFormatConfig } from '../formatos/types';
+
+export interface ConductorBatchEntry {
+  cartaz: Cartaz;
+  path: string;
+  copies?: number;
+  formatConfig?: PosterFormatConfig;
+}
+
+export function applyFormatConfigToQueueItem(
+  item: ConductorQueueItem,
+  formatConfig?: PosterFormatConfig
+): ConductorQueueItem {
+  if (!formatConfig) return item;
+  const paper = formatConfig.paper;
+  const orientation = paper === 'expositor-a3-2x2' ? 'portrait' : formatConfig.orientation;
+  const isCustom = paper === 'custom';
+  const customWidthMm = isCustom
+    ? Math.max(50, Math.min(2000, Math.round(Number(formatConfig.customWidthMm) || 148)))
+    : undefined;
+  const customHeightMm = isCustom
+    ? Math.max(50, Math.min(2000, Math.round(Number(formatConfig.customHeightMm) || 210)))
+    : undefined;
+
+  return {
+    ...item,
+    paperFormat: paper,
+    orientation,
+    customWidthMm,
+    customHeightMm,
+  };
+}
 
 export function normalizeConductorPath(p: string): string {
   if (!p) return '';
@@ -74,13 +106,14 @@ export function createQueueItemFromFilePath(
 export function createQueueItemFromCartaz(
   cartaz: Cartaz,
   path: string,
-  sourceType: ConductorSourceType = 'library'
+  sourceType: ConductorSourceType = 'library',
+  formatConfig?: PosterFormatConfig
 ): ConductorQueueItem {
   const poster = posterFromDocument(cartaz);
   const p = cartaz.product;
   const priceFormatted = formatCentsBr(p.priceCents);
 
-  return {
+  const baseItem: ConductorQueueItem = {
     id: `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`,
     name: p.name || 'CARTAZ',
     detail: p.complement || '',
@@ -101,6 +134,68 @@ export function createQueueItemFromCartaz(
     orientation: (cartaz.layout?.orientation as any) || 'portrait',
     createdAt: cartaz.metadata?.createdAt ? Date.parse(cartaz.metadata.createdAt) : Date.now(),
   };
+
+  return applyFormatConfigToQueueItem(baseItem, formatConfig);
+}
+
+/**
+ * Merges a batch of cartazes into the PrintConductor queue.
+ * - New paths are added with the user-defined formatConfig (if provided) or the cartaz's own layout format.
+ * - Already queued paths have their format (and copies, if specified) updated when a formatConfig is provided.
+ */
+export function mergeBatchEntriesIntoConductorQueue(
+  currentQueue: ConductorQueueItem[],
+  entries: ConductorBatchEntry[],
+  defaultFormatConfig?: PosterFormatConfig
+): {
+  nextQueue: ConductorQueueItem[];
+  addedCount: number;
+  updatedCount: number;
+} {
+  const nextQueue = [...currentQueue];
+  let addedCount = 0;
+  let updatedCount = 0;
+
+  for (const entry of entries) {
+    const effectiveFormat = entry.formatConfig ?? defaultFormatConfig;
+    const safeCopies =
+      entry.copies !== undefined && Number.isFinite(entry.copies)
+        ? Math.max(1, Math.min(999, Math.floor(entry.copies)))
+        : undefined;
+
+    const existing = findDuplicateInQueue(nextQueue, entry.path);
+    if (existing) {
+      if (effectiveFormat || safeCopies !== undefined) {
+        const idx = nextQueue.findIndex(it => it.id === existing.id);
+        if (idx !== -1) {
+          let updated = applyFormatConfigToQueueItem(nextQueue[idx], effectiveFormat);
+          if (safeCopies !== undefined) {
+            updated = { ...updated, copies: safeCopies };
+          }
+          const changed =
+            updated.paperFormat !== nextQueue[idx].paperFormat ||
+            updated.orientation !== nextQueue[idx].orientation ||
+            updated.customWidthMm !== nextQueue[idx].customWidthMm ||
+            updated.customHeightMm !== nextQueue[idx].customHeightMm ||
+            updated.copies !== nextQueue[idx].copies;
+          if (changed) {
+            nextQueue[idx] = updated;
+            updatedCount++;
+          }
+        }
+      }
+      continue;
+    }
+
+    const item = createQueueItemFromCartaz(entry.cartaz, entry.path, 'library', effectiveFormat);
+    if (safeCopies !== undefined) {
+      item.copies = safeCopies;
+    }
+    nextQueue.push(item);
+    addedCount++;
+  }
+
+  return { nextQueue, addedCount, updatedCount };
 }
 
 export function createQueueItemFromPoster(

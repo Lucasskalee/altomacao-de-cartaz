@@ -1555,6 +1555,119 @@ test('Fidelidade de fonte Arial Regular (ArialMT) em Complemento/Categoria: mant
   }
 });
 
+test('atalho Ctrl+O: isOpenReferencePsdShortcut ativa apenas em Editor de Cartazes e Meus Cartazes', async () => {
+  const { isOpenReferencePsdShortcut } = await import('../src/features/cartazes/keyboard');
+  const fs = await import('node:fs');
+
+  // Ativa com Ctrl+O e Cmd+O nas duas abas esperadas (editor e library)
+  assert.equal(
+    isOpenReferencePsdShortcut({ key: 'o', ctrlKey: true, metaKey: false, altKey: false, shiftKey: false }, 'editor'),
+    true
+  );
+  assert.equal(
+    isOpenReferencePsdShortcut({ key: 'O', ctrlKey: true, metaKey: false, altKey: false, shiftKey: false }, 'library'),
+    true
+  );
+  assert.equal(
+    isOpenReferencePsdShortcut({ key: 'o', ctrlKey: false, metaKey: true, altKey: false, shiftKey: false }, 'library'),
+    true
+  );
+
+  // Não dispara em outras abas nem com modificadores extras ou sem Ctrl/Cmd
+  assert.equal(
+    isOpenReferencePsdShortcut({ key: 'o', ctrlKey: true, metaKey: false, altKey: false, shiftKey: false }, 'offers'),
+    false
+  );
+  assert.equal(
+    isOpenReferencePsdShortcut({ key: 'o', ctrlKey: true, metaKey: false, altKey: false, shiftKey: false }, 'conductor'),
+    false
+  );
+  assert.equal(
+    isOpenReferencePsdShortcut({ key: 'o', ctrlKey: true, metaKey: false, altKey: false, shiftKey: true }, 'editor'),
+    false
+  );
+  assert.equal(
+    isOpenReferencePsdShortcut({ key: 'o', ctrlKey: false, metaKey: false, altKey: false, shiftKey: false }, 'editor'),
+    false
+  );
+
+  // Garante que App.tsx conecta o atalho Ctrl+O ao fluxo openReferencePsdInEditor
+  const appSource = fs.readFileSync('src/App.tsx', 'utf-8');
+  assert.ok(appSource.includes('isOpenReferencePsdShortcut(e, section)'));
+  assert.ok(appSource.includes('openReferencePsdInEditor'));
+});
+
+test('layout fixo do sidebar: sk-sidebar usa position fixed 100vh com z-index elevado sem alterar a largura de sk-main-content', async () => {
+  const fs = await import('node:fs');
+  const css = fs.readFileSync('src/styles.css', 'utf-8');
+  const appSource = fs.readFileSync('src/App.tsx', 'utf-8');
+
+  // App.tsx mantém labels sempre montados para transição suave e expõe estado no contêiner
+  assert.ok(appSource.includes('data-sidebar-collapsed={sidebarCollapsed ? \'true\' : \'false\'}'));
+  assert.ok(appSource.includes('aria-expanded={!sidebarCollapsed}'));
+  assert.ok(appSource.includes('<span className="sk-sidebar-label">Editor de Cartazes</span>'));
+
+  // CSS garante sk-sidebar fixed, height: 100vh, z-index elevado (>= 50)
+  const sidebarBlock = css.match(/\.sk-sidebar\s*\{[\s\S]*?\}/)?.[0] ?? '';
+  assert.ok(sidebarBlock.includes('position: fixed;'), 'sk-sidebar deve ter position: fixed');
+  assert.ok(sidebarBlock.includes('height: 100vh;'), 'sk-sidebar deve ter height: 100vh');
+  const zIndexMatch = sidebarBlock.match(/z-index:\s*(\d+)/);
+  assert.ok(zIndexMatch && Number(zIndexMatch[1]) >= 50, 'sk-sidebar deve possuir z-index elevado');
+  assert.ok(sidebarBlock.includes('transition:'), 'sk-sidebar deve ter transição suave de colapso');
+
+  // sk-main-content tem scroll vertical independente e largura constante baseada no rail colapsado
+  const mainBlock = css.match(/\.sk-main-content\s*\{[\s\S]*?\}/)?.[0] ?? '';
+  assert.ok(mainBlock.includes('overflow-y: auto'), 'sk-main-content deve ter scroll vertical independente');
+  assert.ok(
+    mainBlock.includes('var(--sk-sidebar-collapsed-width, 64px)'),
+    'sk-main-content deve manter largura e deslocamento constantes independentemente do estado do sidebar'
+  );
+  assert.ok(
+    !css.includes('.sidebar-collapsed .sk-main-content'),
+    'Colapso do sidebar não deve alterar a largura do conteúdo principal'
+  );
+});
+
+test('atalhos Salvar (Ctrl+S) e Salvar Como (Ctrl+Shift+S) e botões abaixo da prévia', async () => {
+  const { getEditorSaveShortcutAction } = await import('../src/features/cartazes/keyboard');
+  const fs = await import('node:fs');
+
+  // Ctrl+S / Cmd+S -> save; Ctrl+Shift+S / Cmd+Shift+S -> save-as
+  assert.equal(
+    getEditorSaveShortcutAction({ key: 's', ctrlKey: true, metaKey: false, altKey: false, shiftKey: false }, 'editor'),
+    'save'
+  );
+  assert.equal(
+    getEditorSaveShortcutAction({ key: 'S', ctrlKey: true, metaKey: false, altKey: false, shiftKey: true }, 'editor'),
+    'save-as'
+  );
+  assert.equal(
+    getEditorSaveShortcutAction({ key: 's', ctrlKey: false, metaKey: true, altKey: false, shiftKey: true }, 'editor'),
+    'save-as'
+  );
+
+  // Ignora fora do editor ou com Alt pressionado
+  assert.equal(
+    getEditorSaveShortcutAction({ key: 's', ctrlKey: true, metaKey: false, altKey: false, shiftKey: true }, 'library'),
+    null
+  );
+  assert.equal(
+    getEditorSaveShortcutAction({ key: 's', ctrlKey: true, metaKey: false, altKey: true, shiftKey: true }, 'editor'),
+    null
+  );
+
+  const appSource = fs.readFileSync('src/App.tsx', 'utf-8');
+  assert.ok(appSource.includes('getEditorSaveShortcutAction(e, section)'));
+  assert.ok(appSource.includes('sk-preview-save-bar'));
+  assert.ok(appSource.includes('data-shortcut-tip="Atalho: Ctrl+Shift+S"'));
+  assert.ok(appSource.includes('data-shortcut-tip="Atalho: Ctrl+S"'));
+
+  const modalSource = fs.readFileSync('src/components/common/ShortcutsModal.tsx', 'utf-8');
+  assert.ok(modalSource.includes("keys: ['Ctrl', 'Shift', 'S']"));
+});
+
+
+
 
 
 

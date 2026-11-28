@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   getFormatDimensionsMm,
   getFormatLabel,
@@ -197,3 +199,45 @@ test('Transparência PSD: prévia e miniaturas compõem sobre branco (#FFFFFF) s
     }
   }
 });
+
+test('Editor de Cartazes: formatação de impressão centraliza A6/A5 sem fallback A5 fixo e sincroniza Ctrl+P/afterprint', () => {
+  // 1. Verifica CSS dinâmico gerado por applyDynamicPrintStyles no DOM de testes
+  if (typeof document !== 'undefined' && typeof document.getElementById === 'function') {
+    applyDynamicPrintStyles({ paper: 'A6', orientation: 'portrait', printerSheetA4: true });
+    let tag = document.getElementById('sk-dynamic-print-page-style');
+    assert.ok(tag);
+    assert.ok(tag.textContent?.includes('size: 210mm 297mm;'));
+    assert.ok(tag.textContent?.includes('width: 100% !important;'));
+    assert.ok(tag.textContent?.includes('height: auto !important;'));
+    assert.ok(tag.textContent?.includes('align-items: center !important;'));
+    assert.ok(tag.textContent?.includes('justify-content: flex-start !important;'));
+    assert.ok(tag.textContent?.includes('width: 105mm !important;'));
+    assert.ok(tag.textContent?.includes('height: 148mm !important;'));
+
+    applyDynamicPrintStyles({ paper: 'A6', orientation: 'portrait', printerSheetA4: false });
+    tag = document.getElementById('sk-dynamic-print-page-style');
+    assert.ok(tag);
+    assert.ok(tag.textContent?.includes('size: 105mm 148mm;'));
+    assert.ok(tag.textContent?.includes('width: 100% !important;'));
+    assert.ok(tag.textContent?.includes('min-width: 105mm !important;'));
+    assert.ok(tag.textContent?.includes('width: 105mm !important;'));
+    assert.ok(tag.textContent?.includes('height: 148mm !important;'));
+
+    removeDynamicPrintStyles();
+    assert.equal(document.getElementById('sk-dynamic-print-page-style'), null);
+  }
+
+  // 2. Garante que src/styles.css não force A5 (148mm!important) como fallback de impressão
+  const cssSource = fs.readFileSync(path.join(process.cwd(), 'src/styles.css'), 'utf8');
+  assert.equal(cssSource.includes('.print-only .poster{width:148mm!important'), false);
+  assert.equal(cssSource.includes('@page{size:A5 portrait'), false);
+  assert.ok(cssSource.includes('.sk-editor-print-card'));
+
+  // 3. Garante que src/App.tsx mantenha o estilo sincronizado, intercepte Ctrl+P, aguarde afterprint e exiba o painel de impressão no Editor
+  const appSource = fs.readFileSync(path.join(process.cwd(), 'src/App.tsx'), 'utf8');
+  assert.ok(appSource.includes('sk-editor-print-card'));
+  assert.ok(appSource.includes("window.addEventListener('beforeprint'"));
+  assert.ok(appSource.includes("window.addEventListener('afterprint'"));
+  assert.ok(appSource.includes("((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'p')"));
+});
+

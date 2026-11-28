@@ -75,6 +75,9 @@ import { analyzePsd, buildArtwork } from '../../features/psd/importer';
 import { formatCentsBr, splitCentsToParts } from '../../features/cartazes/presentation';
 import { fileName, priceToCents } from '../../features/cartazes/validation';
 import type { PaperFormat } from '../../features/cartazes/types';
+import type { Orientation, PaperSize, PosterFormatConfig } from '../../features/formatos/types';
+import { getFormatLabel } from '../../features/formatos/service';
+import type { ConductorBatchEntry } from '../../features/condutor/service';
 
 const PsdImport = lazy(() =>
   import('../library/PsdImport').then(module => ({ default: module.PsdImport }))
@@ -175,6 +178,89 @@ export function selectExportCandidates(
   return candidates;
 }
 
+export type OfferConductorBatchOptions = {
+  useOriginalFormat: boolean;
+  formatConfig: PosterFormatConfig;
+  overrideCopies?: number | null;
+};
+
+export function normalizeOfferConductorFormatConfig(config: PosterFormatConfig): PosterFormatConfig {
+  const paper = config.paper;
+  const orientation: Orientation = paper === 'expositor-a3-2x2' ? 'portrait' : config.orientation;
+  if (paper === 'custom') {
+    const customWidthMm = Math.max(50, Math.min(2000, Math.round(Number(config.customWidthMm) || 148)));
+    const customHeightMm = Math.max(50, Math.min(2000, Math.round(Number(config.customHeightMm) || 210)));
+    return { paper, orientation, customWidthMm, customHeightMm };
+  }
+  return { paper, orientation };
+}
+
+/**
+ * Builds deduplicated PrintConductor batch entries from selected OfferFolders items,
+ * applying either a user-defined PosterFormatConfig across the batch or preserving
+ * each poster's original saved format.
+ */
+export function buildOfferConductorBatchEntries(
+  views: CampaignMatchView[],
+  selectedItemIds: Set<string>,
+  options: OfferConductorBatchOptions
+): {
+  entries: ConductorBatchEntry[];
+  skippedWithoutPoster: number;
+  totalCopies: number;
+  appliedFormatConfig?: PosterFormatConfig;
+} {
+  const appliedFormatConfig = options.useOriginalFormat
+    ? undefined
+    : normalizeOfferConductorFormatConfig(options.formatConfig);
+  const overrideCopies =
+    options.overrideCopies !== undefined &&
+    options.overrideCopies !== null &&
+    Number.isFinite(options.overrideCopies) &&
+    options.overrideCopies >= 1
+      ? Math.max(1, Math.min(999, Math.floor(options.overrideCopies)))
+      : null;
+
+  const entries: ConductorBatchEntry[] = [];
+  const seenPaths = new Set<string>();
+  let skippedWithoutPoster = 0;
+  let totalCopies = 0;
+
+  for (const v of views) {
+    if (!selectedItemIds.has(v.item.id)) continue;
+    let addedForItem = 0;
+    for (const m of v.matchedPosters) {
+      const doc = m.scheduledDocument || m.libraryCartaz?.document;
+      if (!doc) continue;
+      const normPath = m.state.cartazPath.replace(/\//g, '\\').toLocaleLowerCase('en-US');
+      if (seenPaths.has(normPath)) {
+        addedForItem++;
+        continue;
+      }
+      seenPaths.add(normPath);
+      const copies = overrideCopies ?? Math.max(1, Math.floor(m.state.copies || 1));
+      entries.push({
+        cartaz: doc,
+        path: m.state.cartazPath,
+        copies,
+        formatConfig: appliedFormatConfig,
+      });
+      totalCopies += copies;
+      addedForItem++;
+    }
+    if (addedForItem === 0) {
+      skippedWithoutPoster++;
+    }
+  }
+
+  return {
+    entries,
+    skippedWithoutPoster,
+    totalCopies,
+    appliedFormatConfig,
+  };
+}
+
 type Props = {
   libraryData: LibraryData | null;
   run: (action: () => Promise<void>) => void;
@@ -183,7 +269,8 @@ type Props = {
   onRefreshLibrary?: () => Promise<void>;
   isActive?: boolean;
   onAddToConductor?: (cartaz: Cartaz, path: string) => void;
-  onAddBatchToConductor?: (entries: { cartaz: Cartaz; path: string; copies?: number }[]) => number;
+  onAddBatchToConductor?: (entries: ConductorBatchEntry[], formatConfig?: PosterFormatConfig) => number;
+  onOpenConductor?: () => void;
   onStartBatchEdit?: (items: BatchEditItem[]) => Promise<void>;
   requestConfirmation?: (request: ConfirmDialogRequest) => Promise<boolean>;
   selectedItemIds?: Set<string>;
@@ -217,6 +304,7 @@ export function OfferFolders({
   isActive = true,
   onAddToConductor,
   onAddBatchToConductor,
+  onOpenConductor,
   onStartBatchEdit,
   requestConfirmation,
   selectedItemIds: controlledSelectedItemIds,
@@ -348,6 +436,29 @@ export function OfferFolders({
     candidateCount: number;
     errors: string[];
   } | null>(null);
+
+  // Envio em lote para o Condutor de Impressão com formato definido pelo usuário
+  const [showConductorBatchModal, setShowConductorBatchModal] = useState(false);
+  const [conductorUseOriginalFormat, setConductorUseOriginalFormat] = useState(false);
+  const [conductorBatchPaper, setConductorBatchPaper] = useState<PaperSize>('A5');
+  const [conductorBatchOrientation, setConductorBatchOrientation] = useState<Orientation>('portrait');
+  const [conductorCustomWidthMm, setConductorCustomWidthMm] = useState('148');
+  const [conductorCustomHeightMm, setConductorCustomHeightMm] = useState('210');
+  const [conductorOverrideCopiesEnabled, setConductorOverrideCopiesEnabled] = useState(false);
+  const [conductorOverrideCopies, setConductorOverrideCopies] = useState(1);
+  const [conductorOpenAfterSend, setConductorOpenAfterSend] = useState(false);
+
+  useEffect(() => {
+    if (!showConductorBatchModal) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setShowConductorBatchModal(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showConductorBatchModal]);
 
   const libraryIndex = useMemo(() => indexCartazes(libraryData?.entries ?? []), [libraryData]);
 
@@ -1433,26 +1544,62 @@ export function OfferFolders({
     onPrintBatch(queue, { formatConfig: { paper: targetPaper, orientation: 'portrait' } });
   };
 
-  const handleSendSelectedToConductor = () => {
+  const conductorBatchFormatConfig = useMemo<PosterFormatConfig>(
+    () =>
+      normalizeOfferConductorFormatConfig({
+        paper: conductorBatchPaper,
+        orientation: conductorBatchOrientation,
+        customWidthMm: Number(conductorCustomWidthMm) || 148,
+        customHeightMm: Number(conductorCustomHeightMm) || 210,
+      }),
+    [conductorBatchPaper, conductorBatchOrientation, conductorCustomWidthMm, conductorCustomHeightMm]
+  );
+
+  const conductorBatchPreview = useMemo(
+    () =>
+      buildOfferConductorBatchEntries(matchViews, selectedItemIds, {
+        useOriginalFormat: conductorUseOriginalFormat,
+        formatConfig: conductorBatchFormatConfig,
+        overrideCopies: conductorOverrideCopiesEnabled ? conductorOverrideCopies : null,
+      }),
+    [
+      matchViews,
+      selectedItemIds,
+      conductorUseOriginalFormat,
+      conductorBatchFormatConfig,
+      conductorOverrideCopiesEnabled,
+      conductorOverrideCopies,
+    ]
+  );
+
+  const handleOpenSendToConductorModal = () => {
     if ((!onAddBatchToConductor && !onAddToConductor) || selectedViews.length === 0) return;
-    const entries: { cartaz: Cartaz; path: string; copies?: number }[] = [];
-    for (const v of selectedViews) {
-      for (const m of v.matchedPosters) {
-        const doc = m.scheduledDocument || m.libraryCartaz?.document;
-        if (doc) {
-          entries.push({ cartaz: doc, path: m.state.cartazPath, copies: m.state.copies });
-        }
+    if (formatTab !== 'todos') {
+      const tabPaper: PaperSize = formatTab === 'A5-flv' ? 'A5' : formatTab;
+      setConductorBatchPaper(tabPaper);
+      if (tabPaper === 'expositor-a3-2x2') {
+        setConductorBatchOrientation('portrait');
       }
     }
-    if (entries.length === 0) return;
+    setShowConductorBatchModal(true);
+  };
+
+  const handleConfirmSendSelectedToConductor = () => {
+    if ((!onAddBatchToConductor && !onAddToConductor) || conductorBatchPreview.entries.length === 0) {
+      return;
+    }
     if (onAddBatchToConductor) {
-      onAddBatchToConductor(entries);
+      onAddBatchToConductor(conductorBatchPreview.entries, conductorBatchPreview.appliedFormatConfig);
     } else if (onAddToConductor) {
-      for (const entry of entries) {
+      for (const entry of conductorBatchPreview.entries) {
         onAddToConductor(entry.cartaz, entry.path);
       }
     }
+    setShowConductorBatchModal(false);
     setSelectedItemIds(new Set());
+    if (conductorOpenAfterSend && onOpenConductor) {
+      onOpenConductor();
+    }
   };
 
   const handleOpenExportSelected = () => {
@@ -3598,10 +3745,10 @@ export function OfferFolders({
                             type="button"
                             className="editor-btn primary"
                             disabled={selectedLinkedPosterCount === 0}
-                            onClick={handleSendSelectedToConductor}
-                            title="Adicionar os cartazes selecionados à Fila de Impressão (Condutor)"
+                            onClick={handleOpenSendToConductorModal}
+                            title="Escolher formato e enviar os cartazes selecionados em lote para o Condutor de Impressão"
                           >
-                            Adicionar à Fila de Impressão ({selectedLinkedPosterCount})
+                            Enviar ao Condutor ({selectedLinkedPosterCount})
                           </button>
                         )}
                         <button
@@ -4458,6 +4605,243 @@ export function OfferFolders({
                 onClick={() => setShowExportModal(false)}
               >
                 Fechar
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {/* Modal de Envio em Lote para o Condutor de Impressão com Formato Definido */}
+      {showConductorBatchModal && (
+        <div
+          className="modal-backdrop"
+          onMouseDown={e => {
+            if (e.target === e.currentTarget) setShowConductorBatchModal(false);
+          }}
+        >
+          <section
+            className="panel modal sk-conductor-batch-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="sk-conductor-batch-title"
+          >
+            <div className="sk-conductor-batch-header">
+              <div>
+                <h2 id="sk-conductor-batch-title">Enviar em Lote para o Condutor de Impressão</h2>
+                <p>
+                  Defina o formato de papel e a orientação que serão aplicados aos itens selecionados ao entrar na fila do Condutor.
+                </p>
+              </div>
+              <button
+                type="button"
+                className="editor-btn subtle"
+                onClick={() => setShowConductorBatchModal(false)}
+                aria-label="Fechar janela de envio ao Condutor"
+              >
+                Fechar
+              </button>
+            </div>
+
+            <div className="sk-conductor-batch-summary">
+              <div className="sk-conductor-batch-stat">
+                <span>Itens selecionados</span>
+                <strong className="sk-tabular">{selectedItemIds.size}</strong>
+              </div>
+              <div className="sk-conductor-batch-stat">
+                <span>Cartazes prontos</span>
+                <strong className="sk-tabular">{conductorBatchPreview.entries.length}</strong>
+              </div>
+              <div className="sk-conductor-batch-stat">
+                <span>Total de cópias</span>
+                <strong className="sk-tabular">{conductorBatchPreview.totalCopies}</strong>
+              </div>
+              <div className="sk-conductor-batch-stat sk-conductor-batch-stat-wide">
+                <span>Formato aplicado</span>
+                <strong>
+                  {conductorUseOriginalFormat
+                    ? 'Formato individual de cada cartaz'
+                    : getFormatLabel(conductorBatchFormatConfig)}
+                </strong>
+              </div>
+            </div>
+
+            {conductorBatchPreview.skippedWithoutPoster > 0 && (
+              <div className="sk-conductor-batch-warning" role="status">
+                {conductorBatchPreview.skippedWithoutPoster}{' '}
+                {conductorBatchPreview.skippedWithoutPoster === 1
+                  ? 'produto selecionado não possui cartaz vinculado e será ignorado.'
+                  : 'produtos selecionados não possuem cartaz vinculado e serão ignorados.'}
+              </div>
+            )}
+
+            <fieldset className="sk-conductor-batch-fieldset">
+              <legend>Configuração de Formato do Lote</legend>
+
+              <div className="sk-format-mode-row">
+                <label className={`sk-format-mode-option ${!conductorUseOriginalFormat ? 'is-active' : ''}`}>
+                  <input
+                    type="radio"
+                    name="conductorFormatMode"
+                    checked={!conductorUseOriginalFormat}
+                    onChange={() => setConductorUseOriginalFormat(false)}
+                  />
+                  <div>
+                    <strong>Definir formato único para todo o lote</strong>
+                    <span>Aplica o papel e a orientação escolhidos abaixo em todos os itens enviados.</span>
+                  </div>
+                </label>
+                <label className={`sk-format-mode-option ${conductorUseOriginalFormat ? 'is-active' : ''}`}>
+                  <input
+                    type="radio"
+                    name="conductorFormatMode"
+                    checked={conductorUseOriginalFormat}
+                    onChange={() => setConductorUseOriginalFormat(true)}
+                  />
+                  <div>
+                    <strong>Manter formato original de cada cartaz</strong>
+                    <span>Preserva o tamanho salvo individualmente em cada arquivo .skcartaz.</span>
+                  </div>
+                </label>
+              </div>
+
+              {!conductorUseOriginalFormat && (
+                <div className="sk-format-config-body">
+                  <div className="sk-format-field">
+                    <span className="sk-format-field-label">Tamanho do Papel</span>
+                    <div className="sk-format-paper-grid" role="group" aria-label="Tamanho do papel do lote">
+                      {(
+                        [
+                          { id: 'A6', label: 'A6', dims: '105 × 148 mm' },
+                          { id: 'A5', label: 'A5', dims: '148 × 210 mm' },
+                          { id: 'A4', label: 'A4', dims: '210 × 297 mm' },
+                          { id: 'A3', label: 'A3', dims: '297 × 420 mm' },
+                          { id: 'expositor-a3-2x2', label: 'Expositor 2×2', dims: '594 × 840 mm' },
+                          { id: 'custom', label: 'Personalizado', dims: 'mm × mm' },
+                        ] as { id: PaperSize; label: string; dims: string }[]
+                      ).map(opt => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          className={`sk-format-paper-card ${conductorBatchPaper === opt.id ? 'is-selected' : ''}`}
+                          onClick={() => {
+                            setConductorBatchPaper(opt.id);
+                            if (opt.id === 'expositor-a3-2x2') {
+                              setConductorBatchOrientation('portrait');
+                            }
+                          }}
+                        >
+                          <strong>{opt.label}</strong>
+                          <span>{opt.dims}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="sk-format-field">
+                    <span className="sk-format-field-label">Orientação</span>
+                    <div className="sk-format-orient-row" role="group" aria-label="Orientação do papel">
+                      <button
+                        type="button"
+                        className={`editor-btn ${conductorBatchOrientation === 'portrait' ? 'primary' : 'subtle'}`}
+                        onClick={() => setConductorBatchOrientation('portrait')}
+                      >
+                        ↕ Vertical (Retrato)
+                      </button>
+                      <button
+                        type="button"
+                        className={`editor-btn ${conductorBatchOrientation === 'landscape' ? 'primary' : 'subtle'}`}
+                        disabled={conductorBatchPaper === 'expositor-a3-2x2'}
+                        onClick={() => setConductorBatchOrientation('landscape')}
+                        title={
+                          conductorBatchPaper === 'expositor-a3-2x2'
+                            ? 'O Expositor A3 2×2 usa orientação vertical fixa'
+                            : 'Definir orientação horizontal (paisagem)'
+                        }
+                      >
+                        ↔ Horizontal (Paisagem)
+                      </button>
+                    </div>
+                  </div>
+
+                  {conductorBatchPaper === 'custom' && (
+                    <div className="sk-format-custom-grid">
+                      <label className="sk-format-custom-input">
+                        <span>Largura (mm)</span>
+                        <input
+                          type="number"
+                          className="editor-input sk-tabular"
+                          min={50}
+                          max={2000}
+                          value={conductorCustomWidthMm}
+                          onChange={e => setConductorCustomWidthMm(e.target.value)}
+                        />
+                      </label>
+                      <label className="sk-format-custom-input">
+                        <span>Altura (mm)</span>
+                        <input
+                          type="number"
+                          className="editor-input sk-tabular"
+                          min={50}
+                          max={2000}
+                          value={conductorCustomHeightMm}
+                          onChange={e => setConductorCustomHeightMm(e.target.value)}
+                        />
+                      </label>
+                    </div>
+                  )}
+                </div>
+              )}
+            </fieldset>
+
+            <div className="sk-conductor-batch-extras">
+              <label className="sk-conductor-check-row">
+                <input
+                  type="checkbox"
+                  checked={conductorOverrideCopiesEnabled}
+                  onChange={e => setConductorOverrideCopiesEnabled(e.target.checked)}
+                />
+                <span>Definir quantidade fixa de cópias para todos os itens</span>
+                {conductorOverrideCopiesEnabled && (
+                  <input
+                    type="number"
+                    className="editor-input sk-tabular sk-conductor-copies-input"
+                    min={1}
+                    max={999}
+                    value={conductorOverrideCopies}
+                    onChange={e => setConductorOverrideCopies(Math.max(1, Math.min(999, Number(e.target.value) || 1)))}
+                    aria-label="Quantidade fixa de cópias por item"
+                  />
+                )}
+              </label>
+
+              {onOpenConductor && (
+                <label className="sk-conductor-check-row">
+                  <input
+                    type="checkbox"
+                    checked={conductorOpenAfterSend}
+                    onChange={e => setConductorOpenAfterSend(e.target.checked)}
+                  />
+                  <span>Abrir a aba Condutor de Impressão automaticamente após enviar</span>
+                </label>
+              )}
+            </div>
+
+            <div className="sk-conductor-batch-footer">
+              <button
+                type="button"
+                className="editor-btn subtle"
+                onClick={() => setShowConductorBatchModal(false)}
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                className="editor-btn primary"
+                disabled={conductorBatchPreview.entries.length === 0}
+                onClick={handleConfirmSendSelectedToConductor}
+              >
+                Enviar {conductorBatchPreview.entries.length}{' '}
+                {conductorBatchPreview.entries.length === 1 ? 'cartaz' : 'cartazes'} ao Condutor
               </button>
             </div>
           </section>

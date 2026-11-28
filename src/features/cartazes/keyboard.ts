@@ -42,6 +42,37 @@ export function hasActiveModalDialog(): boolean {
   return Boolean(document.querySelector('[role="dialog"][aria-modal="true"], .modal-backdrop'));
 }
 
+export const OPEN_REFERENCE_PSD_SECTIONS = new Set(['editor', 'library']);
+
+/**
+ * Returns true when Ctrl+O (or Cmd+O) is pressed on the Editor ("Editor de Cartazes")
+ * or Library ("Meus Cartazes") tabs to open a PSD file as an editable reference.
+ */
+export function isOpenReferencePsdShortcut(
+  event: Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey'>,
+  section: string
+): boolean {
+  if (!OPEN_REFERENCE_PSD_SECTIONS.has(section)) return false;
+  if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return false;
+  return event.key.toLowerCase() === 'o';
+}
+
+export type EditorSaveShortcutAction = 'save' | 'save-as';
+
+/**
+ * Returns 'save' for Ctrl+S (or Cmd+S) and 'save-as' for Ctrl+Shift+S (or Cmd+Shift+S)
+ * when the user is on the Editor de Cartazes tab.
+ */
+export function getEditorSaveShortcutAction(
+  event: Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey'>,
+  section: string
+): EditorSaveShortcutAction | null {
+  if (section !== 'editor') return null;
+  if (!(event.ctrlKey || event.metaKey) || event.altKey) return null;
+  if (event.key.toLowerCase() !== 's') return null;
+  return event.shiftKey ? 'save-as' : 'save';
+}
+
 /**
  * Builds a clear, high-trust confirmation dialog request before permanently
  * deleting selected posters from disk / library.

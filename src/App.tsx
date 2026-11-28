@@ -25,7 +25,12 @@ import {
   repairInvertedPsdArtwork,
 } from './components/editor/importedRenderer';
 import { PrintConductor } from './components/condutor/PrintConductor';
-import { createQueueItemFromCartaz, createQueueItemFromPoster, findDuplicateInQueue } from './features/condutor/service';
+import {
+  createQueueItemFromCartaz,
+  createQueueItemFromPoster,
+  findDuplicateInQueue,
+  mergeBatchEntriesIntoConductorQueue,
+} from './features/condutor/service';
 import type { ConductorQueueItem } from './features/condutor/types';
 import { createDocument, serialize } from './features/cartazes/serialization';
 import type { PaperSize, Orientation, PosterFormatConfig } from './features/formatos/types';
@@ -55,6 +60,11 @@ import {
   type DebouncedAsyncSaver,
 } from './features/cartazes/asyncSave';
 import { useMarqueeSelection } from './hooks/useMarqueeSelection';
+import {
+  getEditorSaveShortcutAction,
+  hasActiveModalDialog,
+  isOpenReferencePsdShortcut,
+} from './features/cartazes/keyboard';
 
 export { useMarqueeSelection };
 
@@ -378,6 +388,38 @@ export default function App() {
     customHeightMm: editor.document.layout.customHeightMm,
     printerSheetA4,
   };
+  const activeFormatRef = useRef<PosterFormatConfig>(activeFormat);
+  activeFormatRef.current = activeFormat;
+  const batchPrintFormatRef = useRef<PosterFormatConfig | null>(batchPrintFormat);
+  batchPrintFormatRef.current = batchPrintFormat;
+  const activePrintCleanupRef = useRef<(() => void) | null>(null);
+
+  // Mantém a folha de estilo de impressão sempre sincronizada com o formato ativo do Editor
+  // (protege inclusive atalho nativo Ctrl+P / menu do navegador no WebView2).
+  useEffect(() => {
+    if (batchPrintFormat) return;
+    applyDynamicPrintStyles(activeFormat);
+  }, [
+    batchPrintFormat,
+    activeFormat.paper,
+    activeFormat.orientation,
+    activeFormat.customWidthMm,
+    activeFormat.customHeightMm,
+    activeFormat.printerSheetA4,
+  ]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onBeforePrint = () => {
+      applyDynamicPrintStyles(batchPrintFormatRef.current || activeFormatRef.current);
+    };
+    window.addEventListener('beforeprint', onBeforePrint);
+    return () => {
+      window.removeEventListener('beforeprint', onBeforePrint);
+      activePrintCleanupRef.current?.();
+      removeDynamicPrintStyles();
+    };
+  }, []);
 
   const handleSelectFormat = (paper: PaperSize, orientation: Orientation = 'portrait', customW?: number, customH?: number) => {
     editor.changeLayout({
@@ -490,12 +532,19 @@ export default function App() {
     }
   ) => {
     if (!posters || posters.length === 0) {
+      activePrintCleanupRef.current?.();
+      activePrintCleanupRef.current = null;
       setBatchPrintPosters(null);
       setBatchPrintFormat(null);
+      applyDynamicPrintStyles(activeFormatRef.current);
       return;
     }
 
-    const effectiveFormat = options?.formatConfig || activeFormat;
+    activePrintCleanupRef.current?.();
+    activePrintCleanupRef.current = null;
+
+    const effectiveFormat = options?.formatConfig || activeFormatRef.current;
+    batchPrintFormatRef.current = effectiveFormat;
     setBatchPrintFormat(effectiveFormat);
     applyDynamicPrintStyles(effectiveFormat);
 
@@ -537,17 +586,45 @@ export default function App() {
       options.onReadyToPrint();
     }
 
+    // No WebView2 (Windows), window.print() pode retornar antes de o diálogo de prévia terminar o layout.
+    // Mantemos o estilo dinâmico e o DOM de impressão ativos até o evento afterprint disparar.
+    let cleanedUp = false;
+    let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
+    const performCleanup = () => {
+      if (cleanedUp) return;
+      cleanedUp = true;
+      if (fallbackTimer) {
+        clearTimeout(fallbackTimer);
+        fallbackTimer = null;
+      }
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('afterprint', performCleanup);
+      }
+      if (activePrintCleanupRef.current === performCleanup) {
+        activePrintCleanupRef.current = null;
+      }
+      if (!options?.keepMountedUntilConfirmed) {
+        setBatchPrintPosters(null);
+        setBatchPrintFormat(null);
+        batchPrintFormatRef.current = null;
+        applyDynamicPrintStyles(activeFormatRef.current);
+      }
+    };
+
+    activePrintCleanupRef.current = performCleanup;
+    if (typeof window !== 'undefined') {
+      window.addEventListener('afterprint', performCleanup, { once: true });
+    }
+
     window.print();
 
     if (options?.onDialogClosed) {
       options.onDialogClosed();
     }
 
-    if (!options?.keepMountedUntilConfirmed) {
-      setBatchPrintPosters(null);
-      setBatchPrintFormat(null);
+    if (!cleanedUp && !options?.keepMountedUntilConfirmed) {
+      fallbackTimer = setTimeout(performCleanup, 120000);
     }
-    removeDynamicPrintStyles();
   };
   const run = (action: () => Promise<void>) => {
     if (locked.current) return;
@@ -753,6 +830,22 @@ export default function App() {
     }
   };
 
+  const openingReferencePsdRef = useRef(false);
+  const openReferencePsdInEditor = useCallback(async () => {
+    if (openingReferencePsdRef.current) return;
+    openingReferencePsdRef.current = true;
+    try {
+      if (await editor.openReferencePsd()) {
+        setBatchEditSession(null);
+        setSelectedPartKey(null);
+        setSection('editor');
+        setMessage('PSD de referência aberto no editor. Edite os campos ou camadas e salve ou exporte.');
+      }
+    } finally {
+      openingReferencePsdRef.current = false;
+    }
+  }, [editor]);
+
   // Global & Editor operator keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -772,13 +865,23 @@ export default function App() {
 
       if (showShortcutsModal) return;
 
+      if (!isSurgicalOpen && !hasActiveModalDialog() && isOpenReferencePsdShortcut(e, section)) {
+        e.preventDefault();
+        run(openReferencePsdInEditor);
+        return;
+      }
+
       if (section === 'editor' && !isSurgicalOpen) {
-        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        const saveShortcutAction = getEditorSaveShortcutAction(e, section);
+        if (saveShortcutAction) {
           e.preventDefault();
-          void save(false, false);
+          void save(saveShortcutAction === 'save-as', false);
           return;
         }
-        if (e.altKey && e.key.toLowerCase() === 'p') {
+        if (
+          (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'p') ||
+          ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'p')
+        ) {
           e.preventDefault();
           if (!priceWarning) {
             run(printActivePoster);
@@ -901,6 +1004,7 @@ export default function App() {
     linkedArtworkEdit,
     editor,
     activeFormat,
+    openReferencePsdInEditor,
   ]);
 
   const handleExportOrOpenPsd = async (openPhotoshop = false) => {
@@ -1181,17 +1285,25 @@ export default function App() {
       </div>
     </header>
 
-    <div className="sk-body-layout">
-      {/* Barra de Navegação Lateral Estilo Controle de Validade */}
-      <aside className={`sk-sidebar ${sidebarCollapsed ? 'collapsed' : ''}`} aria-label="Menu Lateral">
+    <div
+      className={`sk-body-layout ${sidebarCollapsed ? 'sidebar-collapsed' : 'sidebar-expanded'}`}
+      data-sidebar-collapsed={sidebarCollapsed ? 'true' : 'false'}
+    >
+      {/* Barra de Navegação Lateral Fixa (position: fixed, height: 100vh, z-index elevado) */}
+      <aside
+        className={`sk-sidebar ${sidebarCollapsed ? 'collapsed' : 'expanded'}`}
+        aria-label="Menu Lateral"
+        aria-expanded={!sidebarCollapsed}
+      >
         <div className="sk-sidebar-header">
-          {!sidebarCollapsed && <span className="sk-sidebar-title">NAVEGAÇÃO</span>}
+          <span className="sk-sidebar-title" aria-hidden={sidebarCollapsed}>NAVEGAÇÃO</span>
           <button
             type="button"
             className="sk-sidebar-toggle"
             onClick={toggleSidebar}
             title={sidebarCollapsed ? 'Expandir menu lateral' : 'Recolher menu lateral'}
             aria-label={sidebarCollapsed ? 'Expandir menu lateral' : 'Recolher menu lateral'}
+            aria-expanded={!sidebarCollapsed}
           >
             <svg viewBox="0 0 20 20" fill="currentColor" width="16" height="16">
               <path fillRule="evenodd" d="M3 5a1 1 0 011-1h12a1 1 0 110 2H4a1 1 0 01-1-1zM3 10a1 1 0 011-1h12a1 1 0 110 2H4a1 1 0 01-1-1zM3 15a1 1 0 011-1h6a1 1 0 110 2H4a1 1 0 01-1-1z" clipRule="evenodd" />
@@ -1212,7 +1324,7 @@ export default function App() {
                 <path d="M13.586 3.586a2 2 0 112.828 2.828l-.793.793-2.828-2.828.793-.793zM11.379 5.793L3 14.172V17h2.828l8.38-8.379-2.83-2.828z" />
               </svg>
             </div>
-            {!sidebarCollapsed && <span className="sk-sidebar-label">Editor de Cartazes</span>}
+            <span className="sk-sidebar-label">Editor de Cartazes</span>
           </button>
 
           <button
@@ -1227,7 +1339,7 @@ export default function App() {
                 <path d="M2 6a2 2 0 012-2h5l2 2h5a2 2 0 012 2v6a2 2 0 01-2 2H4a2 2 0 01-2-2V6z" />
               </svg>
             </div>
-            {!sidebarCollapsed && <span className="sk-sidebar-label">Meus Cartazes</span>}
+            <span className="sk-sidebar-label">Meus Cartazes</span>
           </button>
 
           <button
@@ -1242,7 +1354,7 @@ export default function App() {
                 <path fillRule="evenodd" d="M3 17a1 1 0 011-1h12a1 1 0 110 2H4a1 1 0 01-1-1zm3.293-7.707a1 1 0 011.414 0L9 10.586V3a1 1 0 112 0v7.586l1.293-1.293a1 1 0 111.414 1.414l-3 3a1 1 0 01-1.414 0l-3-3a1 1 0 010-1.414z" clipRule="evenodd" />
               </svg>
             </div>
-            {!sidebarCollapsed && <span className="sk-sidebar-label">Importação de Preços</span>}
+            <span className="sk-sidebar-label">Importação de Preços</span>
           </button>
 
           <button
@@ -1257,7 +1369,7 @@ export default function App() {
                 <path fillRule="evenodd" d="M17.707 9.293a1 1 0 010 1.414l-7 7a1 1 0 01-1.414 0l-7-7A.997.997 0 012 10V5a3 3 0 013-3h5c.266 0 .52.105.707.293l7 7zM5 6a1 1 0 100-2 1 1 0 000 2z" clipRule="evenodd" />
               </svg>
             </div>
-            {!sidebarCollapsed && <span className="sk-sidebar-label">Pastas de Ofertas</span>}
+            <span className="sk-sidebar-label">Pastas de Ofertas</span>
           </button>
 
           <button
@@ -1272,7 +1384,7 @@ export default function App() {
                 <path fillRule="evenodd" d="M4 4a2 2 0 012-2h4.586A2 2 0 0112 2.586L15.414 6A2 2 0 0116 7.414V16a2 2 0 01-2 2H6a2 2 0 01-2-2V4zm2 6a1 1 0 011-1h6a1 1 0 110 2H7a1 1 0 01-1-1zm1 3a1 1 0 100 2h6a1 1 0 100-2H7z" clipRule="evenodd" />
               </svg>
             </div>
-            {!sidebarCollapsed && <span className="sk-sidebar-label">Criar Cartaz Scantech</span>}
+            <span className="sk-sidebar-label">Criar Cartaz Scantech</span>
           </button>
 
           <button
@@ -1287,7 +1399,7 @@ export default function App() {
                 <path fillRule="evenodd" d="M5 4v3H4a2 2 0 00-2 2v3a2 2 0 002 2h1v2a2 2 0 002 2h6a2 2 0 002-2v-2h1a2 2 0 002-2V9a2 2 0 00-2-2h-1V4a2 2 0 00-2-2H7a2 2 0 00-2 2zm8 0H7v3h6V4zm0 8H7v4h6v-4z" clipRule="evenodd" />
               </svg>
             </div>
-            {!sidebarCollapsed && <span className="sk-sidebar-label">Condutor de Impressão</span>}
+            <span className="sk-sidebar-label">Condutor de Impressão</span>
             {conductorQueue.length > 0 && (
               <span className="sk-sidebar-badge">{conductorQueue.length}</span>
             )}
@@ -1378,11 +1490,8 @@ export default function App() {
             <button
               type="button"
               className="editor-btn subtle"
-              onClick={() => run(async () => {
-                if (await editor.openReferencePsd()) {
-                  setMessage('Modelo PSD carregado. Edite os campos e salve o novo cartaz.');
-                }
-              })}
+              onClick={() => run(openReferencePsdInEditor)}
+              title="Abrir pasta/arquivo PSD de referência para editar (Ctrl+O)"
             >
               Novo de PSD
             </button>
@@ -1392,17 +1501,19 @@ export default function App() {
             </button>
             <button
               type="button"
-              className="editor-btn primary"
+              className="editor-btn primary sk-has-shortcut-tip"
               onClick={() => { void save(false, false); }}
               title="Salvar cartaz sem travar o editor (Ctrl+S)"
+              data-shortcut-tip="Atalho: Ctrl+S"
             >
               {asyncSaveState.phase === 'saving' ? 'Salvando…' : 'Salvar'}
             </button>
             <button
               type="button"
-              className="editor-btn subtle"
+              className="editor-btn subtle sk-has-shortcut-tip"
               onClick={() => { void save(true, false); }}
-              title="Salvar uma cópia com outro nome"
+              title="Salvar uma cópia com outro nome (Ctrl+Shift+S)"
+              data-shortcut-tip="Atalho: Ctrl+Shift+S"
             >
               Salvar Como
             </button>
@@ -1886,12 +1997,91 @@ export default function App() {
                 </div>
               )}
 
+              <div className="sk-editor-print-card" aria-label="Configuração rápida de impressão">
+                <div className="sk-editor-print-row">
+                  <label className="sk-editor-print-select-wrap">
+                    <span>Formato</span>
+                    <select
+                      className="editor-select sk-editor-print-select"
+                      value={activeFormat.paper}
+                      onChange={e => {
+                        const nextPaper = e.target.value as PaperSize;
+                        if (nextPaper === 'custom') {
+                          setShowCustomModal(true);
+                          return;
+                        }
+                        const nextOrient: Orientation =
+                          nextPaper === 'expositor-a3-2x2' ? 'portrait' : activeFormat.orientation;
+                        handleSelectFormat(nextPaper, nextOrient);
+                      }}
+                    >
+                      <option value="A6">A6 (105 × 148 mm)</option>
+                      <option value="A5">A5 (148 × 210 mm)</option>
+                      <option value="A4">A4 (210 × 297 mm)</option>
+                      <option value="A3">A3 (297 × 420 mm)</option>
+                      <option value="expositor-a3-2x2">Expositor 2×2 (4× A3)</option>
+                      <option value="custom">Personalizado…</option>
+                    </select>
+                  </label>
+                  <button
+                    type="button"
+                    className="editor-btn subtle sk-editor-orient-btn"
+                    disabled={activeFormat.paper === 'expositor-a3-2x2'}
+                    title={
+                      activeFormat.paper === 'expositor-a3-2x2'
+                        ? 'Expositor 2×2 usa orientação vertical fixa'
+                        : 'Alternar orientação entre Vertical e Horizontal'
+                    }
+                    onClick={() => {
+                      const nextOrient: Orientation =
+                        activeFormat.orientation === 'portrait' ? 'landscape' : 'portrait';
+                      handleSelectFormat(
+                        activeFormat.paper,
+                        nextOrient,
+                        activeFormat.customWidthMm,
+                        activeFormat.customHeightMm
+                      );
+                    }}
+                  >
+                    {activeFormat.orientation === 'portrait' ? '↕ Vertical' : '↔ Horizontal'}
+                  </button>
+                </div>
+
+                {activeFormat.paper !== 'A3' && activeFormat.paper !== 'expositor-a3-2x2' && (
+                  <label className="sk-editor-print-toggle">
+                    <input
+                      type="checkbox"
+                      checked={printerSheetA4}
+                      onChange={e => {
+                        const val = e.target.checked;
+                        setPrinterSheetA4(val);
+                        if (typeof window !== 'undefined') {
+                          localStorage.setItem('skalee_printer_sheet_a4', String(val));
+                        }
+                      }}
+                    />
+                    <span>Folha física A4 (arte centralizada no topo)</span>
+                  </label>
+                )}
+
+                <div className="sk-editor-print-meta sk-tabular">
+                  {activeFormat.paper === 'expositor-a3-2x2'
+                    ? 'Saída: 4 folhas A3 (297 × 420 mm) em grade 2×2'
+                    : printerSheetA4 &&
+                        activeFormat.paper !== 'A3' &&
+                        getFormatDimensionsMm(activeFormat).width <= 210 &&
+                        getFormatDimensionsMm(activeFormat).height <= 297
+                      ? `Arte ${getFormatDimensionsMm(activeFormat).width} × ${getFormatDimensionsMm(activeFormat).height} mm · Folha A4 (210 × 297 mm) topo central`
+                      : `Folha nativa: ${getFormatDimensionsMm(activeFormat).width} × ${getFormatDimensionsMm(activeFormat).height} mm (centralizada)`}
+                </div>
+              </div>
+
               <div className="sk-two-col-grid">
                 <button
                   type="button"
                   className="editor-btn primary sk-action-primary"
                   disabled={Boolean(priceWarning)}
-                  title="Imprimir cartaz atual (Alt+P)"
+                  title="Imprimir cartaz atual (Ctrl+P ou Alt+P)"
                   onClick={() => run(printActivePoster)}
                 >
                   Imprimir {activeFormat.paper === 'expositor-a3-2x2' ? 'Expositor 2×2' : activeFormat.paper}
@@ -2214,6 +2404,39 @@ export default function App() {
                 onUpdateMultiplePartAdjustments={imported ? editor.updateMultiplePartAdjustments : undefined}
               />
             </div>
+
+            <div className="sk-preview-save-bar" role="group" aria-label="Ações rápidas de salvamento">
+              <button
+                type="button"
+                className="editor-btn primary sk-preview-save-btn sk-has-shortcut-tip"
+                onClick={() => { void save(false, false); }}
+                title="Salvar alterações no cartaz atual (Ctrl+S)"
+                data-shortcut-tip="Atalho: Ctrl+S"
+              >
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z" />
+                  <polyline points="17 21 17 13 7 13 7 21" />
+                  <polyline points="7 3 7 8 15 8" />
+                </svg>
+                <span>{asyncSaveState.phase === 'saving' ? 'Salvando…' : 'Salvar'}</span>
+                <kbd className="sk-btn-kbd">Ctrl+S</kbd>
+              </button>
+              <button
+                type="button"
+                className="editor-btn subtle sk-preview-save-btn sk-has-shortcut-tip"
+                onClick={() => { void save(true, false); }}
+                title="Salvar uma cópia com outro nome (Ctrl+Shift+S)"
+                data-shortcut-tip="Atalho: Ctrl+Shift+S"
+              >
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M17 21H5a2 2 0 0 1-2-2V7" />
+                  <path d="M19 17H9a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7l5 5v7a2 2 0 0 1-2 2z" />
+                  <polyline points="16 3 16 8 21 8" />
+                </svg>
+                <span>Salvar Como</span>
+                <kbd className="sk-btn-kbd">Ctrl+Shift+S</kbd>
+              </button>
+            </div>
           </section>
         </div>
         )}
@@ -2285,27 +2508,35 @@ export default function App() {
           });
           setMessage(`Cartaz "${cartaz.product.name}" enviado ao Condutor de Impressão.`);
         }}
-        onAddBatchToConductor={entries => {
-          const next = [...conductorQueueRef.current];
-          let addedCount = 0;
-          for (const entry of entries) {
-            if (findDuplicateInQueue(next, entry.path)) continue;
-            const item = createQueueItemFromCartaz(entry.cartaz, entry.path, 'library');
-            if (entry.copies && entry.copies > 1) {
-              item.copies = entry.copies;
+        onAddBatchToConductor={(entries, formatConfig) => {
+          const { nextQueue, addedCount, updatedCount } = mergeBatchEntriesIntoConductorQueue(
+            conductorQueueRef.current,
+            entries,
+            formatConfig
+          );
+          const formatSuffix = formatConfig ? ` · Formato: ${getFormatLabel(formatConfig)}` : '';
+          if (addedCount > 0 || updatedCount > 0) {
+            conductorQueueRef.current = nextQueue;
+            setConductorQueue(nextQueue);
+            if (addedCount > 0 && updatedCount > 0) {
+              setMessage(
+                `${addedCount} cartaz(es) adicionado(s) e ${updatedCount} atualizado(s) no Condutor de Impressão${formatSuffix}.`
+              );
+            } else if (addedCount > 0) {
+              setMessage(
+                `${addedCount} cartaz(es) adicionado(s) à Fila de Impressão (Condutor)${formatSuffix}.`
+              );
+            } else {
+              setMessage(
+                `${updatedCount} cartaz(es) já na fila tiveram formato/cópias atualizados no Condutor${formatSuffix}.`
+              );
             }
-            next.push(item);
-            addedCount++;
-          }
-          if (addedCount > 0) {
-            conductorQueueRef.current = next;
-            setConductorQueue(next);
-            setMessage(`${addedCount} cartaz(es) adicionado(s) à Fila de Impressão (Condutor).`);
           } else {
-            setMessage('Todos os cartazes selecionados já estão na Fila de Impressão.');
+            setMessage('Todos os cartazes selecionados já estão na Fila de Impressão com esta configuração.');
           }
-          return addedCount;
+          return addedCount + updatedCount;
         }}
+        onOpenConductor={() => setSection('conductor')}
       />
     </div>
     <div hidden={section !== 'scantech'} className="library-container"><ScantechCreator libraryData={data} run={run} onPrintBatch={handlePrintBatch} onRefreshLibrary={refresh}/></div>

@@ -152,8 +152,9 @@ export function applyDynamicPrintStyles(config: PosterFormatConfig = DEFAULT_FOR
     }
     @media print {
       html, body, #root, .app {
-        width: ${sheetWidth}mm !important;
-        height: ${sheetHeight}mm !important;
+        width: 100% !important;
+        min-width: ${sheetWidth}mm !important;
+        height: auto !important;
         margin: 0 !important;
         padding: 0 !important;
         background: #fff !important;
@@ -187,13 +188,15 @@ export function applyDynamicPrintStyles(config: PosterFormatConfig = DEFAULT_FOR
         display: block !important;
         visibility: visible !important;
         position: static !important;
-        width: ${sheetWidth}mm !important;
+        width: 100% !important;
+        min-width: ${sheetWidth}mm !important;
         margin: 0 auto !important;
         padding: 0 !important;
         background: #fff !important;
       }
       .print-page {
-        width: ${sheetWidth}mm !important;
+        width: 100% !important;
+        min-width: ${sheetWidth}mm !important;
         height: ${sheetHeight}mm !important;
         page-break-after: always !important;
         break-after: page !important;

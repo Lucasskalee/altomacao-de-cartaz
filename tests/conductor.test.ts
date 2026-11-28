@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  applyFormatConfigToQueueItem,
   buildConductorPrintBatch,
   createQueueItemFromCartaz,
   createQueueItemFromFilePath,
@@ -10,6 +11,7 @@ import {
   isSameConductorPath,
   loadConductorItem,
   loadQueueConcurrently,
+  mergeBatchEntriesIntoConductorQueue,
   moveQueueItem,
   normalizeConductorPath,
   relocateQueueItem,
@@ -1261,6 +1263,118 @@ test('Condutor de Impressão — PSD com composite preto sólido (exportado sem 
     (globalThis as any).document.createElement = prevCreateElement;
     initializeCanvas(fakeCanvas, (w, h) => ({ data: new Uint8ClampedArray(w * h * 4), width: w, height: h } as any));
   }
+});
+
+test('OfferFolders -> PrintConductor em lote: aplica formato definido pelo usuário, atualiza duplicados e respeita modo original', async () => {
+  const { buildOfferConductorBatchEntries, normalizeOfferConductorFormatConfig } = await import(
+    '../src/components/ofertas/OfferFolders'
+  );
+  const cartazA = JSON.parse(sampleCartazJson) as Cartaz;
+  const cartazB = JSON.parse(sampleCartazWithoutF7Json) as Cartaz;
+  cartazA.layout.paper = 'A6';
+  cartazB.layout.paper = 'A5';
+
+  // Normalização força portrait no Expositor 2x2 e aplica clamp em medidas personalizadas
+  assert.deepEqual(
+    normalizeOfferConductorFormatConfig({ paper: 'expositor-a3-2x2', orientation: 'landscape' }),
+    { paper: 'expositor-a3-2x2', orientation: 'portrait' }
+  );
+  assert.deepEqual(
+    normalizeOfferConductorFormatConfig({
+      paper: 'custom',
+      orientation: 'landscape',
+      customWidthMm: 20,
+      customHeightMm: 3500,
+    }),
+    { paper: 'custom', orientation: 'landscape', customWidthMm: 50, customHeightMm: 2000 }
+  );
+
+  // Monta CampaignMatchView simulando 3 itens selecionados (2 com cartaz, 1 sem cartaz)
+  const views: any[] = [
+    {
+      item: { id: 'it-1', f7: '10293', description: 'MANGA TOMMY', scheduledPriceCents: 599 },
+      matchedPosters: [
+        {
+          state: { cartazPath: 'C:\\Biblioteca\\manga.skcartaz', selected: true, copies: 2, status: 'pendente' },
+          scheduledDocument: cartazA,
+          libraryCartaz: { document: cartazA },
+        },
+      ],
+    },
+    {
+      item: { id: 'it-2', f7: '20001', description: 'BANANA PRATA', scheduledPriceCents: 449 },
+      matchedPosters: [
+        {
+          state: { cartazPath: 'C:\\Biblioteca\\banana.skcartaz', selected: true, copies: 3, status: 'pendente' },
+          scheduledDocument: cartazB,
+          libraryCartaz: { document: cartazB },
+        },
+      ],
+    },
+    {
+      item: { id: 'it-3', f7: '99999', description: 'SEM CARTAZ', scheduledPriceCents: 199 },
+      matchedPosters: [],
+    },
+  ];
+
+  // 1) Envio em lote com formato definido pelo usuário (A4 Horizontal) e cópias originais da pasta
+  const batchCustomFmt = buildOfferConductorBatchEntries(views, new Set(['it-1', 'it-2', 'it-3']), {
+    useOriginalFormat: false,
+    formatConfig: { paper: 'A4', orientation: 'landscape' },
+    overrideCopies: null,
+  });
+
+  assert.equal(batchCustomFmt.entries.length, 2);
+  assert.equal(batchCustomFmt.skippedWithoutPoster, 1);
+  assert.equal(batchCustomFmt.totalCopies, 5);
+  assert.deepEqual(batchCustomFmt.appliedFormatConfig, { paper: 'A4', orientation: 'landscape' });
+
+  const merged1 = mergeBatchEntriesIntoConductorQueue([], batchCustomFmt.entries, batchCustomFmt.appliedFormatConfig);
+  assert.equal(merged1.addedCount, 2);
+  assert.equal(merged1.updatedCount, 0);
+  assert.equal(merged1.nextQueue.length, 2);
+  assert.equal(merged1.nextQueue[0].paperFormat, 'A4');
+  assert.equal(merged1.nextQueue[0].orientation, 'landscape');
+  assert.equal(merged1.nextQueue[0].copies, 2);
+  assert.equal(merged1.nextQueue[1].paperFormat, 'A4');
+  assert.equal(merged1.nextQueue[1].orientation, 'landscape');
+  assert.equal(merged1.nextQueue[1].copies, 3);
+
+  // 2) Reenvio dos mesmos itens com formato Personalizado (180×260 mm Vertical) e cópias fixas = 4 atualiza fila sem duplicar
+  const batchReformat = buildOfferConductorBatchEntries(views, new Set(['it-1', 'it-2']), {
+    useOriginalFormat: false,
+    formatConfig: { paper: 'custom', orientation: 'portrait', customWidthMm: 180, customHeightMm: 260 },
+    overrideCopies: 4,
+  });
+
+  const merged2 = mergeBatchEntriesIntoConductorQueue(
+    merged1.nextQueue,
+    batchReformat.entries,
+    batchReformat.appliedFormatConfig
+  );
+  assert.equal(merged2.addedCount, 0);
+  assert.equal(merged2.updatedCount, 2);
+  assert.equal(merged2.nextQueue.length, 2);
+  assert.equal(merged2.nextQueue[0].paperFormat, 'custom');
+  assert.equal(merged2.nextQueue[0].customWidthMm, 180);
+  assert.equal(merged2.nextQueue[0].customHeightMm, 260);
+  assert.equal(merged2.nextQueue[0].copies, 4);
+
+  // 3) Modo "manter formato original" preserva A6 e A5 individuais de cada cartaz
+  const batchOriginal = buildOfferConductorBatchEntries(views, new Set(['it-1', 'it-2']), {
+    useOriginalFormat: true,
+    formatConfig: { paper: 'A3', orientation: 'landscape' },
+  });
+  assert.equal(batchOriginal.appliedFormatConfig, undefined);
+  const mergedOriginal = mergeBatchEntriesIntoConductorQueue([], batchOriginal.entries);
+  assert.equal(mergedOriginal.nextQueue[0].paperFormat, 'A6');
+  assert.equal(mergedOriginal.nextQueue[1].paperFormat, 'A5');
+
+  // 4) applyFormatConfigToQueueItem limpa dimensões custom ao trocar de custom para A3
+  const switchedToA3 = applyFormatConfigToQueueItem(merged2.nextQueue[0], { paper: 'A3', orientation: 'portrait' });
+  assert.equal(switchedToA3.paperFormat, 'A3');
+  assert.equal(switchedToA3.customWidthMm, undefined);
+  assert.equal(switchedToA3.customHeightMm, undefined);
 });
 
 
