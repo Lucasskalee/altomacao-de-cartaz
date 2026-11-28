@@ -23,12 +23,14 @@ import {
 import {
   applyExcelToCampaign,
   archiveCampaign,
+  buildAlphabeticalExportFileName,
   buildCampaignMatchViews,
   buildCampaignPsdSuggestions,
   buildCartazPathFromPsd,
   buildOfferPsdCartazTargetPath,
   buildPsdBatchConfirmationSummary,
   buildUniqueCartazPathForOfferItem,
+  compareAlphabeticalPtBr,
   confirmBatchPrinted,
   createCampaign,
   deleteCampaign,
@@ -44,6 +46,7 @@ import {
   renameCampaign,
   saveCampaign,
   selectExcel,
+  stripLeadingF7FromName,
   syncCampaignWithLibrary,
   unlinkPosterFromCampaignItem,
   updateAllPostersSelection,
@@ -953,7 +956,11 @@ export function OfferFolders({
         exportFolderBase.toLowerCase().includes(cleanCampName.toLowerCase());
       const targetFolder = isAlreadyCampFolder ? exportFolderBase : `${exportFolderBase}\\${subFolderName}`;
 
-      const candidates = selectExportCandidates(matchViews, exportScope, selectedItemIds);
+      const candidates = selectExportCandidates(matchViews, exportScope, selectedItemIds).sort(
+        (a, b) =>
+          compareAlphabeticalPtBr(a.item.description, b.item.description) ||
+          compareAlphabeticalPtBr(a.item.f7, b.item.f7)
+      );
 
       if (candidates.length === 0) {
         throw new Error(
@@ -968,13 +975,28 @@ export function OfferFolders({
       let psdCount = 0;
       let skCount = 0;
       const errors: string[] = [];
+      const usedExportPaths = new Set<string>();
+
+      const reserveUniqueFileName = (folder: string, desiredName: string): string => {
+        const dotIdx = desiredName.lastIndexOf('.');
+        const stem = dotIdx > 0 ? desiredName.slice(0, dotIdx) : desiredName;
+        const ext = dotIdx > 0 ? desiredName.slice(dotIdx) : '';
+        let candidateName = desiredName;
+        let counter = 2;
+        while (usedExportPaths.has(`${folder}\\${candidateName}`.toLowerCase())) {
+          candidateName = `${stem}-${counter}${ext}`;
+          counter++;
+        }
+        usedExportPaths.add(`${folder}\\${candidateName}`.toLowerCase());
+        return candidateName;
+      };
 
       for (let i = 0; i < candidates.length; i++) {
         const { item, cartazPath, doc } = candidates[i];
         setExportProgress({
           current: i + 1,
           total: candidates.length,
-          message: `Exportando ${i + 1} de ${candidates.length}: F7 ${item.f7} - ${item.description}...`,
+          message: `Exportando ${i + 1} de ${candidates.length}: ${item.description} (F7 ${item.f7})...`,
         });
 
         const targetFormat = getPosterPaperFormat(doc, cartazPath);
@@ -992,26 +1014,49 @@ export function OfferFolders({
             : 'MÉDIOS';
 
         const destFolder = exportOrganizeByFormat ? `${targetFolder}\\${formatSubFolder}` : targetFolder;
+        const isBox = Boolean((doc.product as any)?.hasBoxPrice);
+        const boxPackageType =
+          ((doc.product as any)?.boxPackageType as 'caixa' | 'fardo' | undefined) || 'caixa';
 
-        const baseSlug = (item.description || 'cartaz')
-          .normalize('NFD')
-          .replace(/[\u0300-\u036f]/g, '')
-          .toLowerCase()
-          .replace(/[^a-z0-9]+/g, '-')
-          .replace(/^-|-$/g, '')
-          .slice(0, 50);
-        const f7Tag = item.f7 ? `${item.f7}-` : '';
-        const paperTag = doc.layout.paper ? `-[${doc.layout.paper}]` : '';
-
-        // 1. Exporta .skcartaz
+        // 1. Exporta .skcartaz (sempre em ordem alfabética pelo produto, sem F7 na frente)
         if (exportFormatSk) {
           try {
-            let skFileName: string;
+            let rawSkFileName: string;
             if (doc.layout.template === 'imported-psd' && doc.layout.artwork?.source?.fileName) {
-              skFileName = psdFileNameToCartazFileName(doc.layout.artwork.source.fileName, doc.layout.paper);
+              const sourceSkName = psdFileNameToCartazFileName(
+                doc.layout.artwork.source.fileName,
+                doc.layout.paper
+              );
+              const strippedStem = stripLeadingF7FromName(
+                sourceSkName.replace(/\.skcartaz$/i, ''),
+                item.f7
+              );
+              const candidateSourceSk = strippedStem ? `${strippedStem}.skcartaz` : '';
+              const sourceAlreadyUsed =
+                !candidateSourceSk ||
+                usedExportPaths.has(`${destFolder}\\${candidateSourceSk}`.toLowerCase());
+              rawSkFileName = sourceAlreadyUsed
+                ? buildAlphabeticalExportFileName({
+                    description: item.description,
+                    sourceFileName: doc.layout.artwork.source.fileName,
+                    f7: item.f7,
+                    paperFormat: doc.layout.paper,
+                    isBox,
+                    boxPackageType,
+                    extension: 'skcartaz',
+                  })
+                : candidateSourceSk;
             } else {
-              skFileName = `${f7Tag}${baseSlug}${paperTag}-oferta.skcartaz`;
+              rawSkFileName = buildAlphabeticalExportFileName({
+                description: item.description,
+                f7: item.f7,
+                paperFormat: doc.layout.paper,
+                isBox,
+                boxPackageType,
+                extension: 'skcartaz',
+              });
             }
+            const skFileName = reserveUniqueFileName(destFolder, rawSkFileName);
             if (desktopMode) {
               const skPath = `${destFolder}\\${skFileName}`;
               await saveExportDocument(skPath, doc);
@@ -1030,7 +1075,7 @@ export function OfferFolders({
           }
         }
 
-        // 2. Exporta .psd editável preservando camadas e modelos
+        // 2. Exporta .psd editável preservando camadas e modelos (sempre em ordem alfabética, sem F7 na frente)
         if (exportFormatPsd && desktopMode) {
           if (doc.layout.template === 'imported-psd') {
             const artwork = doc.layout.artwork;
@@ -1040,14 +1085,16 @@ export function OfferFolders({
 
             if (wholePart && fractionPart && artwork.source.sourcePath) {
               const parts = splitCentsToParts(item.scheduledPriceCents);
-              const preferredPsdName = `${f7Tag}${baseSlug}${paperTag}-oferta.psd`;
-              const rawSourcePsdName = artwork.source.fileName
-                ? (artwork.source.fileName.endsWith('.psd') ? artwork.source.fileName : `${artwork.source.fileName}.psd`)
-                : preferredPsdName;
-              const psdFileName =
-                item.f7 && !rawSourcePsdName.includes(item.f7)
-                  ? preferredPsdName
-                  : rawSourcePsdName;
+              const desiredPsdName = buildAlphabeticalExportFileName({
+                description: item.description,
+                sourceFileName: artwork.source.fileName,
+                f7: item.f7,
+                paperFormat: doc.layout.paper,
+                isBox,
+                boxPackageType,
+                extension: 'psd',
+              });
+              const psdFileName = reserveUniqueFileName(destFolder, desiredPsdName);
               const outputPsdPath = `${destFolder}\\${psdFileName}`;
 
               const campaignValidity = formatCampaignDateToValidity(
@@ -1260,7 +1307,11 @@ export function OfferFolders({
 
   const matchViews = useMemo(() => {
     if (!activeCampaign) return [];
-    return buildCampaignMatchViews(activeCampaign, libraryIndex);
+    return buildCampaignMatchViews(activeCampaign, libraryIndex).sort(
+      (a, b) =>
+        compareAlphabeticalPtBr(a.item.description, b.item.description) ||
+        compareAlphabeticalPtBr(a.item.f7, b.item.f7)
+    );
   }, [activeCampaign, libraryIndex]);
 
   const formatCounts = useMemo(() => {
@@ -1774,7 +1825,11 @@ export function OfferFolders({
         'pt-BR'
       );
       return haystack.includes(q);
-    });
+    }).sort(
+      (a, b) =>
+        compareAlphabeticalPtBr(a.item.description, b.item.description) ||
+        compareAlphabeticalPtBr(a.item.f7, b.item.f7)
+    );
   }, [psdSuggestions, psdFilterText, psdReasonFilter, psdPairingSelections, scannedPsds]);
 
   const PSD_PAGE_SIZE = 40;
@@ -1877,18 +1932,18 @@ export function OfferFolders({
 
     const targetFormat = getPosterPaperFormat(doc, cartazPath);
     const desc = item?.description || doc.product.name || 'cartaz';
-    const baseSlug = desc
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-|-$/g, '')
-      .slice(0, 50);
-    const f7Tag = item?.f7 ? `${item.f7}-` : '';
-    const paperTag = targetFormat ? `-[${targetFormat}]` : '';
     const isBox = Boolean((doc.product as any)?.hasBoxPrice);
-    const boxTag = isBox ? '-CAIXA' : '';
-    const psdFileName = `${f7Tag}${baseSlug}${paperTag}${boxTag}-oferta.psd`;
+    const boxPackageType =
+      ((doc.product as any)?.boxPackageType as 'caixa' | 'fardo' | undefined) || 'caixa';
+    const psdFileName = buildAlphabeticalExportFileName({
+      description: desc,
+      sourceFileName: artwork.source.fileName,
+      f7: item?.f7,
+      paperFormat: targetFormat,
+      isBox,
+      boxPackageType,
+      extension: 'psd',
+    });
     const cleanFolder = chosenFolder.replace(/[\\/]+$/, '');
     const outputPsdPath = `${cleanFolder}\\${psdFileName}`;
 
@@ -2049,7 +2104,13 @@ export function OfferFolders({
     setAwaitingPrintConfirm(null);
   };
 
-  const visibleCampaigns = campaigns.filter(c => showArchived || !c.archived);
+  const visibleCampaigns = useMemo(
+    () =>
+      campaigns
+        .filter(c => showArchived || !c.archived)
+        .sort((a, b) => compareAlphabeticalPtBr(a.name, b.name) || b.campaignDate.localeCompare(a.campaignDate)),
+    [campaigns, showArchived]
+  );
 
   return (
     <section className="panel offer-folders">

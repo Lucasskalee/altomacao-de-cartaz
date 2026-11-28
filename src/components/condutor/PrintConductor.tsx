@@ -1956,7 +1956,7 @@ export function PrintConductor({ queue, setQueue, libraryData, run, onPrintBatch
                       {selectedItem.validityText && (
                         <>
                           <dt>Validade:</dt>
-                          <dd>{selectedItem.validityText}</dd>
+                          <dd className="sk-validity-text">{selectedItem.validityText}</dd>
                         </>
                       )}
                       <dt>Cópias:</dt>
@@ -2074,7 +2074,7 @@ export function PrintConductor({ queue, setQueue, libraryData, run, onPrintBatch
               {enlargedItem.validityText && (
                 <>
                   <dt>Validade:</dt>
-                  <dd>{enlargedItem.validityText}</dd>
+                  <dd className="sk-validity-text">{enlargedItem.validityText}</dd>
                 </>
               )}
               <dt>Cópias:</dt>

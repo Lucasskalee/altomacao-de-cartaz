@@ -2475,10 +2475,6 @@ header:not(.sk-header){height:78px;padding:0 36px;background:#101b33;color:white
   margin-bottom: 0;
 }
 
-.sk-validity-input {
-  font-weight: 700;
-}
-
 .sk-validity-input:focus {
   border-color: #d97706;
   box-shadow: 0 0 0 3px rgba(217, 119, 6, 0.14);
@@ -2490,7 +2486,6 @@ header:not(.sk-header){height:78px;padding:0 36px;background:#101b33;color:white
   align-items: center;
   padding: 0 2px;
   font-size: 12.5px;
-  font-weight: 600;
   color: #b45309;
   white-space: nowrap;
   overflow: hidden;
@@ -2530,11 +2525,44 @@ header:not(.sk-header){height:78px;padding:0 36px;background:#101b33;color:white
 .sk-validity-list-row dd {
   margin: 0;
   color: #334155;
-  font-weight: 500;
 }
 
 .sk-validity-fallback {
   margin-top: 12px;
+}
+
+/* Padronização tipográfica de vencimento e validade (letras e números em Arial Bold 700) */
+.sk-validity-text,
+.sk-validity-input,
+.sk-validity-fallback input,
+.sk-validity-status-row,
+.sk-validity-list-row dd,
+.poster canvas.sk-validity-text,
+.poster-validity.sk-validity-text {
+  font-family: Arial, sans-serif;
+  font-weight: 700;
+}
+
+.poster-validity {
+  margin-top: 12px;
+  font-size: 16px;
+  line-height: 1.25;
+  color: #111111;
+  text-transform: uppercase;
+  letter-spacing: 0.01em;
+}
+
+@media print {
+  .sk-validity-text,
+  .poster canvas.sk-validity-text,
+  .poster-validity.sk-validity-text {
+    font-family: Arial, sans-serif !important;
+    font-weight: 700 !important;
+  }
+
+  .print-only .poster-validity {
+    font-size: 5.3mm;
+  }
 }
 
 /* Caixa fechada / atacado module */
@@ -3376,10 +3404,60 @@ header:not(.sk-header){height:78px;padding:0 36px;background:#101b33;color:white
   line-height: 1.38;
 }
 
+/* Multi-layer selection pill in canvas toolbar */
+.sk-canvas-multi-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px 4px 10px;
+  border-radius: 6px;
+  background: #eff6ff;
+  border: 1px solid #93c5fd;
+  color: #1d4ed8;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.sk-canvas-multi-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  border: none;
+  background: rgba(37, 99, 235, 0.14);
+  color: #1d4ed8;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0;
+}
+
+.sk-canvas-multi-clear:hover {
+  background: rgba(37, 99, 235, 0.26);
+}
+
 /* Dark theme overrides for new components */
 [data-theme="dark"] .sk-canvas-toolbar {
   background: #0f172a;
   border-color: #1e293b;
+}
+
+[data-theme="dark"] .sk-canvas-multi-pill {
+  background: rgba(37, 99, 235, 0.22);
+  border-color: rgba(96, 165, 250, 0.45);
+  color: #93c5fd;
+}
+
+[data-theme="dark"] .sk-canvas-multi-clear {
+  background: rgba(96, 165, 250, 0.2);
+  color: #dbeafe;
+}
+
+[data-theme="dark"] .sk-canvas-multi-clear:hover {
+  background: rgba(96, 165, 250, 0.35);
 }
 
 [data-theme="dark"] .sk-nudge-field,

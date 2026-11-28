@@ -46,6 +46,7 @@ export async function exportPng(poster: Poster, formatConfig?: PosterFormatConfi
 
   // Renderização em 300 DPI com fontes do sistema e desenho vetorial no canvas.
   const canvas = document.createElement('canvas');
+  canvas.classList?.add('sk-validity-text');
   canvas.width = width;
   canvas.height = height;
   const ctx = canvas.getContext('2d');
@@ -97,6 +98,14 @@ export async function exportPng(poster: Poster, formatConfig?: PosterFormatConfi
   ctx.textAlign = 'center';
   ctx.font = 'italic 900 120px Arial, sans-serif';
   ctx.fillText(poster.unit.toUpperCase(), 1240, 1660);
+  if (poster.validityText?.trim()) {
+    const validity = poster.validityText.trim().toUpperCase();
+    ctx.fillStyle = '#111111';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    fit(validity, 1500, 68, 700, 'Arial, sans-serif');
+    ctx.fillText(validity, 874, 2240);
+  }
 
   if (!isDefaultA5 && typeof ctx.restore === 'function') {
     ctx.restore();

@@ -21,12 +21,14 @@ const SHORTCUT_GROUPS: ShortcutGroup[] = [
   {
     title: 'Ajuste Fino no Canvas (Números e Textos)',
     items: [
-      { keys: ['Clique'], description: 'Selecionar número, centavos, vírgula ou texto direto na arte' },
-      { keys: ['Arrastar'], description: 'Mover a camada selecionada livremente; alça inferior direita redimensiona' },
-      { keys: ['↑', '↓', '←', '→'], description: 'Mover camada selecionada em 2 px' },
-      { keys: ['Shift', 'Setas'], description: 'Mover camada selecionada em 10 px' },
-      { keys: ['+', '-'], description: 'Aumentar ou diminuir escala da camada selecionada (±5%)' },
-      { keys: ['Delete'], description: 'Restaurar posição e escala original da camada selecionada' },
+      { keys: ['Clique / Arrastar'], description: 'Clicar em uma camada ou arrastar uma caixa na arte para selecionar várias camadas juntas' },
+      { keys: ['Shift', 'Arrastar (camada ativa)'], description: 'Achatar ou esticar só a Largura (L) ou Altura (A) da(s) camada(s) selecionada(s), ou arrastar pelas 4 alças laterais' },
+      { keys: ['Shift', 'Clique'], description: 'Adicionar ou remover camadas da seleção múltipla' },
+      { keys: ['M'], description: 'Ativar ferramenta de caixa de seleção em qualquer área da arte' },
+      { keys: ['Cantos / Rolagem'], description: 'Arrastar qualquer canto da seleção (Shift libera proporção) ou rolar o mouse para redimensionar em grupo' },
+      { keys: ['↑', '↓', '←', '→'], description: 'Mover camada(s) selecionada(s) em 2 px (Shift = 10 px)' },
+      { keys: ['+', '-'], description: 'Aumentar ou diminuir escala da(s) camada(s) selecionada(s) (±5%)' },
+      { keys: ['Delete'], description: 'Restaurar posição e escala original da(s) camada(s) selecionada(s)' },
     ],
   },
   {

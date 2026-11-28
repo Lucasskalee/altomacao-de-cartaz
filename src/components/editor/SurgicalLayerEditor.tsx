@@ -1,5 +1,5 @@
 import React, { useState, useRef, useMemo, useEffect } from 'react';
-import type { Cartaz, PosterTemplateModel } from '../../features/cartazes/types';
+import type { Cartaz, PartAdjustment, PosterTemplateModel } from '../../features/cartazes/types';
 import type { PosterFormatConfig } from '../../features/formatos/types';
 import { formatCentsBr, posterFromDocument } from '../../features/cartazes/presentation';
 import { priceToCents } from '../../features/cartazes/validation';
@@ -11,6 +11,9 @@ type Props = {
   price?: string;
   activeFormat: PosterFormatConfig;
   onChangeField: (key: string, value: unknown) => void;
+  onUpdatePartAdjustment?: (partKey: string, adjustment: PartAdjustment) => void;
+  onUpdateMultiplePartAdjustments?: (updates: Record<string, PartAdjustment | null>) => void;
+  onResetPartAdjustments?: (partKey?: string) => void;
   onExportPsd: (openPhotoshop?: boolean) => Promise<void>;
   onSwitchModel?: (targetModel: PosterTemplateModel) => Promise<boolean>;
   onClose: () => void;
@@ -22,6 +25,9 @@ export function SurgicalLayerEditor({
   price,
   activeFormat,
   onChangeField,
+  onUpdatePartAdjustment,
+  onUpdateMultiplePartAdjustments,
+  onResetPartAdjustments,
   onExportPsd,
   onSwitchModel,
   onClose,
@@ -29,6 +35,8 @@ export function SurgicalLayerEditor({
 }: Props) {
   const [zoom, setZoom] = useState(78);
   const [showGuides, setShowGuides] = useState(true);
+  const [selectedPartKeys, setSelectedPartKeys] = useState<string[]>([]);
+  const [marqueeMode, setMarqueeMode] = useState(false);
   const [boxPriceDraft, setBoxPriceDraft] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -49,13 +57,23 @@ export function SurgicalLayerEditor({
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !isBusy) {
+        if (marqueeMode) {
+          e.preventDefault();
+          setMarqueeMode(false);
+          return;
+        }
+        if (selectedPartKeys.length > 0) {
+          e.preventDefault();
+          setSelectedPartKeys([]);
+          return;
+        }
         e.preventDefault();
         onClose();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isBusy, onClose]);
+  }, [isBusy, marqueeMode, selectedPartKeys.length, onClose]);
 
   const basePoster = useMemo(() => posterFromDocument(document, effectivePrice), [document, effectivePrice]);
   const poster: Poster = useMemo(() => ({
@@ -112,6 +130,45 @@ export function SurgicalLayerEditor({
         </div>
 
         <div className="sk-surgical-topbar-right">
+          {artwork && onUpdatePartAdjustment && (
+            <button
+              type="button"
+              className="sk-surgical-zoom-btn"
+              style={{
+                width: 'auto',
+                padding: '0 10px',
+                fontSize: 12,
+                background: marqueeMode ? '#2563eb' : undefined,
+                borderColor: marqueeMode ? '#3b82f6' : undefined,
+                color: marqueeMode ? '#ffffff' : undefined,
+              }}
+              onClick={() => setMarqueeMode(prev => !prev)}
+              title="Arrastar caixa para selecionar várias camadas na arte"
+            >
+              {selectedPartKeys.length > 1
+                ? `${selectedPartKeys.length} camadas`
+                : 'Selecionar área'}
+            </button>
+          )}
+          {selectedPartKeys.length > 0 && onUpdateMultiplePartAdjustments && onResetPartAdjustments && (
+            <button
+              type="button"
+              className="sk-surgical-zoom-btn"
+              style={{ width: 'auto', padding: '0 10px', fontSize: 12 }}
+              onClick={() => {
+                if (selectedPartKeys.length > 1) {
+                  const batch: Record<string, null> = {};
+                  for (const key of selectedPartKeys) batch[key] = null;
+                  onUpdateMultiplePartAdjustments(batch);
+                } else {
+                  onResetPartAdjustments(selectedPartKeys[0]);
+                }
+              }}
+              title="Restaurar posição e tamanho originais das camadas selecionadas"
+            >
+              Resetar
+            </button>
+          )}
           <div className="sk-surgical-zoom-controls">
             <button
               type="button"
@@ -155,7 +212,16 @@ export function SurgicalLayerEditor({
               transformOrigin: 'center center',
             }}
           >
-            <PosterView poster={poster} formatConfig={activeFormat} />
+            <PosterView
+              poster={poster}
+              formatConfig={activeFormat}
+              selectedPartKeys={selectedPartKeys}
+              marqueeMode={marqueeMode}
+              onSelectParts={artwork && onUpdatePartAdjustment ? setSelectedPartKeys : undefined}
+              onMarqueeComplete={() => setMarqueeMode(false)}
+              onUpdatePartAdjustment={artwork ? onUpdatePartAdjustment : undefined}
+              onUpdateMultiplePartAdjustments={artwork ? onUpdateMultiplePartAdjustments : undefined}
+            />
           </div>
         </div>
 
@@ -319,7 +385,7 @@ export function SurgicalLayerEditor({
               </div>
               <input
                 type="text"
-                className="sk-surgical-input"
+                className="sk-surgical-input sk-validity-text"
                 style={{ fontVariantNumeric: 'tabular-nums' }}
                 value={product.validityText || ''}
                 onChange={e => onChangeField('validityText', e.target.value)}
@@ -328,7 +394,7 @@ export function SurgicalLayerEditor({
               <div className="sk-surgical-meta" style={{ marginTop: 8 }}>
                 <span>Rodapé oficial</span>
                 <span>·</span>
-                <span>Item próximo ao vencimento · Não efetuamos a troca</span>
+                <span className="sk-validity-text">Item próximo ao vencimento · Não efetuamos a troca</span>
               </div>
             </div>
           ) : (

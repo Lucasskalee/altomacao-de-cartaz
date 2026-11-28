@@ -1666,10 +1666,249 @@ test('atalhos Salvar (Ctrl+S) e Salvar Como (Ctrl+Shift+S) e botões abaixo da p
   assert.ok(modalSource.includes("keys: ['Ctrl', 'Shift', 'S']"));
 });
 
+test('seleção em caixa (clicar e arrastar) no modo edição seleciona múltiplas camadas e ajusta posição/tamanho em grupo', async () => {
+  const {
+    normalizeArtworkRect,
+    getPartsIntersectingRect,
+    getUnionPartBounds,
+    computeGroupScaleAdjustments,
+    computeGroupSnapAdjustment,
+    getPartKey,
+  } = await import('../src/components/editor/importedRenderer');
+  const fs = await import('node:fs');
 
+  const art = importedArtwork();
+  const parts = [
+    { role: 'title' as const, layerId: 't1', bounds: { left: 100, top: 100, right: 786, bottom: 220 }, color: '#000' },
+    { role: 'whole' as const, layerId: 'w1', bounds: { left: 120, top: 580, right: 420, bottom: 1000 }, color: '#d72502' },
+    { role: 'fraction' as const, layerId: 'f1', bounds: { left: 460, top: 580, right: 740, bottom: 800 }, color: '#d72502' },
+    { role: 'packaging' as const, layerId: 'p1', bounds: { left: 480, top: 860, right: 720, bottom: 980 }, color: '#000' },
+  ];
 
+  // 1. Caixa desenhada de baixo-direita para cima-esquerda normaliza corretamente e pega Centavos + Unidade
+  const dragRect = normalizeArtworkRect(760, 990, 450, 570);
+  assert.deepEqual(dragRect, { left: 450, top: 570, right: 760, bottom: 990 });
+  const matched = getPartsIntersectingRect(parts, dragRect);
+  assert.deepEqual(
+    matched.map(getPartKey),
+    ['fraction:f1', 'packaging:p1'],
+    'Marquee deve selecionar apenas camadas tocadas pela caixa'
+  );
 
+  // 2. Bounding box unificado do grupo selecionado
+  const union = getUnionPartBounds(matched);
+  assert.deepEqual(union, { left: 460, top: 580, right: 740, bottom: 980 });
 
+  // 3. Redimensionamento proporcional em grupo preserva espaçamento relativo em torno do pivô central
+  const pivotX = (union!.left + union!.right) / 2; // 600
+  const pivotY = (union!.top + union!.bottom) / 2; // 780
+  const initialMap = {
+    'fraction:f1': { dx: 0, dy: 0, scale: 1 },
+    'packaging:p1': { dx: 0, dy: 0, scale: 1 },
+  };
+  const scaledUp = computeGroupScaleAdjustments(matched, initialMap, pivotX, pivotY, 1.2);
+  assert.equal(scaledUp['fraction:f1'].scale, 1.2);
+  assert.equal(scaledUp['packaging:p1'].scale, 1.2);
+  assert.ok(scaledUp['fraction:f1'].dy < 0, 'Camada superior afasta-se para cima ao ampliar em grupo');
+  assert.ok(scaledUp['packaging:p1'].dy > 0, 'Camada inferior afasta-se para baixo ao ampliar em grupo');
 
+  // 4. Snap magnético de grupo ao centro horizontal do canvas (canvas width = 886 -> center = 443)
+  // Grupo original tem centro X = 600; mover -155 leva a 445 (dentro do limiar de 443 -> imã trava em -157)
+  const snapped = computeGroupSnapAdjustment(
+    matched,
+    -155,
+    10,
+    initialMap,
+    art,
+    [parts[0], parts[1]],
+    false
+  );
+  assert.equal(snapped.deltaX, -157);
+  assert.equal(snapped.guides.verticalX, art.canvas.width / 2);
+
+  // 5. Verifica integração no PosterView, App.tsx e SurgicalLayerEditor
+  const posterViewSource = fs.readFileSync('src/components/editor/PosterView.tsx', 'utf-8');
+  assert.ok(posterViewSource.includes("mode: 'marquee'"));
+  assert.ok(posterViewSource.includes('getSelectionHandleHit'));
+  assert.ok(posterViewSource.includes('computeGroupScaleAdjustments'));
+
+  const appSource = fs.readFileSync('src/App.tsx', 'utf-8');
+  assert.ok(appSource.includes('Selecionar (M)'));
+  assert.ok(appSource.includes('sk-canvas-multi-pill'));
+  assert.ok(appSource.includes('selectedPartKeys={selectedPartKeys}'));
+
+  const surgicalSource = fs.readFileSync('src/components/editor/SurgicalLayerEditor.tsx', 'utf-8');
+  assert.ok(surgicalSource.includes('onSelectParts'));
+  assert.ok(surgicalSource.includes('marqueeMode={marqueeMode}'));
+});
+
+test('transformação livre independente (Largura L / Altura A) via alças laterais e Shift+mouse funciona para 1 ou várias camadas e persiste no PSD', async () => {
+  const {
+    computeGroupAxisScaleAdjustments,
+    getEffectivePartBounds,
+    getEffectivePartScales,
+    clampPartAdjustment,
+  } = await import('../src/components/editor/importedRenderer');
+  const { applyPartAdjustmentToPsdLayer, extractLayerAdjustmentsFromArtwork } = await import(
+    '../src/features/scantech/directExport'
+  );
+  const fs = await import('node:fs');
+
+  const partA = {
+    role: 'title' as const,
+    layerId: 't1',
+    bounds: { left: 100, top: 500, right: 1000, bottom: 620 },
+    color: '#000',
+    transform: [5.4, 0, 0, 3.2, 550, 600] as [number, number, number, number, number, number],
+  };
+  const partB = {
+    role: 'complement' as const,
+    layerId: 'c1',
+    bounds: { left: 250, top: 640, right: 850, bottom: 720 },
+    color: '#000',
+  };
+
+  // 1. Achatar apenas Largura (L = 70%, A = 100%) ancorado na borda esquerda (x = 100)
+  const singleBatch = computeGroupAxisScaleAdjustments(
+    [partA],
+    { 'title:t1': clampPartAdjustment(undefined) },
+    100,
+    560,
+    0.7,
+    1
+  );
+  assert.equal(singleBatch['title:t1'].scaleX, 0.7);
+  assert.equal(singleBatch['title:t1'].scaleY, undefined);
+  assert.equal(singleBatch['title:t1'].dy, 0);
+  const squeezedBounds = getEffectivePartBounds({ ...partA, adjustments: singleBatch['title:t1'] });
+  assert.equal(Math.round(squeezedBounds.left), 100, 'Borda esquerda deve permanecer ancorada');
+  assert.equal(Math.round(squeezedBounds.right), 730, 'Largura deve reduzir de 900px para 630px');
+  assert.equal(Math.round(squeezedBounds.bottom - squeezedBounds.top), 120, 'Altura não deve ser alterada');
+
+  // 2. Transformação livre em grupo (várias camadas selecionadas)
+  const groupBatch = computeGroupAxisScaleAdjustments(
+    [partA, partB],
+    {
+      'title:t1': clampPartAdjustment(undefined),
+      'complement:c1': clampPartAdjustment(undefined),
+    },
+    550,
+    610,
+    0.75,
+    1.2
+  );
+  assert.deepEqual(getEffectivePartScales(groupBatch['title:t1']), { sx: 0.75, sy: 1.2 });
+  assert.deepEqual(getEffectivePartScales(groupBatch['complement:c1']), { sx: 0.75, sy: 1.2 });
+  assert.ok((groupBatch['title:t1'].dy ?? 0) < 0, 'Camada superior afasta-se proporcionalmente ao esticar altura em grupo');
+  assert.ok((groupBatch['complement:c1'].dy ?? 0) > 0, 'Camada inferior afasta-se proporcionalmente ao esticar altura em grupo');
+
+  // 3. Exportação PSD preserva scaleX e scaleY separadamente na matriz afim
+  const art = importedArtwork();
+  art.templateParts = [{ ...partA, adjustments: singleBatch['title:t1'] }];
+  const extracted = extractLayerAdjustmentsFromArtwork(art);
+  assert.equal(extracted['t1']?.scaleX, 0.7);
+  const mockLayer: any = {
+    left: 100,
+    top: 500,
+    right: 1000,
+    bottom: 620,
+    text: { text: 'VERDE CAMPO', transform: [5.4, 0, 0, 3.2, 550, 600] },
+  };
+  const changed = applyPartAdjustmentToPsdLayer(mockLayer, extracted['t1']!, false);
+  assert.equal(changed, true);
+  assert.ok(Math.abs(mockLayer.text.transform[0] - 5.4 * 0.7) < 0.01, 'Escala horizontal da matriz PSD deve aplicar 0.7x');
+  assert.ok(Math.abs(mockLayer.text.transform[3] - 3.2) < 0.01, 'Escala vertical da matriz PSD deve permanecer intacta');
+
+  // 4. Verifica integração de alças laterais + Shift+mouse (somente com camada ligada) no PosterView e controles L/A no App
+  const posterViewSource = fs.readFileSync('src/components/editor/PosterView.tsx', 'utf-8');
+  assert.ok(posterViewSource.includes("mode: 'axis-resize'"));
+  assert.ok(posterViewSource.includes("mode: 'shift-stretch'"));
+  assert.ok(posterViewSource.includes('activeSelectedKeys.length > 0 && (clickedSelectedLayer'));
+  assert.ok(posterViewSource.includes('computeGroupAxisScaleAdjustments'));
+
+  const appSource = fs.readFileSync('src/App.tsx', 'utf-8');
+  assert.ok(appSource.includes('computeGroupAxisScaleAdjustments'));
+  assert.ok(appSource.includes('Largura independente'));
+  assert.ok(appSource.includes('Altura independente'));
+});
+
+test('Exportações e pastas em ordem alfabética: sem F7 na frente dos nomes de arquivos', async () => {
+  const {
+    buildAlphabeticalExportFileName,
+    buildOfferPsdCartazTargetPath,
+    buildUniqueCartazPathForOfferItem,
+    compareAlphabeticalPtBr,
+    stripLeadingF7FromName,
+  } = await import('../src/features/ofertas/service');
+  const { buildOutputPsdPath, buildOutputSkcartazPath } = await import('../src/features/scantech/service');
+
+  // 1. stripLeadingF7FromName remove prefixo numérico de F7 sem afetar marcas que começam com número curto
+  assert.equal(stripLeadingF7FromName('8473-mac-liane-semola-500g-parafuso', '8473'), 'mac-liane-semola-500g-parafuso');
+  assert.equal(stripLeadingF7FromName('0018722 - leite-l-vida-lider', '18722'), 'leite-l-vida-lider');
+  assert.equal(stripLeadingF7FromName('51-cachaca-pirassununga', '9999'), '51-cachaca-pirassununga');
+  assert.equal(stripLeadingF7FromName('3-coracoes-cafe-500g', '44388'), '3-coracoes-cafe-500g');
+
+  // 2. Nomes exportados de Pastas de Ofertas começam pelo produto e ordenam A-Z no Windows Explorer
+  const sampleItems = [
+    { f7: '8473', description: 'MAC LIANE SEMOLA 500G PARAFUSO' },
+    { f7: '44388', description: 'CAFE CABOCLO VCO 500G EX FORT' },
+    { f7: '21351', description: 'AZEITONA ATALAIA SC 80G C CAR' },
+    { f7: '14783', description: 'GRANOLA NATURALE 250G CEREAIS FRU' },
+    { f7: '18722', description: 'LEITE L VIDA LIDER 1L INT' },
+  ];
+  const exportedNames = sampleItems.map(it =>
+    buildAlphabeticalExportFileName({
+      description: it.description,
+      f7: it.f7,
+      paperFormat: 'A6',
+      extension: 'psd',
+    })
+  );
+  for (const name of exportedNames) {
+    assert.ok(!/^\d+[-_\s]/.test(name), `Arquivo exportado não deve começar com F7: ${name}`);
+  }
+  const sortedNames = [...exportedNames].sort((a, b) => a.localeCompare(b, 'pt-BR'));
+  assert.deepEqual(sortedNames, [
+    'azeitona-atalaia-sc-80g-c-car-[A6]-21351-oferta.psd',
+    'cafe-caboclo-vco-500g-ex-fort-[A6]-44388-oferta.psd',
+    'granola-naturale-250g-cereais-fru-[A6]-14783-oferta.psd',
+    'leite-l-vida-lider-1l-int-[A6]-18722-oferta.psd',
+    'mac-liane-semola-500g-parafuso-[A6]-8473-oferta.psd',
+  ]);
+
+  // 3. Caminho alternativo da biblioteca e reutilização de PSD não colocam F7 na frente
+  const offerTarget = buildOfferPsdCartazTargetPath('C:\\Biblioteca', '21351', 'AZEITONA ATALAIA 80G', 'A6');
+  assert.equal(offerTarget, 'C:\\Biblioteca\\azeitona-atalaia-80g [A6] - 21351.skcartaz');
+
+  const reused = buildUniqueCartazPathForOfferItem(
+    'C:\\Biblioteca',
+    'leite-lider.psd',
+    { f7: '18722', description: 'LEITE L VIDA LIDER 1L' },
+    'A5',
+    [{ path: 'C:\\Biblioteca\\leite-lider.skcartaz', productCode: '99999' }]
+  );
+  assert.equal(reused.path, 'C:\\Biblioteca\\leite-l-vida-lider-1l [A5] - 18722.skcartaz');
+
+  // 4. Scantech também exporta sem F7 na frente, removendo eventual prefixo F7 do PSD de origem
+  const scantechItem: any = {
+    f7: '8473',
+    description: 'MAC LIANE SEMOLA 500G',
+    sourcePsdName: '8473-mac-liane-semola-500g.psd',
+  };
+  assert.equal(
+    buildOutputPsdPath('C:\\Exportados', scantechItem),
+    'C:\\Exportados\\mac-liane-semola-500g-8473-oferta.psd'
+  );
+  assert.equal(
+    buildOutputSkcartazPath('C:\\Exportados', scantechItem),
+    'C:\\Exportados\\mac-liane-semola-500g-8473-oferta.skcartaz'
+  );
+
+  // 5. Ordenação alfabética pt-BR ignora acentos e caixa
+  assert.deepEqual(
+    ['Pão', 'Açúcar', 'Banana', 'Água'].sort(compareAlphabeticalPtBr),
+    ['Açúcar', 'Água', 'Banana', 'Pão']
+  );
+});
 
 

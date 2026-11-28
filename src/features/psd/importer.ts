@@ -1,6 +1,6 @@
 import { readPsd, type ColorMode, type Layer, type Psd, type RGB, type RGBA, type FRGB, type CMYK, type Grayscale } from 'ag-psd';
 import type { ImportedArtwork, ImportedLayerInfo, ImportedPricePart, ImportedPriceRole, ImportedRole, ImportedTextRole, PosterTemplateModel } from '../cartazes/types';
-import { resolveFontFamily, resolveFontWeight } from '../../components/editor/importedRenderer';
+import { normalizeValidityTransform, resolveFontFamily, resolveFontWeight } from '../../components/editor/importedRenderer';
 
 export const PSD_COLOR_MODE = {
   Bitmap: 0,
@@ -500,17 +500,96 @@ function applyLayerDropShadow(context: CanvasRenderingContext2D, layer: Layer) {
   context.shadowColor = colorHex(shadow.color as any, 'title');
 }
 
-function drawFallbackTextLayer(context: CanvasRenderingContext2D, layer: Layer) {
+function getEnabledStroke(layer: Layer): { size: number; color: string; position: string } | null {
+  const stroke = layer.effects?.stroke?.find(item => item.enabled !== false);
+  if (!stroke) return null;
+  const rawSize = typeof stroke.size === 'number' ? stroke.size : (stroke.size?.value ?? 0);
+  if (!Number.isFinite(rawSize) || rawSize <= 0) return null;
+  return {
+    size: rawSize,
+    color: colorHex(stroke.color as any, 'title'),
+    position: stroke.position ?? 'outside',
+  };
+}
+
+function drawStrokedLayerCanvas(context: CanvasRenderingContext2D, layer: Layer) {
+  const source = layer.canvas;
+  if (!source) return;
+  const left = layer.left ?? 0;
+  const top = layer.top ?? 0;
+  const stroke = getEnabledStroke(layer);
+
+  if (
+    stroke &&
+    stroke.position !== 'inside' &&
+    typeof document !== 'undefined' &&
+    typeof document.createElement === 'function'
+  ) {
+    const radius = Math.min(10, stroke.position === 'center' ? stroke.size / 2 : stroke.size);
+    const w = (source as HTMLCanvasElement).width || 0;
+    const h = (source as HTMLCanvasElement).height || 0;
+    if (radius >= 0.5 && w > 0 && h > 0) {
+      try {
+        const tint = document.createElement('canvas');
+        tint.width = w;
+        tint.height = h;
+        const tctx = tint.getContext('2d');
+        if (tctx && typeof tctx.drawImage === 'function' && typeof tctx.fillRect === 'function') {
+          tctx.drawImage(source as CanvasImageSource, 0, 0);
+          tctx.globalCompositeOperation = 'source-in';
+          tctx.fillStyle = stroke.color;
+          tctx.fillRect(0, 0, w, h);
+
+          // Desenha anéis de dilatação para reproduzir o traçado externo do Photoshop
+          const rings = radius > 1.5 ? [radius * 0.5, radius] : [radius];
+          for (const r of rings) {
+            const steps = r >= 2 ? 12 : 8;
+            for (let i = 0; i < steps; i++) {
+              const angle = (i * Math.PI * 2) / steps;
+              context.drawImage(
+                tint,
+                left + Math.cos(angle) * r,
+                top + Math.sin(angle) * r
+              );
+            }
+          }
+        }
+      } catch {
+        // Fallback seguro em ambientes mock/headless
+      }
+    }
+  }
+
+  context.drawImage(source as CanvasImageSource, left, top);
+}
+
+function isArialVencimentoFooterLayer(layer: Layer): boolean {
+  const txt = (layer.text?.text ?? layer.name ?? '').trim();
+  if (!txt) return false;
+  if (!/^(?:vencimento|item\s+pr[oó]ximo\s+ao\s+vencimento|n[aã]o\s+efetuamos\s+a\s+troca)\b/i.test(txt)) {
+    return false;
+  }
+  const style = layer.text?.style ?? layer.text?.styleRuns?.[0]?.style;
+  const fontName = style?.font?.name;
+  return !fontName || /arial/i.test(fontName);
+}
+
+function drawFallbackTextLayer(
+  context: CanvasRenderingContext2D,
+  layer: Layer,
+  weightOverride?: string
+) {
   const text = layer.text?.text?.trim();
   if (!text) return;
   const style = layer.text?.style ?? layer.text?.styleRuns?.[0]?.style;
   const fontName = style?.font?.name;
   const fontFamily = resolveFontFamily(fontName, 'Arial, sans-serif');
-  const fontWeight = style?.fauxBold ? '700' : resolveFontWeight(fontName, '400');
+  const fontWeight = weightOverride ?? (style?.fauxBold ? '700' : resolveFontWeight(fontName, '400'));
   const fontStyle = style?.fauxItalic ? 'italic ' : '';
   const fontSize = typeof style?.fontSize === 'number' && style.fontSize > 0 ? style.fontSize : 50;
   const fillColor = colorHex(style?.fillColor as any, 'title');
   const transform = layer.text?.transform;
+  const stroke = getEnabledStroke(layer);
   context.fillStyle = fillColor;
   context.font = `${fontStyle}${fontWeight} ${fontSize}px ${fontFamily}`;
   if (Array.isArray(transform) && transform.length === 6 && typeof context.transform === 'function') {
@@ -518,6 +597,16 @@ function drawFallbackTextLayer(context: CanvasRenderingContext2D, layer: Layer) 
     context.transform(a, b, c, d, tx, ty);
     context.textAlign = 'center';
     context.textBaseline = 'alphabetic';
+    if (stroke && typeof context.strokeText === 'function') {
+      const avgScale = Math.max(0.1, (Math.hypot(a, b) + Math.hypot(c, d)) / 2);
+      context.save();
+      context.lineJoin = 'round';
+      context.miterLimit = 2;
+      context.lineWidth = Math.max(1, (stroke.size / avgScale) * 2);
+      context.strokeStyle = stroke.color;
+      context.strokeText(text, 0, 0);
+      context.restore();
+    }
     context.fillText?.(text, 0, 0);
   } else {
     const left = layer.left ?? 0;
@@ -526,6 +615,15 @@ function drawFallbackTextLayer(context: CanvasRenderingContext2D, layer: Layer) 
     const height = Math.max(1, (layer.bottom ?? top) - top);
     context.textAlign = 'center';
     context.textBaseline = 'middle';
+    if (stroke && typeof context.strokeText === 'function') {
+      context.save();
+      context.lineJoin = 'round';
+      context.miterLimit = 2;
+      context.lineWidth = Math.max(1, stroke.size * 2);
+      context.strokeStyle = stroke.color;
+      context.strokeText(text, left + width / 2, top + height / 2);
+      context.restore();
+    }
     context.fillText?.(text, left + width / 2, top + height / 2);
   }
 }
@@ -545,9 +643,21 @@ function drawLayers(
     context.save();
     context.globalAlpha = typeof layer.opacity === 'number' ? Math.min(1, layer.opacity > 1 ? layer.opacity / 255 : layer.opacity) : 1;
     context.globalCompositeOperation = blend(layer.blendMode);
-    if (layer.canvas) {
+    const isRegularArialVencimentoFooter =
+      applyEffects &&
+      isArialVencimentoFooterLayer(layer) &&
+      (() => {
+        const st = layer.text?.style ?? layer.text?.styleRuns?.[0]?.style;
+        const fn = st?.font?.name || '';
+        return !st?.fauxBold && !/bold|black|heavy/i.test(fn);
+      })();
+
+    if (isRegularArialVencimentoFooter) {
+      applyLayerDropShadow(context, layer);
+      drawFallbackTextLayer(context, layer, '700');
+    } else if (layer.canvas) {
       if (applyEffects) applyLayerDropShadow(context, layer);
-      context.drawImage(layer.canvas, layer.left ?? 0, layer.top ?? 0);
+      drawStrokedLayerCanvas(context, layer);
     } else if (applyEffects && layer.vectorFill?.type === 'color') {
       const left = layer.left ?? 0;
       const top = layer.top ?? 0;
@@ -576,10 +686,10 @@ function partFromLayer(role: ImportedRole, id: string, analysis: PsdAnalysis): I
   const info = analysis.layers.find(item => item.id === id)!;
   const baseStyle = layer.text?.style;
   const runStyle = layer.text?.styleRuns?.[0]?.style;
-  const fontFamily = baseStyle?.font?.name ?? runStyle?.font?.name;
+  let fontFamily = baseStyle?.font?.name ?? runStyle?.font?.name;
   const fontSize = baseStyle?.fontSize ?? runStyle?.fontSize;
   const fillColor = baseStyle?.fillColor ?? runStyle?.fillColor;
-  const fauxBold = Boolean(baseStyle?.fauxBold ?? runStyle?.fauxBold);
+  let fauxBold = Boolean(baseStyle?.fauxBold ?? runStyle?.fauxBold);
   const fauxItalic = Boolean(baseStyle?.fauxItalic ?? runStyle?.fauxItalic);
   const rawHScale = baseStyle?.horizontalScale ?? runStyle?.horizontalScale;
   const rawVScale = baseStyle?.verticalScale ?? runStyle?.verticalScale;
@@ -590,7 +700,58 @@ function partFromLayer(role: ImportedRole, id: string, analysis: PsdAnalysis): I
     ? rawVScale
     : undefined;
   const shadow = layer.effects?.dropShadow?.find(item => item.enabled !== false);
-  const stroke = layer.effects?.stroke?.find(item => item.enabled !== false);
+  let stroke = layer.effects?.stroke?.find(item => item.enabled !== false);
+  let transform = layer.text?.transform as ImportedPricePart['transform'];
+  let bounds = { ...info.bounds };
+
+  // Em modelos de Vencimento, harmoniza proporção e peso tipográfico da data (ex.: "06/12")
+  // com a camada irmã "VENCIMENTO" para evitar mismatch Arial Bold x Arial Regular ou esticamento 1.6x.
+  if (role === 'validity') {
+    const valCy = (bounds.top + bounds.bottom) / 2;
+    let vencimentoSibling: Layer | undefined;
+    for (const [sibId, sibLayer] of analysis.runtime.entries()) {
+      if (sibId === id || sibLayer.hidden || !sibLayer.text) continue;
+      const sibText = (sibLayer.text.text ?? sibLayer.name ?? '').trim();
+      if (!/^vencimento\b/i.test(sibText)) continue;
+      const sibTop = sibLayer.top ?? 0;
+      const sibBottom = sibLayer.bottom ?? sibTop;
+      const sibCy = (sibTop + sibBottom) / 2;
+      if (Math.abs(sibCy - valCy) <= 60) {
+        vencimentoSibling = sibLayer;
+        break;
+      }
+    }
+
+    if (vencimentoSibling?.text && !stroke) {
+      stroke = vencimentoSibling.effects?.stroke?.find(item => item.enabled !== false);
+    }
+
+    // Padroniza textos de validade em Arial para Arial-BoldMT (peso 700), evitando divergência
+    // entre letras em Arial Bold e números em Arial Regular (sem duplicar com fauxBold).
+    if (!fontFamily || /arial/i.test(fontFamily)) {
+      fontFamily = 'Arial-BoldMT';
+      fauxBold = false;
+    }
+
+    if (Array.isArray(transform) && transform.length === 6) {
+      const origScaleX = Math.hypot(transform[0], transform[1]);
+      const sibTransform =
+        Array.isArray(vencimentoSibling?.text?.transform) && vencimentoSibling.text.transform.length === 6
+          ? (vencimentoSibling.text.transform as [number, number, number, number, number, number])
+          : undefined;
+      const normalized = normalizeValidityTransform(transform, bounds, sibTransform);
+      const newScaleX = Math.hypot(normalized[0], normalized[1]);
+      if (origScaleX > 0.01 && newScaleX / origScaleX < 0.99 && bounds.right > bounds.left) {
+        const factor = newScaleX / origScaleX;
+        bounds = {
+          ...bounds,
+          right: Math.round(bounds.left + (bounds.right - bounds.left) * factor),
+        };
+      }
+      transform = normalized;
+    }
+  }
+
   const rawDist = typeof shadow?.distance === 'number' ? shadow.distance : (shadow?.distance?.value ?? 0);
   const isPrice = role === 'whole' || role === 'fraction' || role === 'decimal' || role === 'fractionRule';
   const distance = rawDist || (isPrice ? 12 : 0);
@@ -599,8 +760,8 @@ function partFromLayer(role: ImportedRole, id: string, analysis: PsdAnalysis): I
   const size = typeof shadow?.size === 'number' ? shadow.size : (shadow?.size?.value ?? 0);
   const hasShadow = Boolean(shadow || isPrice);
   return {
-    role, layerId: id, bounds: info.bounds, fontFamily,
-    fontSize, originalText: layer.text?.text?.trim(), transform: layer.text?.transform as ImportedPricePart['transform'],
+    role, layerId: id, bounds, fontFamily,
+    fontSize, originalText: layer.text?.text?.trim(), transform,
     ...(fauxBold ? { fauxBold: true } : {}),
     ...(fauxItalic ? { fauxItalic: true } : {}),
     ...(horizontalScale !== undefined ? { horizontalScale } : {}),

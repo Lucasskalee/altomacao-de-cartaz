@@ -15,14 +15,18 @@ import type { OfferCampaign } from './features/ofertas/types';
 import { ScantechCreator } from './components/scantech/ScantechCreator';
 import {
   clampPartAdjustment,
+  computeGroupAxisScaleAdjustments,
+  computeGroupScaleAdjustments,
   computeHorizontalCenterDx,
   getEditableParts,
   getPartKey,
+  getUnionPartBounds,
   hasInvertedPsdPriceParts,
   importedPriceWarning,
   isPriceGroupRole,
   PART_ROLE_LABELS,
   repairInvertedPsdArtwork,
+  type ClampedPartAdjustment,
 } from './components/editor/importedRenderer';
 import { PrintConductor } from './components/condutor/PrintConductor';
 import {
@@ -251,7 +255,12 @@ export default function App() {
   const [showCustomModal, setShowCustomModal] = useState(false);
   const [showCanvasGrid, setShowCanvasGrid] = useState(false);
   const [lockPriceGroup, setLockPriceGroup] = useState(false);
-  const [selectedPartKey, setSelectedPartKey] = useState<string | null>(null);
+  const [canvasMarqueeMode, setCanvasMarqueeMode] = useState(false);
+  const [selectedPartKeys, setSelectedPartKeys] = useState<string[]>([]);
+  const selectedPartKey = selectedPartKeys[0] ?? null;
+  const setSelectedPartKey = useCallback((key: string | null) => {
+    setSelectedPartKeys(key ? [key] : []);
+  }, []);
   const [batchEditSession, setBatchEditSession] = useState<{ items: BatchEditItem[]; index: number } | null>(null);
   const [linkedArtworkEdit, setLinkedArtworkEdit] = useState<{ path: string | null; document: Cartaz } | null>(null);
   const [boxPriceDraft, setBoxPriceDraft] = useState<string | null>(null);
@@ -375,11 +384,12 @@ export default function App() {
       else if (showFormatMenu) setShowFormatMenu(false);
       else if (showCustomModal) setShowCustomModal(false);
       else if (confirmationModal) setConfirmationModal(null);
-      else if (selectedPartKey) setSelectedPartKey(null);
+      else if (canvasMarqueeMode) setCanvasMarqueeMode(false);
+      else if (selectedPartKeys.length > 0) setSelectedPartKeys([]);
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [showShortcutsModal, showFormatMenu, showCustomModal, confirmationModal, selectedPartKey]);
+  }, [showShortcutsModal, showFormatMenu, showCustomModal, confirmationModal, canvasMarqueeMode, selectedPartKeys.length]);
 
   const activeFormat: PosterFormatConfig = {
     paper: editor.document.layout.paper || 'A5',
@@ -459,10 +469,19 @@ export default function App() {
       : formatCentsBr(editor.document.product.boxPriceCents ?? safeEditorUnitCents * editorBoxQty);
   const imported = editor.document.layout.template === 'imported-psd';
   const editableParts = poster.artwork ? getEditableParts(poster.artwork) : [];
-  const selectedPart = selectedPartKey
-    ? editableParts.find(part => getPartKey(part) === selectedPartKey) ?? null
-    : null;
+  const selectedParts = selectedPartKeys.length > 0
+    ? editableParts.filter(part => selectedPartKeys.includes(getPartKey(part)))
+    : [];
+  const selectedPart = selectedParts[0] ?? null;
   const selectedPartAdj = selectedPart ? clampPartAdjustment(selectedPart.adjustments) : null;
+  const activeTransformParts =
+    selectedParts.length > 1
+      ? selectedParts
+      : selectedPart && lockPriceGroup && isPriceGroupRole(selectedPart.role)
+        ? editableParts.filter(part => isPriceGroupRole(part.role))
+        : selectedPart
+          ? [selectedPart]
+          : [];
   const hasAnyPartAdjustment = editableParts.some(part => {
     if (!part.adjustments) return false;
     const adj = clampPartAdjustment(part.adjustments);
@@ -905,26 +924,48 @@ export default function App() {
             setShowCanvasGrid(prev => !prev);
             return;
           }
+          if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'm') {
+            e.preventDefault();
+            setCanvasMarqueeMode(prev => !prev);
+            return;
+          }
           if (selectedPartKey && selectedPart && selectedPartAdj) {
             const applySelectedOrGroupAdjustment = (nextDx: number, nextDy: number, nextScale: number) => {
-              if (lockPriceGroup && isPriceGroupRole(selectedPart.role)) {
+              const targetParts = activeTransformParts;
+              if (targetParts.length > 1) {
                 const deltaDx = nextDx - selectedPartAdj.dx;
                 const deltaDy = nextDy - selectedPartAdj.dy;
                 const scaleRatio = selectedPartAdj.scale > 0 ? nextScale / selectedPartAdj.scale : 1;
-                const batch: Record<string, { dx: number; dy: number; scale: number }> = {};
-                for (const p of editableParts) {
-                  if (isPriceGroupRole(p.role)) {
+                if (scaleRatio !== 1) {
+                  const initialMap: Record<string, ClampedPartAdjustment> = {};
+                  for (const p of targetParts) {
+                    initialMap[getPartKey(p)] = clampPartAdjustment(p.adjustments);
+                  }
+                  const union = getUnionPartBounds(targetParts);
+                  const pivotX = union ? (union.left + union.right) / 2 : 0;
+                  const pivotY = union ? (union.top + union.bottom) / 2 : 0;
+                  editor.updateMultiplePartAdjustments(
+                    computeGroupScaleAdjustments(targetParts, initialMap, pivotX, pivotY, scaleRatio)
+                  );
+                } else {
+                  const batch: Record<string, ClampedPartAdjustment> = {};
+                  for (const p of targetParts) {
                     const cur = clampPartAdjustment(p.adjustments);
                     batch[getPartKey(p)] = clampPartAdjustment({
+                      ...cur,
                       dx: cur.dx + deltaDx,
                       dy: cur.dy + deltaDy,
-                      scale: Number((cur.scale * scaleRatio).toFixed(2)),
                     });
                   }
+                  editor.updateMultiplePartAdjustments(batch);
                 }
-                editor.updateMultiplePartAdjustments(batch);
               } else {
-                editor.updatePartAdjustment(selectedPartKey, { dx: nextDx, dy: nextDy, scale: nextScale });
+                editor.updatePartAdjustment(selectedPartKey, {
+                  ...selectedPartAdj,
+                  dx: nextDx,
+                  dy: nextDy,
+                  scale: nextScale,
+                });
               }
             };
             const step = e.shiftKey ? 10 : 2;
@@ -968,10 +1009,10 @@ export default function App() {
             }
             if (e.key === 'Delete') {
               e.preventDefault();
-              if (lockPriceGroup && isPriceGroupRole(selectedPart.role)) {
+              if (activeTransformParts.length > 1) {
                 const batch: Record<string, null> = {};
-                for (const p of editableParts) {
-                  if (isPriceGroupRole(p.role)) batch[getPartKey(p)] = null;
+                for (const p of activeTransformParts) {
+                  batch[getPartKey(p)] = null;
                 }
                 editor.updateMultiplePartAdjustments(batch);
               } else {
@@ -992,6 +1033,7 @@ export default function App() {
     imported,
     lockPriceGroup,
     editableParts,
+    activeTransformParts,
     selectedPart,
     selectedPartKey,
     selectedPartAdj,
@@ -1635,6 +1677,9 @@ export default function App() {
             price={editor.price}
             activeFormat={activeFormat}
             onChangeField={editor.change}
+            onUpdatePartAdjustment={editor.updatePartAdjustment}
+            onUpdateMultiplePartAdjustments={editor.updateMultiplePartAdjustments}
+            onResetPartAdjustments={editor.resetPartAdjustments}
             onExportPsd={handleExportOrOpenPsd}
             onSwitchModel={editor.switchModel}
             onClose={() => setIsSurgicalOpen(false)}
@@ -1853,7 +1898,7 @@ export default function App() {
                   <label htmlFor="sk-offer-validity">Validade da Oferta</label>
                   <input
                     id="sk-offer-validity"
-                    className="editor-input sk-tabular"
+                    className="editor-input sk-validity-text sk-tabular"
                     value={editor.document.product.validityText || poster.validityText || ''}
                     placeholder="Ex: 08/11/2026 ou OFERTA VÁLIDA ATÉ 25/10"
                     onChange={e => editor.change('validityText', e.target.value)}
@@ -2189,6 +2234,16 @@ export default function App() {
                 <div className="sk-canvas-toolbar-left">
                   <button
                     type="button"
+                    className={`editor-btn subtle sk-canvas-tool-btn ${canvasMarqueeMode ? 'is-active' : ''}`}
+                    onClick={() => setCanvasMarqueeMode(prev => !prev)}
+                    aria-pressed={canvasMarqueeMode}
+                    title="Clicar e arrastar em qualquer área da arte para selecionar várias camadas (atalho M)"
+                  >
+                    Selecionar (M)
+                  </button>
+
+                  <button
+                    type="button"
                     className={`editor-btn subtle sk-canvas-tool-btn ${showCanvasGrid ? 'is-active' : ''}`}
                     onClick={() => setShowCanvasGrid(prev => !prev)}
                     aria-pressed={showCanvasGrid}
@@ -2207,25 +2262,40 @@ export default function App() {
                     Preço junto
                   </button>
 
-                  <label className="sk-canvas-layer-picker">
-                    <span className="sr-only">Camada selecionada</span>
-                    <select
-                      className="editor-select sk-canvas-select"
-                      value={selectedPartKey ?? ''}
-                      onChange={e => setSelectedPartKey(e.target.value || null)}
-                      title="Clique direto na arte ou escolha uma camada para mover/redimensionar"
-                    >
-                      <option value="">Clique na arte ou selecione camada…</option>
-                      {editableParts.map(part => {
-                        const key = getPartKey(part);
-                        return (
-                          <option key={key} value={key}>
-                            {PART_ROLE_LABELS[part.role] ?? part.role}
-                          </option>
-                        );
-                      })}
-                    </select>
-                  </label>
+                  {selectedParts.length > 1 ? (
+                    <div className="sk-canvas-multi-pill" title="Várias camadas selecionadas — arraste ou redimensione pelos cantos/rolagem">
+                      <span>{selectedParts.length} camadas selecionadas</span>
+                      <button
+                        type="button"
+                        className="sk-canvas-multi-clear"
+                        onClick={() => setSelectedPartKeys([])}
+                        aria-label="Limpar seleção de camadas"
+                        title="Limpar seleção (Esc)"
+                      >
+                        ×
+                      </button>
+                    </div>
+                  ) : (
+                    <label className="sk-canvas-layer-picker">
+                      <span className="sr-only">Camada selecionada</span>
+                      <select
+                        className="editor-select sk-canvas-select"
+                        value={selectedPartKey ?? ''}
+                        onChange={e => setSelectedPartKey(e.target.value || null)}
+                        title="Clique direto na arte, arraste uma caixa de seleção ou escolha uma camada"
+                      >
+                        <option value="">Clique ou arraste na arte…</option>
+                        {editableParts.map(part => {
+                          const key = getPartKey(part);
+                          return (
+                            <option key={key} value={key}>
+                              {PART_ROLE_LABELS[part.role] ?? part.role}
+                            </option>
+                          );
+                        })}
+                      </select>
+                    </label>
+                  )}
                 </div>
 
                 {selectedPartKey && selectedPart && selectedPartAdj ? (
@@ -2238,14 +2308,12 @@ export default function App() {
                         value={selectedPartAdj.dx}
                         onChange={e => {
                           const nextDx = Number(e.target.value) || 0;
-                          if (lockPriceGroup && isPriceGroupRole(selectedPart.role)) {
+                          if (activeTransformParts.length > 1) {
                             const delta = nextDx - selectedPartAdj.dx;
-                            const batch: Record<string, { dx: number; dy: number; scale: number }> = {};
-                            for (const p of editableParts) {
-                              if (isPriceGroupRole(p.role)) {
-                                const cur = clampPartAdjustment(p.adjustments);
-                                batch[getPartKey(p)] = clampPartAdjustment({ ...cur, dx: cur.dx + delta });
-                              }
+                            const batch: Record<string, ClampedPartAdjustment> = {};
+                            for (const p of activeTransformParts) {
+                              const cur = clampPartAdjustment(p.adjustments);
+                              batch[getPartKey(p)] = clampPartAdjustment({ ...cur, dx: cur.dx + delta });
                             }
                             editor.updateMultiplePartAdjustments(batch);
                           } else {
@@ -2265,14 +2333,12 @@ export default function App() {
                         value={selectedPartAdj.dy}
                         onChange={e => {
                           const nextDy = Number(e.target.value) || 0;
-                          if (lockPriceGroup && isPriceGroupRole(selectedPart.role)) {
+                          if (activeTransformParts.length > 1) {
                             const delta = nextDy - selectedPartAdj.dy;
-                            const batch: Record<string, { dx: number; dy: number; scale: number }> = {};
-                            for (const p of editableParts) {
-                              if (isPriceGroupRole(p.role)) {
-                                const cur = clampPartAdjustment(p.adjustments);
-                                batch[getPartKey(p)] = clampPartAdjustment({ ...cur, dy: cur.dy + delta });
-                              }
+                            const batch: Record<string, ClampedPartAdjustment> = {};
+                            for (const p of activeTransformParts) {
+                              const cur = clampPartAdjustment(p.adjustments);
+                              batch[getPartKey(p)] = clampPartAdjustment({ ...cur, dy: cur.dy + delta });
                             }
                             editor.updateMultiplePartAdjustments(batch);
                           } else {
@@ -2284,7 +2350,7 @@ export default function App() {
                         }}
                       />
                     </label>
-                    <label className="sk-nudge-field" title="Tamanho relativo da camada (rolagem do mouse, + / - ou Shift + rolagem para ajuste fino)">
+                    <label className="sk-nudge-field" title="Tamanho proporcional da(s) camada(s) (cantos, rolagem do mouse ou + / -)">
                       <span>Tam</span>
                       <input
                         type="number"
@@ -2296,23 +2362,92 @@ export default function App() {
                         onChange={e => {
                           const pct = Math.max(40, Math.min(250, Number(e.target.value) || 100));
                           const nextScale = Number((pct / 100).toFixed(2));
-                          if (lockPriceGroup && isPriceGroupRole(selectedPart.role)) {
+                          if (activeTransformParts.length > 1) {
                             const ratio = selectedPartAdj.scale > 0 ? nextScale / selectedPartAdj.scale : 1;
-                            const batch: Record<string, { dx: number; dy: number; scale: number }> = {};
-                            for (const p of editableParts) {
-                              if (isPriceGroupRole(p.role)) {
-                                const cur = clampPartAdjustment(p.adjustments);
-                                batch[getPartKey(p)] = clampPartAdjustment({
-                                  ...cur,
-                                  scale: Number((cur.scale * ratio).toFixed(2)),
-                                });
-                              }
+                            const initialMap: Record<string, ClampedPartAdjustment> = {};
+                            for (const p of activeTransformParts) {
+                              initialMap[getPartKey(p)] = clampPartAdjustment(p.adjustments);
                             }
-                            editor.updateMultiplePartAdjustments(batch);
+                            const union = getUnionPartBounds(activeTransformParts);
+                            const pivotX = union ? (union.left + union.right) / 2 : 0;
+                            const pivotY = union ? (union.top + union.bottom) / 2 : 0;
+                            editor.updateMultiplePartAdjustments(
+                              computeGroupScaleAdjustments(activeTransformParts, initialMap, pivotX, pivotY, ratio)
+                            );
                           } else {
                             editor.updatePartAdjustment(selectedPartKey, {
                               ...selectedPartAdj,
                               scale: nextScale,
+                            });
+                          }
+                        }}
+                      />
+                      <span className="sk-nudge-unit">%</span>
+                    </label>
+                    <label className="sk-nudge-field" title="Largura independente (achatar/esticar na horizontal — alças laterais ou Shift + arrastar)">
+                      <span>L</span>
+                      <input
+                        type="number"
+                        min={30}
+                        max={250}
+                        step={5}
+                        className="editor-input sk-nudge-input sk-nudge-scale sk-tabular"
+                        value={Math.round((selectedPartAdj.scaleX ?? 1) * 100)}
+                        onChange={e => {
+                          const pct = Math.max(30, Math.min(250, Number(e.target.value) || 100));
+                          const nextScaleX = Number((pct / 100).toFixed(2));
+                          if (activeTransformParts.length > 1) {
+                            const curX = selectedPartAdj.scaleX ?? 1;
+                            const ratioX = curX > 0 ? nextScaleX / curX : 1;
+                            const initialMap: Record<string, ClampedPartAdjustment> = {};
+                            for (const p of activeTransformParts) {
+                              initialMap[getPartKey(p)] = clampPartAdjustment(p.adjustments);
+                            }
+                            const union = getUnionPartBounds(activeTransformParts);
+                            const pivotX = union ? (union.left + union.right) / 2 : 0;
+                            const pivotY = union ? (union.top + union.bottom) / 2 : 0;
+                            editor.updateMultiplePartAdjustments(
+                              computeGroupAxisScaleAdjustments(activeTransformParts, initialMap, pivotX, pivotY, ratioX, 1)
+                            );
+                          } else {
+                            editor.updatePartAdjustment(selectedPartKey, {
+                              ...selectedPartAdj,
+                              scaleX: nextScaleX,
+                            });
+                          }
+                        }}
+                      />
+                      <span className="sk-nudge-unit">%</span>
+                    </label>
+                    <label className="sk-nudge-field" title="Altura independente (achatar/esticar na vertical — alças topo/base ou Shift + arrastar)">
+                      <span>A</span>
+                      <input
+                        type="number"
+                        min={30}
+                        max={250}
+                        step={5}
+                        className="editor-input sk-nudge-input sk-nudge-scale sk-tabular"
+                        value={Math.round((selectedPartAdj.scaleY ?? 1) * 100)}
+                        onChange={e => {
+                          const pct = Math.max(30, Math.min(250, Number(e.target.value) || 100));
+                          const nextScaleY = Number((pct / 100).toFixed(2));
+                          if (activeTransformParts.length > 1) {
+                            const curY = selectedPartAdj.scaleY ?? 1;
+                            const ratioY = curY > 0 ? nextScaleY / curY : 1;
+                            const initialMap: Record<string, ClampedPartAdjustment> = {};
+                            for (const p of activeTransformParts) {
+                              initialMap[getPartKey(p)] = clampPartAdjustment(p.adjustments);
+                            }
+                            const union = getUnionPartBounds(activeTransformParts);
+                            const pivotX = union ? (union.left + union.right) / 2 : 0;
+                            const pivotY = union ? (union.top + union.bottom) / 2 : 0;
+                            editor.updateMultiplePartAdjustments(
+                              computeGroupAxisScaleAdjustments(activeTransformParts, initialMap, pivotX, pivotY, 1, ratioY)
+                            );
+                          } else {
+                            editor.updatePartAdjustment(selectedPartKey, {
+                              ...selectedPartAdj,
+                              scaleY: nextScaleY,
                             });
                           }
                         }}
@@ -2324,21 +2459,13 @@ export default function App() {
                       className="editor-btn subtle sk-canvas-tool-btn"
                       onClick={() => {
                         if (!poster.artwork) return;
-                        if (lockPriceGroup && isPriceGroupRole(selectedPart.role)) {
-                          const priceParts = editableParts.filter(p => isPriceGroupRole(p.role));
-                          let minLeft = Infinity;
-                          let maxRight = -Infinity;
-                          for (const p of priceParts) {
-                            const cur = clampPartAdjustment(p.adjustments);
-                            const cx = (p.bounds.left + p.bounds.right) / 2 + cur.dx;
-                            const hw = ((p.bounds.right - p.bounds.left) / 2) * cur.scale;
-                            minLeft = Math.min(minLeft, cx - hw);
-                            maxRight = Math.max(maxRight, cx + hw);
-                          }
-                          const groupCenter = (minLeft + maxRight) / 2;
+                        if (activeTransformParts.length > 1) {
+                          const union = getUnionPartBounds(activeTransformParts);
+                          if (!union) return;
+                          const groupCenter = (union.left + union.right) / 2;
                           const delta = Math.round(poster.artwork.canvas.width / 2 - groupCenter);
-                          const batch: Record<string, { dx: number; dy: number; scale: number }> = {};
-                          for (const p of priceParts) {
+                          const batch: Record<string, ClampedPartAdjustment> = {};
+                          for (const p of activeTransformParts) {
                             const cur = clampPartAdjustment(p.adjustments);
                             batch[getPartKey(p)] = clampPartAdjustment({ ...cur, dx: cur.dx + delta });
                           }
@@ -2359,24 +2486,24 @@ export default function App() {
                       type="button"
                       className="editor-btn subtle sk-canvas-tool-btn"
                       onClick={() => {
-                        if (lockPriceGroup && isPriceGroupRole(selectedPart.role)) {
+                        if (activeTransformParts.length > 1) {
                           const batch: Record<string, null> = {};
-                          for (const p of editableParts) {
-                            if (isPriceGroupRole(p.role)) batch[getPartKey(p)] = null;
+                          for (const p of activeTransformParts) {
+                            batch[getPartKey(p)] = null;
                           }
                           editor.updateMultiplePartAdjustments(batch);
                         } else {
                           editor.resetPartAdjustments(selectedPartKey);
                         }
                       }}
-                      title="Restaurar posição e tamanho originais desta camada (Delete)"
+                      title="Restaurar posição e tamanho originais das camadas selecionadas (Delete)"
                     >
                       Resetar
                     </button>
                   </div>
                 ) : (
                   <div className="sk-canvas-hint">
-                    <span>Arraste na prévia (imã automático · Alt solta) · Rolagem do mouse redimensiona (Shift = fino)</span>
+                    <span>Clique ou arraste para selecionar camadas · Com camada selecionada: alças laterais ou Shift + arrastar ajustam Largura (L) e Altura (A)</span>
                     {hasAnyPartAdjustment && (
                       <button
                         type="button"
@@ -2398,8 +2525,12 @@ export default function App() {
                 formatConfig={activeFormat}
                 showGrid={showCanvasGrid}
                 selectedPartKey={selectedPartKey}
+                selectedPartKeys={selectedPartKeys}
                 lockPriceGroup={lockPriceGroup}
+                marqueeMode={canvasMarqueeMode}
                 onSelectPart={imported ? setSelectedPartKey : undefined}
+                onSelectParts={imported ? setSelectedPartKeys : undefined}
+                onMarqueeComplete={() => setCanvasMarqueeMode(false)}
                 onUpdatePartAdjustment={imported ? editor.updatePartAdjustment : undefined}
                 onUpdateMultiplePartAdjustments={imported ? editor.updateMultiplePartAdjustments : undefined}
               />

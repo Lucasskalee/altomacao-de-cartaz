@@ -2,12 +2,21 @@ import { useEffect, useRef, useState } from 'react';
 import type { ImportedArtwork, PartAdjustment } from '../../features/cartazes/types';
 import {
   clampPartAdjustment,
+  computeGroupAxisScaleAdjustments,
+  computeGroupScaleAdjustments,
+  computeGroupSnapAdjustment,
   computeSnapAdjustment,
   drawImported,
   getEditableParts,
   getEffectivePartBounds,
+  getEffectivePartScales,
   getPartKey,
+  getPartsIntersectingRect,
+  getUnionPartBounds,
   isPriceGroupRole,
+  normalizeArtworkRect,
+  type ClampedPartAdjustment,
+  type MarqueePreview,
   type SnapGuides,
 } from './importedRenderer';
 import { extractSerializableArtwork, type PreparedPosterRenderPlan } from './posterRenderPlan';
@@ -79,8 +88,12 @@ export function PosterView({
   onRendered,
   showGrid = false,
   selectedPartKey = null,
+  selectedPartKeys,
   lockPriceGroup = false,
+  marqueeMode = false,
   onSelectPart,
+  onSelectParts,
+  onMarqueeComplete,
   onUpdatePartAdjustment,
   onUpdateMultiplePartAdjustments,
 }: {
@@ -90,8 +103,12 @@ export function PosterView({
   onRendered?: () => void;
   showGrid?: boolean;
   selectedPartKey?: string | null;
+  selectedPartKeys?: string[];
   lockPriceGroup?: boolean;
+  marqueeMode?: boolean;
   onSelectPart?: (partKey: string | null) => void;
+  onSelectParts?: (partKeys: string[]) => void;
+  onMarqueeComplete?: () => void;
   onUpdatePartAdjustment?: (partKey: string, adjustment: PartAdjustment) => void;
   onUpdateMultiplePartAdjustments?: (updates: Record<string, PartAdjustment>) => void;
 }) {
@@ -150,8 +167,12 @@ export function PosterView({
         onRendered={onRendered}
         showGrid={showGrid}
         selectedPartKey={selectedPartKey}
+        selectedPartKeys={selectedPartKeys}
         lockPriceGroup={lockPriceGroup}
+        marqueeMode={marqueeMode}
         onSelectPart={onSelectPart}
+        onSelectParts={onSelectParts}
+        onMarqueeComplete={onMarqueeComplete}
         onUpdatePartAdjustment={onUpdatePartAdjustment}
         onUpdateMultiplePartAdjustments={onUpdateMultiplePartAdjustments}
       />
@@ -176,6 +197,9 @@ export function PosterView({
             <span className="price-unit">{poster.unit || 'UN'}</span>
           </div>
         </div>
+        {poster.validityText?.trim() && (
+          <div className="poster-validity sk-validity-text">{poster.validityText.trim()}</div>
+        )}
       </div>
 
       {/* Overlay visual da grade 2×2 para prévia do Expositor A3 no editor */}
@@ -235,8 +259,12 @@ function ImportedPosterView({
   onRendered,
   showGrid = false,
   selectedPartKey = null,
+  selectedPartKeys,
   lockPriceGroup = false,
+  marqueeMode = false,
   onSelectPart,
+  onSelectParts,
+  onMarqueeComplete,
   onUpdatePartAdjustment,
   onUpdateMultiplePartAdjustments,
 }: {
@@ -246,30 +274,103 @@ function ImportedPosterView({
   onRendered?: () => void;
   showGrid?: boolean;
   selectedPartKey?: string | null;
+  selectedPartKeys?: string[];
   lockPriceGroup?: boolean;
+  marqueeMode?: boolean;
   onSelectPart?: (partKey: string | null) => void;
+  onSelectParts?: (partKeys: string[]) => void;
+  onMarqueeComplete?: () => void;
   onUpdatePartAdjustment?: (partKey: string, adjustment: PartAdjustment) => void;
   onUpdateMultiplePartAdjustments?: (updates: Record<string, PartAdjustment>) => void;
 }) {
   const ref = useRef<HTMLCanvasElement>(null);
   const onRenderedRef = useRef(onRendered);
   onRenderedRef.current = onRendered;
-  const interactive = !isPrint && Boolean(onSelectPart && onUpdatePartAdjustment && poster.artwork);
-  const [dragCursor, setDragCursor] = useState<'default' | 'grab' | 'grabbing' | 'nwse-resize'>('default');
+  const interactive =
+    !isPrint &&
+    Boolean((onSelectPart || onSelectParts) && onUpdatePartAdjustment && poster.artwork);
+  const [dragCursor, setDragCursor] = useState<
+    'default' | 'grab' | 'grabbing' | 'nwse-resize' | 'nesw-resize' | 'ew-resize' | 'ns-resize' | 'crosshair'
+  >('default');
   const [activeSnapGuides, setActiveSnapGuides] = useState<SnapGuides | null>(null);
-  const dragStateRef = useRef<{
-    mode: 'move' | 'resize';
-    partKey: string;
-    startArtX: number;
-    startArtY: number;
-    origDx: number;
-    origDy: number;
-    origScale: number;
-    centerX: number;
-    centerY: number;
-    startDist: number;
-    groupInitial: Record<string, { dx: number; dy: number; scale: number }> | null;
-  } | null>(null);
+  const [marqueePreview, setMarqueePreview] = useState<MarqueePreview | null>(null);
+  const [transformReadout, setTransformReadout] = useState<{ x: number; y: number; text: string } | null>(null);
+
+  const activeSelectedKeys: string[] =
+    selectedPartKeys !== undefined
+      ? selectedPartKeys
+      : selectedPartKey
+        ? [selectedPartKey]
+        : [];
+
+  const commitSelection = (keys: string[]) => {
+    const unique = Array.from(new Set(keys));
+    onSelectParts?.(unique);
+    onSelectPart?.(unique[0] ?? null);
+  };
+
+  const isExpositorPanel = Boolean(poster.expositorPanel);
+  const dims = getFormatDimensionsMm(formatConfig);
+  const widthMm = isExpositorPanel ? 297 : dims.width;
+  const heightMm = isExpositorPanel ? 420 : dims.height;
+
+  const dragStateRef = useRef<
+    | {
+        mode: 'move';
+        partKey: string;
+        startArtX: number;
+        startArtY: number;
+        origAdj: ClampedPartAdjustment;
+        groupInitial: Record<string, ClampedPartAdjustment> | null;
+      }
+    | {
+        mode: 'resize';
+        handle: 'nw' | 'ne' | 'sw' | 'se';
+        partKey: string;
+        startArtX: number;
+        startArtY: number;
+        origAdj: ClampedPartAdjustment;
+        centerX: number;
+        centerY: number;
+        startDist: number;
+        pivotX: number;
+        pivotY: number;
+        origUnion: { left: number; top: number; right: number; bottom: number };
+        groupInitial: Record<string, ClampedPartAdjustment>;
+      }
+    | {
+        mode: 'axis-resize';
+        handle: 'n' | 's' | 'w' | 'e';
+        partKey: string;
+        startArtX: number;
+        startArtY: number;
+        pivotX: number;
+        pivotY: number;
+        origUnion: { left: number; top: number; right: number; bottom: number };
+        groupInitial: Record<string, ClampedPartAdjustment>;
+      }
+    | {
+        mode: 'shift-stretch';
+        partKey: string;
+        clickedPartKey: string | null;
+        startArtX: number;
+        startArtY: number;
+        centerX: number;
+        centerY: number;
+        origUnion: { left: number; top: number; right: number; bottom: number };
+        groupInitial: Record<string, ClampedPartAdjustment>;
+        moved: boolean;
+      }
+    | {
+        mode: 'marquee';
+        startArtX: number;
+        startArtY: number;
+        additive: boolean;
+        baseSelection: string[];
+        fromToolMode: boolean;
+      }
+    | null
+  >(null);
 
   const clientToArtworkPoint = (clientX: number, clientY: number) => {
     const canvas = ref.current;
@@ -291,6 +392,74 @@ function ImportedPosterView({
     };
   };
 
+  const getSelectionHandleHit = (
+    pt: { x: number; y: number },
+    parts: ReturnType<typeof getEditableParts>,
+    keys: string[],
+    canvasWidth: number
+  ): {
+    handle: 'nw' | 'ne' | 'sw' | 'se' | 'n' | 's' | 'w' | 'e';
+    cursor: 'nwse-resize' | 'nesw-resize' | 'ew-resize' | 'ns-resize';
+    union: { left: number; top: number; right: number; bottom: number };
+  } | null => {
+    if (keys.length === 0) return null;
+    const keySet = new Set(keys);
+    const selectedParts = parts.filter(p => keySet.has(getPartKey(p)));
+    const union = getUnionPartBounds(selectedParts);
+    if (!union) return null;
+    const pad = Math.max(4, canvasWidth * 0.006);
+    const handleRadius = Math.max(22, canvasWidth * 0.026);
+    const left = union.left - pad;
+    const right = union.right + pad;
+    const top = union.top - pad;
+    const bottom = union.bottom + pad;
+    const midX = (left + right) / 2;
+    const midY = (top + bottom) / 2;
+    const handles: Array<{
+      handle: 'nw' | 'ne' | 'sw' | 'se' | 'n' | 's' | 'w' | 'e';
+      x: number;
+      y: number;
+      cursor: 'nwse-resize' | 'nesw-resize' | 'ew-resize' | 'ns-resize';
+    }> = [
+      { handle: 'nw', x: left, y: top, cursor: 'nwse-resize' },
+      { handle: 'ne', x: right, y: top, cursor: 'nesw-resize' },
+      { handle: 'sw', x: left, y: bottom, cursor: 'nesw-resize' },
+      { handle: 'se', x: right, y: bottom, cursor: 'nwse-resize' },
+      { handle: 'n', x: midX, y: top, cursor: 'ns-resize' },
+      { handle: 's', x: midX, y: bottom, cursor: 'ns-resize' },
+      { handle: 'w', x: left, y: midY, cursor: 'ew-resize' },
+      { handle: 'e', x: right, y: midY, cursor: 'ew-resize' },
+    ];
+    for (const h of handles) {
+      if (Math.hypot(pt.x - h.x, pt.y - h.y) <= handleRadius) {
+        return { handle: h.handle, cursor: h.cursor, union };
+      }
+    }
+    return null;
+  };
+
+  const formatTransformBadge = (
+    primaryAdj: PartAdjustment | undefined,
+    union: { left: number; top: number; right: number; bottom: number },
+    ratioX: number,
+    ratioY: number,
+    canvasW: number,
+    canvasH: number
+  ) => {
+    const { sx, sy } = getEffectivePartScales(primaryAdj);
+    const lPct = Math.round(sx * 100);
+    const aPct = Math.round(sy * 100);
+    const curWcm = canvasW > 0 ? (((union.right - union.left) * ratioX) / canvasW) * (widthMm / 10) : 0;
+    const curHcm = canvasH > 0 ? (((union.bottom - union.top) * ratioY) / canvasH) * (heightMm / 10) : 0;
+    const dimText =
+      Math.abs(ratioY - 1) < 0.005
+        ? `${curWcm.toFixed(2).replace('.', ',')} cm`
+        : Math.abs(ratioX - 1) < 0.005
+          ? `${curHcm.toFixed(2).replace('.', ',')} cm`
+          : `${curWcm.toFixed(1).replace('.', ',')}×${curHcm.toFixed(1).replace('.', ',')} cm`;
+    return `L: ${lPct}% · A: ${aPct}% · ${dimText}`;
+  };
+
   const handlePointerDown = (event: React.PointerEvent<HTMLCanvasElement>) => {
     if (!interactive || !poster.artwork || event.button !== 0) return;
     const pt = clientToArtworkPoint(event.clientX, event.clientY);
@@ -298,13 +467,30 @@ function ImportedPosterView({
 
     const parts = getEditableParts(poster.artwork);
     const pad = Math.max(8, poster.artwork.canvas.width * 0.01);
-    const handleRadius = Math.max(22, poster.artwork.canvas.width * 0.026);
+
+    const buildAdjustmentMap = (keys: string[]) => {
+      const keySet = new Set(keys);
+      const map: Record<string, ClampedPartAdjustment> = {};
+      for (const p of parts) {
+        const k = getPartKey(p);
+        if (keySet.has(k)) {
+          map[k] = clampPartAdjustment(p.adjustments);
+        }
+      }
+      return map;
+    };
+
+    const buildGroupInitial = (keys: string[]) => {
+      if (!onUpdateMultiplePartAdjustments || keys.length <= 1) return null;
+      const map = buildAdjustmentMap(keys);
+      return Object.keys(map).length > 1 ? map : null;
+    };
 
     const capturePriceGroup = (partRole: (typeof parts)[number]['role']) => {
       if (!lockPriceGroup || !onUpdateMultiplePartAdjustments || !isPriceGroupRole(partRole)) {
         return null;
       }
-      const map: Record<string, { dx: number; dy: number; scale: number }> = {};
+      const map: Record<string, ClampedPartAdjustment> = {};
       for (const p of parts) {
         if (isPriceGroupRole(p.role)) {
           map[getPartKey(p)] = clampPartAdjustment(p.adjustments);
@@ -313,32 +499,95 @@ function ImportedPosterView({
       return Object.keys(map).length > 1 ? map : null;
     };
 
-    // 1. Check resize handle of currently selected part first
-    if (selectedPartKey) {
-      const activePart = parts.find(p => getPartKey(p) === selectedPartKey);
-      if (activePart) {
-        const eff = getEffectivePartBounds(activePart);
-        const rx = eff.right + Math.max(4, poster.artwork.canvas.width * 0.006);
-        const ry = eff.bottom + Math.max(4, poster.artwork.canvas.width * 0.006);
-        if (Math.hypot(pt.x - rx, pt.y - ry) <= handleRadius) {
-          const currentAdj = clampPartAdjustment(activePart.adjustments);
-          const cx = (eff.left + eff.right) / 2;
-          const cy = (eff.top + eff.bottom) / 2;
-          dragStateRef.current = {
-            mode: 'resize',
-            partKey: selectedPartKey,
-            startArtX: pt.x,
-            startArtY: pt.y,
-            origDx: currentAdj.dx,
-            origDy: currentAdj.dy,
-            origScale: currentAdj.scale,
-            centerX: cx,
-            centerY: cy,
-            startDist: Math.max(16, Math.hypot(pt.x - cx, pt.y - cy)),
-            groupInitial: capturePriceGroup(activePart.role),
-          };
+    const resolveActiveTransformMap = (primaryPart: (typeof parts)[number]) => {
+      const group =
+        activeSelectedKeys.length > 1
+          ? buildGroupInitial(activeSelectedKeys)
+          : capturePriceGroup(primaryPart.role);
+      if (group) return group;
+      return { [getPartKey(primaryPart)]: clampPartAdjustment(primaryPart.adjustments) };
+    };
+
+    const startMarquee = () => {
+      dragStateRef.current = {
+        mode: 'marquee',
+        startArtX: pt.x,
+        startArtY: pt.y,
+        additive: event.shiftKey,
+        baseSelection: activeSelectedKeys,
+        fromToolMode: marqueeMode,
+      };
+      setMarqueePreview({
+        rect: normalizeArtworkRect(pt.x, pt.y, pt.x, pt.y),
+        widthCm: 0,
+        heightCm: 0,
+      });
+      event.currentTarget.setPointerCapture(event.pointerId);
+      setDragCursor('crosshair');
+    };
+
+    // 0. Explicit marquee tool mode: dragging anywhere creates a selection rectangle
+    if (marqueeMode) {
+      startMarquee();
+      return;
+    }
+
+    // 1. Check all 8 transform handles (4 corners + 4 middle edges for L/A independent scaling)
+    if (activeSelectedKeys.length > 0) {
+      const handleHit = getSelectionHandleHit(
+        pt,
+        parts,
+        activeSelectedKeys,
+        poster.artwork.canvas.width
+      );
+      if (handleHit) {
+        const primaryKey = activeSelectedKeys[0];
+        const primaryPart = parts.find(p => getPartKey(p) === primaryKey);
+        if (primaryPart) {
+          const currentAdj = clampPartAdjustment(primaryPart.adjustments);
+          const groupMap = resolveActiveTransformMap(primaryPart);
+          const targetParts = parts.filter(p => Object.prototype.hasOwnProperty.call(groupMap, getPartKey(p)));
+          const targetUnion = getUnionPartBounds(targetParts) ?? handleHit.union;
+          const cx = (targetUnion.left + targetUnion.right) / 2;
+          const cy = (targetUnion.top + targetUnion.bottom) / 2;
+
+          if (handleHit.handle === 'n' || handleHit.handle === 's' || handleHit.handle === 'w' || handleHit.handle === 'e') {
+            const pivotX =
+              handleHit.handle === 'e' ? targetUnion.left : handleHit.handle === 'w' ? targetUnion.right : cx;
+            const pivotY =
+              handleHit.handle === 's' ? targetUnion.top : handleHit.handle === 'n' ? targetUnion.bottom : cy;
+            dragStateRef.current = {
+              mode: 'axis-resize',
+              handle: handleHit.handle,
+              partKey: primaryKey,
+              startArtX: pt.x,
+              startArtY: pt.y,
+              pivotX,
+              pivotY,
+              origUnion: targetUnion,
+              groupInitial: groupMap,
+            };
+          } else {
+            const pivotX = handleHit.handle === 'ne' || handleHit.handle === 'se' ? targetUnion.left : targetUnion.right;
+            const pivotY = handleHit.handle === 'sw' || handleHit.handle === 'se' ? targetUnion.top : targetUnion.bottom;
+            dragStateRef.current = {
+              mode: 'resize',
+              handle: handleHit.handle,
+              partKey: primaryKey,
+              startArtX: pt.x,
+              startArtY: pt.y,
+              origAdj: currentAdj,
+              centerX: cx,
+              centerY: cy,
+              startDist: Math.max(16, Math.hypot(pt.x - cx, pt.y - cy)),
+              pivotX,
+              pivotY,
+              origUnion: targetUnion,
+              groupInitial: groupMap,
+            };
+          }
           event.currentTarget.setPointerCapture(event.pointerId);
-          setDragCursor('nwse-resize');
+          setDragCursor(handleHit.cursor);
           return;
         }
       }
@@ -359,31 +608,121 @@ function ImportedPosterView({
       .filter(item => item.hit)
       .sort((a, b) => a.area - b.area);
 
-    if (hits.length === 0) {
-      onSelectPart?.(null);
-      setDragCursor('default');
+    // 2a. Shift + Mouse:
+    // - Se clicou em camada NÃO selecionada: adiciona à seleção múltipla (Shift+clique).
+    // - Se já existe camada selecionada ("ligada") e pressionou Shift sobre ela (ou dentro do bloco
+    //   de múltiplas camadas selecionadas): ativa esticar/achatar livre (Largura L / Altura A) ao arrastar!
+    if (event.shiftKey) {
+      const hitKey = hits.length > 0 ? getPartKey(hits[0].part) : null;
+      const clickedSelectedLayer = Boolean(hitKey && activeSelectedKeys.includes(hitKey));
+      let insideSelectedUnion = false;
+      let selectedUnion: { left: number; top: number; right: number; bottom: number } | null = null;
+      if (activeSelectedKeys.length > 0) {
+        const keySet = new Set(activeSelectedKeys);
+        const selParts = parts.filter(p => keySet.has(getPartKey(p)));
+        selectedUnion = getUnionPartBounds(selParts);
+        if (
+          selectedUnion &&
+          pt.x >= selectedUnion.left - pad &&
+          pt.x <= selectedUnion.right + pad &&
+          pt.y >= selectedUnion.top - pad &&
+          pt.y <= selectedUnion.bottom + pad
+        ) {
+          insideSelectedUnion = true;
+        }
+      }
+
+      if (activeSelectedKeys.length > 0 && (clickedSelectedLayer || (insideSelectedUnion && !hitKey))) {
+        const primaryKey = activeSelectedKeys[0];
+        const primaryPart = parts.find(p => getPartKey(p) === primaryKey);
+        if (primaryPart) {
+          const groupMap = resolveActiveTransformMap(primaryPart);
+          const targetParts = parts.filter(p => Object.prototype.hasOwnProperty.call(groupMap, getPartKey(p)));
+          const targetUnion = getUnionPartBounds(targetParts) ?? selectedUnion ?? getEffectivePartBounds(primaryPart);
+          dragStateRef.current = {
+            mode: 'shift-stretch',
+            partKey: primaryKey,
+            clickedPartKey: hitKey,
+            startArtX: pt.x,
+            startArtY: pt.y,
+            centerX: (targetUnion.left + targetUnion.right) / 2,
+            centerY: (targetUnion.top + targetUnion.bottom) / 2,
+            origUnion: targetUnion,
+            groupInitial: groupMap,
+            moved: false,
+          };
+          event.currentTarget.setPointerCapture(event.pointerId);
+          setDragCursor('ew-resize');
+          return;
+        }
+      }
+
+      if (hits.length > 0 && hitKey) {
+        const nextKeys = activeSelectedKeys.includes(hitKey)
+          ? activeSelectedKeys.filter(k => k !== hitKey)
+          : [...activeSelectedKeys, hitKey];
+        commitSelection(nextKeys);
+        setDragCursor('grab');
+        return;
+      }
+    }
+
+    // 2b. Clicking on a layer (either already part of a multi-selection or a single layer)
+    if (hits.length > 0) {
+      const chosen = hits[0].part;
+      const key = getPartKey(chosen);
+      const keepMultiSelection = activeSelectedKeys.length > 1 && activeSelectedKeys.includes(key);
+      if (!keepMultiSelection) {
+        commitSelection([key]);
+      }
+      const currentAdj = clampPartAdjustment(chosen.adjustments);
+      const groupInitial = keepMultiSelection
+        ? buildGroupInitial(activeSelectedKeys)
+        : capturePriceGroup(chosen.role);
+      dragStateRef.current = {
+        mode: 'move',
+        partKey: key,
+        startArtX: pt.x,
+        startArtY: pt.y,
+        origAdj: currentAdj,
+        groupInitial,
+      };
+      event.currentTarget.setPointerCapture(event.pointerId);
+      setDragCursor('grabbing');
       return;
     }
 
-    const chosen = hits[0].part;
-    const key = getPartKey(chosen);
-    onSelectPart?.(key);
-    const currentAdj = clampPartAdjustment(chosen.adjustments);
-    dragStateRef.current = {
-      mode: 'move',
-      partKey: key,
-      startArtX: pt.x,
-      startArtY: pt.y,
-      origDx: currentAdj.dx,
-      origDy: currentAdj.dy,
-      origScale: currentAdj.scale,
-      centerX: (hits[0].eff.left + hits[0].eff.right) / 2,
-      centerY: (hits[0].eff.top + hits[0].eff.bottom) / 2,
-      startDist: 1,
-      groupInitial: capturePriceGroup(chosen.role),
-    };
-    event.currentTarget.setPointerCapture(event.pointerId);
-    setDragCursor('grabbing');
+    // 2c. Clicking inside the gap of an active multi-selection box moves the entire selected group
+    if (!event.shiftKey && activeSelectedKeys.length > 1) {
+      const keySet = new Set(activeSelectedKeys);
+      const selectedParts = parts.filter(p => keySet.has(getPartKey(p)));
+      const union = getUnionPartBounds(selectedParts);
+      if (
+        union &&
+        pt.x >= union.left - pad &&
+        pt.x <= union.right + pad &&
+        pt.y >= union.top - pad &&
+        pt.y <= union.bottom + pad
+      ) {
+        const primary = selectedParts[0];
+        const primaryKey = getPartKey(primary);
+        const currentAdj = clampPartAdjustment(primary.adjustments);
+        dragStateRef.current = {
+          mode: 'move',
+          partKey: primaryKey,
+          startArtX: pt.x,
+          startArtY: pt.y,
+          origAdj: currentAdj,
+          groupInitial: buildGroupInitial(activeSelectedKeys),
+        };
+        event.currentTarget.setPointerCapture(event.pointerId);
+        setDragCursor('grabbing');
+        return;
+      }
+    }
+
+    // 3. Empty canvas click & drag starts Photoshop-style marquee selection box
+    startMarquee();
   };
 
   const handlePointerMove = (event: React.PointerEvent<HTMLCanvasElement>) => {
@@ -393,103 +732,286 @@ function ImportedPosterView({
 
     const drag = dragStateRef.current;
     if (drag) {
+      if (drag.mode === 'marquee') {
+        const rect = normalizeArtworkRect(drag.startArtX, drag.startArtY, pt.x, pt.y);
+        const widthCm =
+          poster.artwork.canvas.width > 0
+            ? ((rect.right - rect.left) / poster.artwork.canvas.width) * (widthMm / 10)
+            : undefined;
+        const heightCm =
+          poster.artwork.canvas.height > 0
+            ? ((rect.bottom - rect.top) / poster.artwork.canvas.height) * (heightMm / 10)
+            : undefined;
+        setMarqueePreview({ rect, widthCm, heightCm });
+        return;
+      }
+
       const parts = getEditableParts(poster.artwork);
       const draggedPart = parts.find(p => getPartKey(p) === drag.partKey);
-      if (drag.mode === 'move') {
-        const rawDx = Math.round(drag.origDx + (pt.x - drag.startArtX));
-        const rawDy = Math.round(drag.origDy + (pt.y - drag.startArtY));
-
-        let finalDx = rawDx;
-        let finalDy = rawDy;
-        let guides: SnapGuides | null = null;
-
-        // Hold Alt to bypass magnetic snapping (Photoshop convention)
-        if (draggedPart && !event.altKey) {
-          const excludedKeys = new Set<string>([
-            drag.partKey,
-            ...(drag.groupInitial ? Object.keys(drag.groupInitial) : []),
-          ]);
-          const siblings = parts.filter(p => !excludedKeys.has(getPartKey(p)));
-          const snapped = computeSnapAdjustment(
-            draggedPart,
-            rawDx,
-            rawDy,
-            drag.origScale,
-            poster.artwork,
-            siblings,
-            showGrid
-          );
-          finalDx = snapped.dx;
-          finalDy = snapped.dy;
-          guides =
-            snapped.guides.verticalX !== null || snapped.guides.horizontalY !== null
-              ? snapped.guides
-              : null;
+      const applyBatchOrSingle = (batch: Record<string, PartAdjustment>) => {
+        const keys = Object.keys(batch);
+        if (keys.length === 0) return;
+        if (keys.length > 1 && onUpdateMultiplePartAdjustments) {
+          onUpdateMultiplePartAdjustments(batch);
+        } else {
+          const k = keys[0];
+          onUpdatePartAdjustment?.(k, batch[k]);
         }
-        setActiveSnapGuides(guides);
+      };
+
+      if (drag.mode === 'move') {
+        const rawDeltaX = Math.round(pt.x - drag.startArtX);
+        const rawDeltaY = Math.round(pt.y - drag.startArtY);
 
         if (drag.groupInitial && onUpdateMultiplePartAdjustments) {
-          const deltaX = finalDx - drag.origDx;
-          const deltaY = finalDy - drag.origDy;
+          const groupKeys = new Set(Object.keys(drag.groupInitial));
+          const groupParts = parts.filter(p => groupKeys.has(getPartKey(p)));
+          const siblings = parts.filter(p => !groupKeys.has(getPartKey(p)));
+
+          let deltaX = rawDeltaX;
+          let deltaY = rawDeltaY;
+          let guides: SnapGuides | null = null;
+          if (!event.altKey) {
+            const snapped = computeGroupSnapAdjustment(
+              groupParts,
+              rawDeltaX,
+              rawDeltaY,
+              drag.groupInitial,
+              poster.artwork,
+              siblings,
+              showGrid
+            );
+            deltaX = snapped.deltaX;
+            deltaY = snapped.deltaY;
+            guides =
+              snapped.guides.verticalX !== null || snapped.guides.horizontalY !== null
+                ? snapped.guides
+                : null;
+          }
+          setActiveSnapGuides(guides);
+
           const batch: Record<string, PartAdjustment> = {};
           for (const [k, init] of Object.entries(drag.groupInitial)) {
             batch[k] = clampPartAdjustment({
+              ...init,
               dx: init.dx + deltaX,
               dy: init.dy + deltaY,
-              scale: init.scale,
             });
           }
           onUpdateMultiplePartAdjustments(batch);
         } else {
+          const rawDx = Math.round(drag.origAdj.dx + rawDeltaX);
+          const rawDy = Math.round(drag.origAdj.dy + rawDeltaY);
+          let finalDx = rawDx;
+          let finalDy = rawDy;
+          let guides: SnapGuides | null = null;
+
+          // Hold Alt to bypass magnetic snapping (Photoshop convention)
+          if (draggedPart && !event.altKey) {
+            const siblings = parts.filter(p => getPartKey(p) !== drag.partKey);
+            const snapped = computeSnapAdjustment(
+              draggedPart,
+              rawDx,
+              rawDy,
+              drag.origAdj.scale,
+              poster.artwork,
+              siblings,
+              showGrid,
+              drag.origAdj.scaleX ?? 1,
+              drag.origAdj.scaleY ?? 1
+            );
+            finalDx = snapped.dx;
+            finalDy = snapped.dy;
+            guides =
+              snapped.guides.verticalX !== null || snapped.guides.horizontalY !== null
+                ? snapped.guides
+                : null;
+          }
+          setActiveSnapGuides(guides);
           onUpdatePartAdjustment?.(drag.partKey, {
+            ...drag.origAdj,
             dx: finalDx,
             dy: finalDy,
-            scale: drag.origScale,
           });
         }
-      } else {
+        return;
+      }
+
+      if (drag.mode === 'axis-resize') {
         setActiveSnapGuides(null);
+        const groupKeys = new Set(Object.keys(drag.groupInitial));
+        const groupParts = parts.filter(p => groupKeys.has(getPartKey(p)));
+        const origW = Math.max(24, drag.origUnion.right - drag.origUnion.left);
+        const origH = Math.max(24, drag.origUnion.bottom - drag.origUnion.top);
+        let ratioX = 1;
+        let ratioY = 1;
+        if (drag.handle === 'e') {
+          ratioX = Math.max(0.2, (pt.x - drag.pivotX) / origW);
+        } else if (drag.handle === 'w') {
+          ratioX = Math.max(0.2, (drag.pivotX - pt.x) / origW);
+        } else if (drag.handle === 's') {
+          ratioY = Math.max(0.2, (pt.y - drag.pivotY) / origH);
+        } else if (drag.handle === 'n') {
+          ratioY = Math.max(0.2, (drag.pivotY - pt.y) / origH);
+        }
+        const batch = computeGroupAxisScaleAdjustments(
+          groupParts,
+          drag.groupInitial,
+          drag.pivotX,
+          drag.pivotY,
+          ratioX,
+          ratioY
+        );
+        applyBatchOrSingle(batch);
+        setTransformReadout({
+          x: pt.x,
+          y: pt.y,
+          text: formatTransformBadge(
+            batch[drag.partKey],
+            drag.origUnion,
+            ratioX,
+            ratioY,
+            poster.artwork.canvas.width,
+            poster.artwork.canvas.height
+          ),
+        });
+        return;
+      }
+
+      if (drag.mode === 'shift-stretch') {
+        const deltaX = pt.x - drag.startArtX;
+        const deltaY = pt.y - drag.startArtY;
+        if (!drag.moved && Math.hypot(deltaX, deltaY) < 5) {
+          return;
+        }
+        drag.moved = true;
+        setActiveSnapGuides(null);
+
+        const groupKeys = new Set(Object.keys(drag.groupInitial));
+        const groupParts = parts.filter(p => groupKeys.has(getPartKey(p)));
+        const origW = Math.max(60, drag.origUnion.right - drag.origUnion.left);
+        const origH = Math.max(40, drag.origUnion.bottom - drag.origUnion.top);
+
+        // Eixo predominante evita distorcer altura sem querer ao achatar largura (e vice-versa)
+        const absX = Math.abs(deltaX);
+        const absY = Math.abs(deltaY);
+        let ratioX = 1;
+        let ratioY = 1;
+        if (absX > absY * 1.6) {
+          ratioX = Math.max(0.25, (origW + deltaX * 2) / origW);
+          if (dragCursor !== 'ew-resize') setDragCursor('ew-resize');
+        } else if (absY > absX * 1.6) {
+          ratioY = Math.max(0.25, (origH + deltaY * 2) / origH);
+          if (dragCursor !== 'ns-resize') setDragCursor('ns-resize');
+        } else {
+          ratioX = Math.max(0.25, (origW + deltaX * 2) / origW);
+          ratioY = Math.max(0.25, (origH + deltaY * 2) / origH);
+          if (dragCursor !== 'nwse-resize') setDragCursor('nwse-resize');
+        }
+
+        const batch = computeGroupAxisScaleAdjustments(
+          groupParts,
+          drag.groupInitial,
+          drag.centerX,
+          drag.centerY,
+          ratioX,
+          ratioY
+        );
+        applyBatchOrSingle(batch);
+        setTransformReadout({
+          x: pt.x,
+          y: pt.y,
+          text: formatTransformBadge(
+            batch[drag.partKey],
+            drag.origUnion,
+            ratioX,
+            ratioY,
+            poster.artwork.canvas.width,
+            poster.artwork.canvas.height
+          ),
+        });
+        return;
+      }
+
+      // Corner resize: proportional by default; hold Shift for free independent Width/Height transform
+      setActiveSnapGuides(null);
+      const groupKeys = new Set(Object.keys(drag.groupInitial));
+      const groupParts = parts.filter(p => groupKeys.has(getPartKey(p)));
+      if (event.shiftKey) {
+        const origW = Math.max(24, drag.origUnion.right - drag.origUnion.left);
+        const origH = Math.max(24, drag.origUnion.bottom - drag.origUnion.top);
+        const rawW = drag.handle === 'ne' || drag.handle === 'se' ? pt.x - drag.pivotX : drag.pivotX - pt.x;
+        const rawH = drag.handle === 'sw' || drag.handle === 'se' ? pt.y - drag.pivotY : drag.pivotY - pt.y;
+        const ratioX = Math.max(0.2, rawW / origW);
+        const ratioY = Math.max(0.2, rawH / origH);
+        const batch = computeGroupAxisScaleAdjustments(
+          groupParts,
+          drag.groupInitial,
+          drag.pivotX,
+          drag.pivotY,
+          ratioX,
+          ratioY
+        );
+        applyBatchOrSingle(batch);
+        setTransformReadout({
+          x: pt.x,
+          y: pt.y,
+          text: formatTransformBadge(
+            batch[drag.partKey],
+            drag.origUnion,
+            ratioX,
+            ratioY,
+            poster.artwork.canvas.width,
+            poster.artwork.canvas.height
+          ),
+        });
+      } else {
         const currentDist = Math.max(12, Math.hypot(pt.x - drag.centerX, pt.y - drag.centerY));
         const ratio = currentDist / drag.startDist;
-        if (drag.groupInitial && onUpdateMultiplePartAdjustments) {
-          const batch: Record<string, PartAdjustment> = {};
-          for (const [k, init] of Object.entries(drag.groupInitial)) {
-            batch[k] = clampPartAdjustment({
-              dx: init.dx,
-              dy: init.dy,
-              scale: Number((init.scale * ratio).toFixed(2)),
-            });
-          }
-          onUpdateMultiplePartAdjustments(batch);
-        } else {
-          const nextScale = Number(Math.max(0.4, Math.min(2.5, drag.origScale * ratio)).toFixed(2));
-          onUpdatePartAdjustment?.(drag.partKey, {
-            dx: drag.origDx,
-            dy: drag.origDy,
-            scale: nextScale,
-          });
-        }
+        const batch = computeGroupScaleAdjustments(
+          groupParts,
+          drag.groupInitial,
+          drag.centerX,
+          drag.centerY,
+          ratio
+        );
+        applyBatchOrSingle(batch);
+        setTransformReadout({
+          x: pt.x,
+          y: pt.y,
+          text: formatTransformBadge(
+            batch[drag.partKey],
+            drag.origUnion,
+            ratio,
+            ratio,
+            poster.artwork.canvas.width,
+            poster.artwork.canvas.height
+          ),
+        });
       }
       return;
     }
 
     // Hover cursor affordance
+    if (marqueeMode) {
+      if (dragCursor !== 'crosshair') setDragCursor('crosshair');
+      return;
+    }
     const parts = getEditableParts(poster.artwork);
-    const handleRadius = Math.max(22, poster.artwork.canvas.width * 0.026);
-    if (selectedPartKey) {
-      const activePart = parts.find(p => getPartKey(p) === selectedPartKey);
-      if (activePart) {
-        const eff = getEffectivePartBounds(activePart);
-        const rx = eff.right + Math.max(4, poster.artwork.canvas.width * 0.006);
-        const ry = eff.bottom + Math.max(4, poster.artwork.canvas.width * 0.006);
-        if (Math.hypot(pt.x - rx, pt.y - ry) <= handleRadius) {
-          if (dragCursor !== 'nwse-resize') setDragCursor('nwse-resize');
-          return;
-        }
+    if (activeSelectedKeys.length > 0) {
+      const handleHit = getSelectionHandleHit(
+        pt,
+        parts,
+        activeSelectedKeys,
+        poster.artwork.canvas.width
+      );
+      if (handleHit) {
+        if (dragCursor !== handleHit.cursor) setDragCursor(handleHit.cursor);
+        return;
       }
     }
     const pad = Math.max(8, poster.artwork.canvas.width * 0.01);
-    const overPart = parts.some(part => {
+    const overPart = parts.find(part => {
       const eff = getEffectivePartBounds(part);
       return (
         pt.x >= eff.left - pad &&
@@ -498,26 +1020,86 @@ function ImportedPosterView({
         pt.y <= eff.bottom + pad
       );
     });
-    const nextCursor = overPart ? 'grab' : 'default';
+    let overGroupBox = false;
+    if (!overPart && activeSelectedKeys.length > 1) {
+      const keySet = new Set(activeSelectedKeys);
+      const union = getUnionPartBounds(parts.filter(p => keySet.has(getPartKey(p))));
+      if (
+        union &&
+        pt.x >= union.left - pad &&
+        pt.x <= union.right + pad &&
+        pt.y >= union.top - pad &&
+        pt.y <= union.bottom + pad
+      ) {
+        overGroupBox = true;
+      }
+    }
+    const overSelectedWithShift =
+      event.shiftKey &&
+      activeSelectedKeys.length > 0 &&
+      (Boolean(overPart && activeSelectedKeys.includes(getPartKey(overPart))) || overGroupBox);
+    const nextCursor = overSelectedWithShift
+      ? 'ew-resize'
+      : overPart || overGroupBox
+        ? 'grab'
+        : 'crosshair';
     if (dragCursor !== nextCursor) setDragCursor(nextCursor);
   };
 
   const handlePointerUp = (event: React.PointerEvent<HTMLCanvasElement>) => {
-    if (dragStateRef.current) {
-      dragStateRef.current = null;
-      setActiveSnapGuides(null);
-      if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-        event.currentTarget.releasePointerCapture(event.pointerId);
+    const drag = dragStateRef.current;
+    if (!drag) return;
+
+    dragStateRef.current = null;
+    setActiveSnapGuides(null);
+    setTransformReadout(null);
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+
+    if (drag.mode === 'shift-stretch') {
+      // Shift+clique rápido (sem arrastar) numa camada dentro de seleção múltipla remove-a da seleção
+      if (!drag.moved && drag.clickedPartKey && activeSelectedKeys.length > 1) {
+        commitSelection(activeSelectedKeys.filter(k => k !== drag.clickedPartKey));
       }
       setDragCursor('grab');
+      return;
     }
+
+    if (drag.mode === 'marquee') {
+      setMarqueePreview(null);
+      const pt = clientToArtworkPoint(event.clientX, event.clientY);
+      if (pt && poster.artwork) {
+        const dist = Math.hypot(pt.x - drag.startArtX, pt.y - drag.startArtY);
+        if (dist < 6) {
+          if (!drag.additive) {
+            commitSelection([]);
+          }
+        } else {
+          const rect = normalizeArtworkRect(drag.startArtX, drag.startArtY, pt.x, pt.y);
+          const parts = getEditableParts(poster.artwork);
+          const matchedKeys = getPartsIntersectingRect(parts, rect).map(getPartKey);
+          const nextKeys = drag.additive
+            ? Array.from(new Set([...drag.baseSelection, ...matchedKeys]))
+            : matchedKeys;
+          commitSelection(nextKeys);
+        }
+      }
+      if (drag.fromToolMode) {
+        onMarqueeComplete?.();
+      }
+      setDragCursor('default');
+      return;
+    }
+
+    setDragCursor('grab');
   };
 
   // Mantém referência atualizada para rolagem rápida do mouse sem recriar o listener
   const wheelStateRef = useRef({
     interactive,
     artwork: poster.artwork,
-    selectedPartKey,
+    activeSelectedKeys,
     lockPriceGroup,
     onUpdatePartAdjustment,
     onUpdateMultiplePartAdjustments,
@@ -525,7 +1107,7 @@ function ImportedPosterView({
   wheelStateRef.current = {
     interactive,
     artwork: poster.artwork,
-    selectedPartKey,
+    activeSelectedKeys,
     lockPriceGroup,
     onUpdatePartAdjustment,
     onUpdateMultiplePartAdjustments,
@@ -537,41 +1119,68 @@ function ImportedPosterView({
 
     const handleWheel = (event: WheelEvent) => {
       const state = wheelStateRef.current;
-      if (!state.interactive || !state.artwork || !state.selectedPartKey) return;
+      if (!state.interactive || !state.artwork || state.activeSelectedKeys.length === 0) return;
       if (!Number.isFinite(event.deltaY) || event.deltaY === 0) return;
 
       const parts = getEditableParts(state.artwork);
-      const activePart = parts.find(p => getPartKey(p) === state.selectedPartKey);
+      const primaryKey = state.activeSelectedKeys[0];
+      const activePart = parts.find(p => getPartKey(p) === primaryKey);
       if (!activePart) return;
 
-      // Bloqueia a rolagem da página enquanto redimensiona a camada selecionada
+      // Bloqueia a rolagem da página enquanto redimensiona a(s) camada(s) selecionada(s)
       event.preventDefault();
 
       const currentAdj = clampPartAdjustment(activePart.adjustments);
       const nextScale = computeWheelScaledValue(currentAdj.scale, event.deltaY, event.shiftKey);
       if (nextScale === currentAdj.scale) return;
 
-      if (state.lockPriceGroup && state.onUpdateMultiplePartAdjustments && isPriceGroupRole(activePart.role)) {
-        const ratio = currentAdj.scale > 0 ? nextScale / currentAdj.scale : 1;
-        const batch: Record<string, PartAdjustment> = {};
-        for (const p of parts) {
-          if (isPriceGroupRole(p.role)) {
-            const cur = clampPartAdjustment(p.adjustments);
-            batch[getPartKey(p)] = clampPartAdjustment({
-              dx: cur.dx,
-              dy: cur.dy,
-              scale: Number((cur.scale * ratio).toFixed(2)),
-            });
+      const ratio = currentAdj.scale > 0 ? nextScale / currentAdj.scale : 1;
+
+      if (state.activeSelectedKeys.length > 1 && state.onUpdateMultiplePartAdjustments) {
+        const keySet = new Set(state.activeSelectedKeys);
+        const selectedParts = parts.filter(p => keySet.has(getPartKey(p)));
+        const union = getUnionPartBounds(selectedParts);
+        if (union && selectedParts.length > 1) {
+          const initialMap: Record<string, ClampedPartAdjustment> = {};
+          for (const p of selectedParts) {
+            initialMap[getPartKey(p)] = clampPartAdjustment(p.adjustments);
           }
+          const batch = computeGroupScaleAdjustments(
+            selectedParts,
+            initialMap,
+            (union.left + union.right) / 2,
+            (union.top + union.bottom) / 2,
+            ratio
+          );
+          state.onUpdateMultiplePartAdjustments(batch);
+          return;
         }
-        state.onUpdateMultiplePartAdjustments(batch);
-      } else {
-        state.onUpdatePartAdjustment?.(state.selectedPartKey, {
-          dx: currentAdj.dx,
-          dy: currentAdj.dy,
-          scale: nextScale,
-        });
       }
+
+      if (state.lockPriceGroup && state.onUpdateMultiplePartAdjustments && isPriceGroupRole(activePart.role)) {
+        const priceParts = parts.filter(p => isPriceGroupRole(p.role));
+        const union = getUnionPartBounds(priceParts);
+        const initialMap: Record<string, ClampedPartAdjustment> = {};
+        for (const p of priceParts) {
+          initialMap[getPartKey(p)] = clampPartAdjustment(p.adjustments);
+        }
+        if (union && priceParts.length > 1) {
+          const batch = computeGroupScaleAdjustments(
+            priceParts,
+            initialMap,
+            (union.left + union.right) / 2,
+            (union.top + union.bottom) / 2,
+            ratio
+          );
+          state.onUpdateMultiplePartAdjustments(batch);
+          return;
+        }
+      }
+
+      state.onUpdatePartAdjustment?.(primaryKey, {
+        ...currentAdj,
+        scale: nextScale,
+      });
     };
 
     canvas.addEventListener('wheel', handleWheel, { passive: false });
@@ -580,10 +1189,6 @@ function ImportedPosterView({
     };
   }, [isPrint]);
 
-  const isExpositorPanel = Boolean(poster.expositorPanel);
-  const dims = getFormatDimensionsMm(formatConfig);
-  const widthMm = isExpositorPanel ? 297 : dims.width;
-  const heightMm = isExpositorPanel ? 420 : dims.height;
   const isLandscape = heightMm < widthMm;
 
   // Preserva proporção exata nativa da arte PSD caso disponível para evitar bordas vazias
@@ -640,8 +1245,11 @@ function ImportedPosterView({
           productImage: poster.productImage,
           showSurgicalGuides: isPrint ? false : poster.showSurgicalGuides,
           showGrid: isPrint ? false : showGrid,
-          selectedPartKey: isPrint ? null : selectedPartKey,
+          selectedPartKey: isPrint ? null : (activeSelectedKeys[0] ?? null),
+          selectedPartKeys: isPrint ? null : activeSelectedKeys,
+          marqueePreview: isPrint ? null : marqueePreview,
           activeSnapGuides: isPrint ? null : activeSnapGuides,
+          transformReadout: isPrint ? null : transformReadout,
         };
 
         const serializableDynamic = {
@@ -661,6 +1269,8 @@ function ImportedPosterView({
           showSurgicalGuides: dynamicPayload.showSurgicalGuides,
           showGrid: dynamicPayload.showGrid,
           selectedPartKey: dynamicPayload.selectedPartKey,
+          selectedPartKeys: dynamicPayload.selectedPartKeys,
+          marqueePreview: dynamicPayload.marqueePreview,
           activeSnapGuides: dynamicPayload.activeSnapGuides,
         };
 
@@ -819,7 +1429,10 @@ function ImportedPosterView({
     heightMm,
     showGrid,
     selectedPartKey,
+    selectedPartKeys,
+    marqueePreview,
     activeSnapGuides,
+    transformReadout,
   ]);
 
   return (
@@ -830,6 +1443,7 @@ function ImportedPosterView({
     >
       <canvas
         ref={ref}
+        className="sk-validity-text"
         onPointerDown={interactive ? handlePointerDown : undefined}
         onPointerMove={interactive ? handlePointerMove : undefined}
         onPointerUp={interactive ? handlePointerUp : undefined}
@@ -839,6 +1453,8 @@ function ImportedPosterView({
           height: '100%',
           objectFit: 'contain',
           display: 'block',
+          fontFamily: 'Arial, sans-serif',
+          fontWeight: 700,
           cursor: interactive ? dragCursor : undefined,
           touchAction: interactive ? 'none' : undefined,
         }}

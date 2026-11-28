@@ -10,6 +10,8 @@ export type PartAdjustment = {
   dx?: number;
   dy?: number;
   scale?: number;
+  scaleX?: number;
+  scaleY?: number;
 };
 export type ImportedPricePart = {
   role: ImportedRole; layerId: string;

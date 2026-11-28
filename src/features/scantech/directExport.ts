@@ -4,7 +4,7 @@ import type { ImportedArtwork } from '../cartazes/types';
 import { isTauri, invoke } from '@tauri-apps/api/core';
 import { readPsdByPath } from '../psd/service';
 import { colorHex } from '../psd/importer';
-import { resolveFontFamily, resolveFontWeight } from '../../components/editor/importedRenderer';
+import { normalizeValidityTransform, resolveFontFamily, resolveFontWeight } from '../../components/editor/importedRenderer';
 import { OFFICIAL_BOX_LAYERS, BOX_TEMPLATE_CANVAS, OFFICIAL_UN_LAYER_META, OFFICIAL_UN_LAYER_DEFLATED_BASE64 } from './boxModelTemplate';
 
 let canvasReady = false;
@@ -296,6 +296,11 @@ export function renderTextLayerToBitmap(
       const fontFamily = resolveFontFamily(fontName, '"Brush Hand New", Arial, Impact, sans-serif');
       const fontWeight = style?.fauxBold ? '700' : resolveFontWeight(fontName, '400');
       const fontStyle = style?.fauxItalic ? 'italic ' : '';
+      const activeStroke = layer.effects?.stroke?.find(item => item.enabled !== false);
+      const strokeSize = activeStroke
+        ? (typeof activeStroke.size === 'number' ? activeStroke.size : (activeStroke.size?.value ?? 0))
+        : 0;
+      const strokeColor = activeStroke ? colorHex(activeStroke.color as any, 'title') : '#000000';
       ctx.fillStyle = colorHex(style?.fillColor as any, 'title');
 
       if (hasTransform) {
@@ -310,12 +315,33 @@ export function renderTextLayerToBitmap(
 
         const fontSize = typeof style?.fontSize === 'number' && style.fontSize > 0 ? style.fontSize : 50;
         ctx.font = `${fontStyle}${fontWeight} ${fontSize}px ${fontFamily}`;
+        if (strokeSize > 0 && typeof ctx.strokeText === 'function') {
+          const avgScale = Math.max(0.1, (Math.hypot(a, b) + Math.hypot(c, d)) / 2);
+          ctx.save?.();
+          ctx.lineJoin = 'round';
+          ctx.miterLimit = 2;
+          ctx.lineWidth = Math.max(1, (strokeSize / avgScale) * 2);
+          ctx.strokeStyle = strokeColor;
+          ctx.strokeText(newText.trim(), 0, 0);
+          ctx.restore?.();
+          (layer as any).__skaleeBitmapHasStroke = true;
+        }
         ctx.fillText?.(newText.trim(), 0, 0);
       } else {
         const fontSize = Math.max(12, Math.round(height * 0.75));
         ctx.font = `${fontStyle}${fontWeight} ${fontSize}px ${fontFamily}`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
+        if (strokeSize > 0 && typeof ctx.strokeText === 'function') {
+          ctx.save?.();
+          ctx.lineJoin = 'round';
+          ctx.miterLimit = 2;
+          ctx.lineWidth = Math.max(1, strokeSize * 2);
+          ctx.strokeStyle = strokeColor;
+          ctx.strokeText(newText.trim(), width / 2, height / 2);
+          ctx.restore?.();
+          (layer as any).__skaleeBitmapHasStroke = true;
+        }
         ctx.fillText?.(newText.trim(), width / 2, height / 2);
       }
 
@@ -407,9 +433,40 @@ export function buildCompositeCanvasFromLayers(psd: Psd): HTMLCanvasElement | nu
         ctx.globalAlpha = alpha;
         ctx.globalCompositeOperation = mapBlendMode(layer.blendMode);
 
+        const drawSourceWithStroke = (source: HTMLCanvasElement) => {
+          const alreadyStroked = Boolean((layer as any).__skaleeBitmapHasStroke);
+          const activeStroke = alreadyStroked ? undefined : layer.effects?.stroke?.find(item => item.enabled !== false);
+          const rawSize = activeStroke
+            ? (typeof activeStroke.size === 'number' ? activeStroke.size : (activeStroke.size?.value ?? 0))
+            : 0;
+          const pos = activeStroke?.position ?? 'outside';
+          const radius = pos === 'inside' ? 0 : Math.min(10, pos === 'center' ? rawSize / 2 : rawSize);
+          if (radius >= 0.5 && source.width > 0 && source.height > 0) {
+            const tint = document.createElement('canvas');
+            tint.width = source.width;
+            tint.height = source.height;
+            const tctx = tint.getContext('2d');
+            if (tctx) {
+              tctx.drawImage(source, 0, 0);
+              tctx.globalCompositeOperation = 'source-in';
+              tctx.fillStyle = colorHex(activeStroke?.color as any, 'title');
+              tctx.fillRect(0, 0, tint.width, tint.height);
+              const rings = radius > 1.5 ? [radius * 0.5, radius] : [radius];
+              for (const r of rings) {
+                const steps = r >= 2 ? 12 : 8;
+                for (let i = 0; i < steps; i++) {
+                  const angle = (i * Math.PI * 2) / steps;
+                  ctx.drawImage(tint, left + Math.cos(angle) * r, top + Math.sin(angle) * r);
+                }
+              }
+            }
+          }
+          ctx.drawImage(source, left, top);
+        };
+
         if (layer.canvas) {
           applyCompositeLayerShadow(ctx, layer);
-          ctx.drawImage(layer.canvas as CanvasImageSource, left, top);
+          drawSourceWithStroke(layer.canvas as HTMLCanvasElement);
         } else if (layer.imageData && layer.imageData.width > 0 && layer.imageData.height > 0) {
           const tmp = document.createElement('canvas');
           tmp.width = layer.imageData.width;
@@ -426,7 +483,7 @@ export function buildCompositeCanvasFromLayers(psd: Psd): HTMLCanvasElement | nu
                   );
             tmpCtx.putImageData(imgData, 0, 0);
             applyCompositeLayerShadow(ctx, layer);
-            ctx.drawImage(tmp, left, top);
+            drawSourceWithStroke(tmp);
           }
         } else if (layer.vectorFill?.type === 'color') {
           const width = (layer.right ?? left) - left;
@@ -469,6 +526,115 @@ export function findFirstTextLayerMatching(
     }
   }
   return null;
+}
+
+/**
+ * Harmoniza a camada de data de validade e as camadas irmãs do rodapé de vencimento
+ * (VENCIMENTO, ITEM PRÓXIMO AO VENCIMENTO, NÃO EFETUAMOS A TROCA) no PSD exportado:
+ * - Padroniza camadas em Arial para Arial-BoldMT (peso 700, sem fauxBold duplicado),
+ *   garantindo consistência entre letras e números (fim do contraste Arial Bold x Regular)
+ * - Remove esticamento horizontal excessivo da data (ex.: 1.288x -> ~0.76x acompanhando "VENCIMENTO")
+ * Retorna as camadas irmãs do rodapé que tiveram a fonte atualizada (para re-renderização de bitmap).
+ */
+export function harmonizeValidityLayerWithVencimento(psd: Psd, valLayer: Layer): Layer[] {
+  if (!valLayer.text) return [];
+
+  const VENCIMENTO_FOOTER_RE = /^\s*(?:vencimento|item\s+pr[oó]ximo\s+ao\s+vencimento|n[aã]o\s+efetuamos\s+a\s+troca)\b/i;
+  const footerSiblings: Layer[] = [];
+  let vencimentoLabelSibling: Layer | null = null;
+
+  const collectSiblings = (layers?: Layer[]) => {
+    if (!layers) return;
+    for (const l of layers) {
+      if (l === valLayer || l.hidden) continue;
+      const textStr = (l.text?.text || l.name || '').trim();
+      if (l.text && VENCIMENTO_FOOTER_RE.test(textStr)) {
+        footerSiblings.push(l);
+        if (!vencimentoLabelSibling && /^\s*vencimento\b/i.test(textStr)) {
+          vencimentoLabelSibling = l;
+        }
+      }
+      if (l.children) {
+        collectSiblings(l.children);
+      }
+    }
+  };
+
+  collectSiblings(psd.children);
+
+  const promoteArialLayerToBold = (target: Layer): boolean => {
+    if (!target.text) return false;
+    const baseStyle = target.text.style ?? target.text.styleRuns?.[0]?.style;
+    const fontName = baseStyle?.font?.name;
+    if (fontName && !/arial/i.test(fontName)) return false;
+
+    let changed = false;
+    const applyBold = (st?: NonNullable<Layer['text']>['style']) => {
+      if (!st) return;
+      const currentName = st.font?.name;
+      if (currentName && !/arial/i.test(currentName)) return;
+      if (currentName !== 'Arial-BoldMT') {
+        st.font = { ...(st.font ?? {}), name: 'Arial-BoldMT' };
+        changed = true;
+      }
+      if (st.fauxBold) {
+        st.fauxBold = false;
+        changed = true;
+      }
+    };
+
+    if (!target.text.style && !Array.isArray(target.text.styleRuns)) {
+      target.text.style = { font: { name: 'Arial-BoldMT' }, fauxBold: false };
+      changed = true;
+    } else {
+      applyBold(target.text.style);
+      if (Array.isArray(target.text.styleRuns)) {
+        for (const run of target.text.styleRuns) {
+          applyBold(run.style);
+        }
+      }
+    }
+    return changed;
+  };
+
+  // 1. Padroniza a data de validade e os textos irmãos de vencimento em Arial-BoldMT (peso 700)
+  promoteArialLayerToBold(valLayer);
+  const updatedSiblings: Layer[] = [];
+  for (const sib of footerSiblings) {
+    if (promoteArialLayerToBold(sib)) {
+      updatedSiblings.push(sib);
+    }
+  }
+
+  // 2. Normaliza proporção horizontal se a matriz de texto estiver esticada (> 1.12x)
+  if (Array.isArray(valLayer.text.transform) && valLayer.text.transform.length === 6) {
+    const rawTransform = valLayer.text.transform as [number, number, number, number, number, number];
+    const bounds =
+      typeof valLayer.left === 'number' &&
+      typeof valLayer.right === 'number' &&
+      valLayer.right > valLayer.left
+        ? {
+            left: valLayer.left,
+            top: valLayer.top ?? 0,
+            right: valLayer.right,
+            bottom: valLayer.bottom ?? 0,
+          }
+        : undefined;
+    const sibLayer = vencimentoLabelSibling as Layer | null;
+    const sibTransform =
+      Array.isArray(sibLayer?.text?.transform) && sibLayer.text.transform.length === 6
+        ? (sibLayer.text.transform as [number, number, number, number, number, number])
+        : undefined;
+    const origScaleX = Math.hypot(rawTransform[0], rawTransform[1]);
+    const normalized = normalizeValidityTransform(rawTransform, bounds, sibTransform);
+    const newScaleX = Math.hypot(normalized[0], normalized[1]);
+    valLayer.text.transform = normalized;
+    if (bounds && origScaleX > 0.01 && newScaleX / origScaleX < 0.99) {
+      valLayer.right = Math.round(bounds.left + (bounds.right - bounds.left) * (newScaleX / origScaleX));
+    }
+  }
+
+  return updatedSiblings;
 }
 
 export function validateExportJobBasics(job: ScantechExportJob): string | null {
@@ -667,6 +833,12 @@ export async function executeScantechDirectExportJob(
     }
     if (validityLayer && validityLayer.text) {
       validityLayer.text.text = job.validityText.trim();
+      const updatedFooterSiblings = harmonizeValidityLayerWithVencimento(psd, validityLayer);
+      for (const sib of updatedFooterSiblings) {
+        if (sib.text?.text) {
+          renderTextLayerToBitmap(sib, sib.text.text, psd.width, psd.height);
+        }
+      }
       validityApplied = validityLayer.text.text;
     }
   }
@@ -846,13 +1018,15 @@ export type PsdLayerAdjustmentSpec = {
   dx: number;
   dy: number;
   scale: number;
+  scaleX?: number;
+  scaleY?: number;
   origBounds?: { left: number; top: number; right: number; bottom: number };
   origTransform?: [number, number, number, number, number, number];
 };
 
 /**
- * Extracts non-identity per-layer visual adjustments (dx, dy, scale) from a Cartaz artwork
- * so PSD exports preserve every manual layer move/resize done in the editor.
+ * Extracts non-identity per-layer visual adjustments (dx, dy, scale, scaleX, scaleY) from a Cartaz artwork
+ * so PSD exports preserve every manual layer move/resize/stretch done in the editor.
  */
 export function extractLayerAdjustmentsFromArtwork(
   artwork?: ImportedArtwork | null
@@ -868,12 +1042,30 @@ export function extractLayerAdjustmentsFromArtwork(
       ? part.adjustments.scale
       : 1;
     const scale = Number(Math.max(0.4, Math.min(2.5, rawScale)).toFixed(2));
-    if (dx === 0 && dy === 0 && Math.abs(scale - 1) < 0.001) continue;
+    const rawScaleX = typeof part.adjustments.scaleX === 'number' && Number.isFinite(part.adjustments.scaleX)
+      ? part.adjustments.scaleX
+      : 1;
+    const rawScaleY = typeof part.adjustments.scaleY === 'number' && Number.isFinite(part.adjustments.scaleY)
+      ? part.adjustments.scaleY
+      : 1;
+    const scaleX = Number(Math.max(0.3, Math.min(2.5, rawScaleX)).toFixed(2));
+    const scaleY = Number(Math.max(0.3, Math.min(2.5, rawScaleY)).toFixed(2));
+    if (
+      dx === 0 &&
+      dy === 0 &&
+      Math.abs(scale - 1) < 0.001 &&
+      Math.abs(scaleX - 1) < 0.001 &&
+      Math.abs(scaleY - 1) < 0.001
+    ) {
+      continue;
+    }
     result[part.layerId] = {
       layerId: part.layerId,
       dx,
       dy,
       scale,
+      ...(scaleX !== 1 ? { scaleX } : {}),
+      ...(scaleY !== 1 ? { scaleY } : {}),
       origBounds: part.bounds ? { ...part.bounds } : undefined,
       origTransform:
         Array.isArray(part.transform) && part.transform.length === 6
@@ -896,7 +1088,20 @@ export function applyPartAdjustmentToPsdLayer(
   const dx = Math.max(-600, Math.min(600, Math.round(adj.dx ?? 0)));
   const dy = Math.max(-800, Math.min(800, Math.round(adj.dy ?? 0)));
   const scale = Number(Math.max(0.4, Math.min(2.5, adj.scale ?? 1)).toFixed(2));
-  if (dx === 0 && dy === 0 && Math.abs(scale - 1) < 0.001) return false;
+  const rawScaleX = typeof adj.scaleX === 'number' && Number.isFinite(adj.scaleX) ? adj.scaleX : 1;
+  const rawScaleY = typeof adj.scaleY === 'number' && Number.isFinite(adj.scaleY) ? adj.scaleY : 1;
+  const scaleX = Number(Math.max(0.3, Math.min(2.5, rawScaleX)).toFixed(2));
+  const scaleY = Number(Math.max(0.3, Math.min(2.5, rawScaleY)).toFixed(2));
+  const totalScaleX = Number(Math.max(0.25, Math.min(3.0, scale * scaleX)).toFixed(3));
+  const totalScaleY = Number(Math.max(0.25, Math.min(3.0, scale * scaleY)).toFixed(3));
+  if (
+    dx === 0 &&
+    dy === 0 &&
+    Math.abs(totalScaleX - 1) < 0.001 &&
+    Math.abs(totalScaleY - 1) < 0.001
+  ) {
+    return false;
+  }
 
   const hasBounds =
     typeof layer.left === 'number' &&
@@ -918,7 +1123,8 @@ export function applyPartAdjustmentToPsdLayer(
       ? (layer.top! + layer.bottom!) / 2
       : layer.text?.transform?.[5] ?? 0;
 
-  let effectiveScale = scale;
+  let effectiveScaleX = totalScaleX;
+  let effectiveScaleY = totalScaleY;
   let deltaDx = dx;
   let deltaDy = dy;
   let pivotX = origCx;
@@ -927,26 +1133,29 @@ export function applyPartAdjustmentToPsdLayer(
   if (layer.text?.transform && layer.text.transform.length === 6) {
     const [a, b, c, d, tx, ty] = layer.text.transform;
     if (adj.origTransform && adj.origTransform.length === 6) {
+      const origScaleX = Math.hypot(adj.origTransform[0], adj.origTransform[1]);
+      const curScaleX = Math.hypot(a, b);
       const origScaleY = Math.hypot(adj.origTransform[2], adj.origTransform[3]);
       const curScaleY = Math.hypot(c, d);
+      if (origScaleX > 0.0001 && curScaleX > 0.0001) {
+        effectiveScaleX = (origScaleX * totalScaleX) / curScaleX;
+      }
       if (origScaleY > 0.0001 && curScaleY > 0.0001) {
-        effectiveScale = (origScaleY * scale) / curScaleY;
+        effectiveScaleY = (origScaleY * totalScaleY) / curScaleY;
       }
       if (!isAutoAdjustedWhole) {
-        const targetTx = origCx + (adj.origTransform[4] - origCx) * scale + dx;
-        const targetTy = origCy + (adj.origTransform[5] - origCy) * scale + dy;
+        const targetTx = origCx + (adj.origTransform[4] - origCx) * totalScaleX + dx;
+        const targetTy = origCy + (adj.origTransform[5] - origCy) * totalScaleY + dy;
         deltaDx = targetTx - tx;
         deltaDy = targetTy - ty;
         pivotX = tx;
         pivotY = ty;
       } else {
-        // Whole layer may already have been shifted horizontally by computeAdjustedWholeTransform;
-        // apply user scale around current center and only shift by unbaked delta.
         const curCx = hasBounds ? (layer.left! + layer.right!) / 2 : tx;
         const curCy = hasBounds ? (layer.top! + layer.bottom!) / 2 : ty;
         pivotX = curCx;
         pivotY = curCy;
-        const expectedTy = origCy + (adj.origTransform[5] - origCy) * scale + dy;
+        const expectedTy = origCy + (adj.origTransform[5] - origCy) * totalScaleY + dy;
         deltaDy = expectedTy - ty;
       }
     } else if (hasBounds) {
@@ -954,32 +1163,36 @@ export function applyPartAdjustmentToPsdLayer(
       pivotY = (layer.top! + layer.bottom!) / 2;
     }
 
-    const nextA = a * effectiveScale;
-    const nextB = b * effectiveScale;
-    const nextC = c * effectiveScale;
-    const nextD = d * effectiveScale;
+    const nextA = a * effectiveScaleX;
+    const nextB = b * effectiveScaleX;
+    const nextC = c * effectiveScaleY;
+    const nextD = d * effectiveScaleY;
     const nextTx = isAutoAdjustedWhole
-      ? pivotX + (tx - pivotX) * effectiveScale + deltaDx
+      ? pivotX + (tx - pivotX) * effectiveScaleX + deltaDx
       : tx + deltaDx;
-    const nextTy = isAutoAdjustedWhole
-      ? ty + deltaDy
-      : ty + deltaDy;
+    const nextTy = ty + deltaDy;
     layer.text.transform = [nextA, nextB, nextC, nextD, nextTx, nextTy];
   } else if (layer.text?.style?.fontSize) {
-    const nextSize = Math.max(4, Math.round(layer.text.style.fontSize * effectiveScale));
+    const nextSize = Math.max(4, Math.round(layer.text.style.fontSize * effectiveScaleY));
     layer.text.style.fontSize = nextSize;
+    if (Math.abs(effectiveScaleX - effectiveScaleY) > 0.01) {
+      const hRatio = Number((effectiveScaleX / Math.max(0.1, effectiveScaleY)).toFixed(3));
+      layer.text.style.horizontalScale = Number(((layer.text.style.horizontalScale ?? 1) * hRatio).toFixed(3));
+    }
     if (Array.isArray(layer.text.styleRuns)) {
       for (const run of layer.text.styleRuns) {
         if (run.style?.fontSize) {
-          run.style.fontSize = Math.max(4, Math.round(run.style.fontSize * effectiveScale));
+          run.style.fontSize = Math.max(4, Math.round(run.style.fontSize * effectiveScaleY));
         }
       }
     }
   } else if (hasBounds && origBounds) {
-    // Non-text vector/shape layer (e.g. fractionRule): compute exact idempotent delta vs original bounds
     const curW = Math.max(1, layer.right! - layer.left!);
     const origW = Math.max(1, origBounds.right - origBounds.left);
-    effectiveScale = (origW * scale) / curW;
+    const curH = Math.max(1, layer.bottom! - layer.top!);
+    const origH = Math.max(1, origBounds.bottom - origBounds.top);
+    effectiveScaleX = (origW * totalScaleX) / curW;
+    effectiveScaleY = (origH * totalScaleY) / curH;
     const curCx = (layer.left! + layer.right!) / 2;
     const curCy = (layer.top! + layer.bottom!) / 2;
     pivotX = curCx;
@@ -992,11 +1205,11 @@ export function applyPartAdjustmentToPsdLayer(
     const curCx = (layer.left! + layer.right!) / 2;
     const curCy = (layer.top! + layer.bottom!) / 2;
     const targetHalfW = origBounds && !isAutoAdjustedWhole
-      ? ((origBounds.right - origBounds.left) / 2) * scale
-      : ((layer.right! - layer.left!) / 2) * effectiveScale;
+      ? ((origBounds.right - origBounds.left) / 2) * totalScaleX
+      : ((layer.right! - layer.left!) / 2) * effectiveScaleX;
     const targetHalfH = origBounds
-      ? ((origBounds.bottom - origBounds.top) / 2) * scale
-      : ((layer.bottom! - layer.top!) / 2) * effectiveScale;
+      ? ((origBounds.bottom - origBounds.top) / 2) * totalScaleY
+      : ((layer.bottom! - layer.top!) / 2) * effectiveScaleY;
     const nextCx = origBounds && !isAutoAdjustedWhole ? origCx + dx : curCx + deltaDx;
     const nextCy = origBounds ? origCy + dy : curCy + deltaDy;
     layer.left = Math.round(nextCx - targetHalfW);
@@ -1013,8 +1226,8 @@ export function applyPartAdjustmentToPsdLayer(
             for (let i = 0; i < knot.points.length; i += 2) {
               const px = knot.points[i];
               const py = knot.points[i + 1];
-              knot.points[i] = pivotX + (px - pivotX) * effectiveScale + deltaDx;
-              knot.points[i + 1] = pivotY + (py - pivotY) * effectiveScale + deltaDy;
+              knot.points[i] = pivotX + (px - pivotX) * effectiveScaleX + deltaDx;
+              knot.points[i + 1] = pivotY + (py - pivotY) * effectiveScaleY + deltaDy;
             }
           }
         }
@@ -1225,8 +1438,14 @@ export async function exportDerivedPsdDirect(
     }
     if (valLayer && valLayer.text) {
       valLayer.text.text = payload.validityText.trim();
+      const updatedFooterSiblings = harmonizeValidityLayerWithVencimento(psd, valLayer);
       applySavedAdjustmentIfAny(valLayer, payload.roles.validityLayerId);
       renderTextLayerToBitmap(valLayer, valLayer.text.text, psd.width, psd.height);
+      for (const sib of updatedFooterSiblings) {
+        if (sib.text?.text) {
+          renderTextLayerToBitmap(sib, sib.text.text, psd.width, psd.height);
+        }
+      }
       updatedAnyText = true;
     }
   }

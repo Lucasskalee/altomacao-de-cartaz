@@ -1156,6 +1156,91 @@ export function buildCartazPathFromPsd(
   return rootDir ? `${rootDir}\\${fileName}` : fileName;
 }
 
+/**
+ * Compara duas strings em ordem alfabética pt-BR (ignorando maiúsculas/acentos e respeitando números).
+ */
+export function compareAlphabeticalPtBr(a: string, b: string): number {
+  return (a || '').trim().localeCompare((b || '').trim(), 'pt-BR', {
+    sensitivity: 'base',
+    numeric: true,
+  });
+}
+
+/**
+ * Remove prefixo numérico de F7 no início de um nome de arquivo ou descrição
+ * (ex.: "8473-mac-liane", "0018722 - leite") para garantir ordenação alfabética
+ * pelo nome do produto nas pastas do sistema operacional.
+ */
+export function stripLeadingF7FromName(rawName: string, f7?: string | null): string {
+  let cleaned = (rawName || '').trim();
+  if (!cleaned) return '';
+
+  const digitsF7 = (f7 || '').trim().replace(/\D+/g, '');
+  if (digitsF7) {
+    const trimmedDigits = digitsF7.replace(/^0+/, '') || digitsF7;
+    const exactPrefix = new RegExp(`^0*${trimmedDigits}(?:\\s*[-–—_]\\s*|\\s+)(?=[\\p{L}0-9])`, 'u');
+    cleaned = cleaned.replace(exactPrefix, '').trim();
+  }
+
+  // Remove também código F7 genérico (4+ dígitos) seguido de separador e letra
+  cleaned = cleaned.replace(/^\d{4,}(?:\s*[-–—_]\s*|\s+)(?=\p{L})/u, '').trim();
+  return cleaned;
+}
+
+/**
+ * Gera nome de arquivo de exportação em ordem alfabética (iniciando sempre pelo nome do produto,
+ * nunca pelo código F7 na frente). O F7 é mantido ao final como sufixo para evitar colisões
+ * quando dois produtos compartilham descrição semelhante ou o mesmo PSD de referência.
+ */
+export function buildAlphabeticalExportFileName(params: {
+  description?: string | null;
+  sourceFileName?: string | null;
+  f7?: string | null;
+  paperFormat?: string | null;
+  isBox?: boolean;
+  boxPackageType?: 'caixa' | 'fardo';
+  extension: 'psd' | 'skcartaz';
+  suffix?: string;
+}): string {
+  const {
+    description,
+    sourceFileName,
+    f7,
+    paperFormat,
+    isBox = false,
+    boxPackageType = 'caixa',
+    extension,
+    suffix = 'oferta',
+  } = params;
+
+  const cleanSourceStem = (sourceFileName || '')
+    .split(/[\\/]/)
+    .pop()
+    ?.replace(/\.(?:psd|skcartaz)$/i, '') || '';
+
+  const rawText =
+    stripLeadingF7FromName(description || '', f7) ||
+    stripLeadingF7FromName(cleanSourceStem, f7) ||
+    'cartaz';
+
+  const baseSlug =
+    rawText
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '')
+      .slice(0, 50) || 'cartaz';
+
+  const paperTag = paperFormat ? `-[${paperFormat}]` : '';
+  const boxTag = isBox ? (boxPackageType === 'fardo' ? '-FARDO' : '-CAIXA') : '';
+  const cleanF7 = (f7 || '').trim().replace(/[^a-zA-Z0-9]+/g, '');
+  const f7Suffix = cleanF7 ? `-${cleanF7}` : '';
+  const trailingTag = suffix ? `-${suffix}` : '';
+
+  return `${baseSlug}${paperTag}${boxTag}${f7Suffix}${trailingTag}.${extension}`;
+}
+
 export function buildOfferPsdCartazTargetPath(
   libraryRoot: string,
   f7: string,
@@ -1167,16 +1252,16 @@ export function buildOfferPsdCartazTargetPath(
     return buildCartazPathFromPsd(libraryRoot, psdFileNameOrPath, paperSize);
   }
   const rootDir = libraryRoot.trim().replace(/[\\/]+$/, '');
-  const baseSlug = (description || 'cartaz')
+  const baseSlug = (stripLeadingF7FromName(description || '', f7) || 'cartaz')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-|-$/g, '')
     .slice(0, 50);
-  const cleanF7 = f7.trim() ? `${f7.trim()} - ` : '';
+  const f7Suffix = f7.trim() ? ` - ${f7.trim()}` : '';
   const sizeTag = ` [${paperSize}]`;
-  return `${rootDir ? rootDir + '\\' : ''}${cleanF7}${baseSlug || 'cartaz'}${sizeTag}.skcartaz`;
+  return `${rootDir ? rootDir + '\\' : ''}${baseSlug || 'cartaz'}${sizeTag}${f7Suffix}.skcartaz`;
 }
 
 export type ExistingLibraryPathInfo = {
@@ -1187,8 +1272,9 @@ export type ExistingLibraryPathInfo = {
 /**
  * Resolves the target .skcartaz path when linking a PSD to an offer item.
  * When the PSD's canonical .skcartaz path is already occupied by a different F7/product,
- * automatically generates an independent per-product path (F7 + description + format)
- * so the same PSD reference can be freely reused across multiple products without overwriting.
+ * automatically generates an independent per-product path (description + format + F7 at end)
+ * so the same PSD reference can be freely reused across multiple products without overwriting
+ * and files remain sorted alphabetically by product name.
  */
 export function buildUniqueCartazPathForOfferItem(
   libraryRoot: string,
@@ -1218,8 +1304,9 @@ export function buildUniqueCartazPathForOfferItem(
   }
 
   // Canonical path belongs to another product/F7 -> create an independent .skcartaz for this product
+  // starting alphabetically with the product description (F7 moved to the end).
   const rootDir = libraryRoot.trim().replace(/[\\/]+$/, '');
-  const baseSlug = (item.description || 'cartaz')
+  const baseSlug = (stripLeadingF7FromName(item.description || '', targetF7) || 'cartaz')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
@@ -1227,8 +1314,8 @@ export function buildUniqueCartazPathForOfferItem(
     .replace(/^-|-$/g, '')
     .slice(0, 50) || 'cartaz';
   const sizeLabel = paperSize === 'expositor-a3-2x2' ? '2x2' : paperSize;
-  const f7Prefix = targetF7 ? `${targetF7} - ` : '';
-  const stem = `${f7Prefix}${baseSlug} [${sizeLabel}]`;
+  const f7Suffix = targetF7 ? ` - ${targetF7}` : '';
+  const stem = `${baseSlug} [${sizeLabel}]${f7Suffix}`;
 
   for (let suffix = 1; suffix <= 99; suffix++) {
     const fileName = suffix === 1 ? `${stem}.skcartaz` : `${stem} (${suffix}).skcartaz`;

@@ -81,7 +81,7 @@ export function Library({
   const [printedDateFilter, setPrintedDateFilter] = useState<'all' | 'today' | '7days' | 'never' | 'printed'>('all');
   const [onlyWithoutF7, setOnlyWithoutF7] = useState(false);
   const [fileFormat, setFileFormat] = useState<'all' | 'skcartaz' | 'psd'>('all');
-  const [sort, setSort] = useState<'date' | 'date_asc' | 'name' | 'name_desc'>('date');
+  const [sort, setSort] = useState<'date' | 'date_asc' | 'name' | 'name_desc'>('name');
   const [internalSelectedPaths, setInternalSelectedPaths] = useState<Set<string>>(new Set());
   const isSelectionControlled =
     controlledSelectedPaths !== undefined && onSelectedPathsChange !== undefined;
@@ -171,7 +171,7 @@ export function Library({
     if (printedDateFilter !== 'all') count++;
     if (onlyWithoutF7) count++;
     if (fileFormat !== 'all') count++;
-    if (sort !== 'date') count++;
+    if (sort !== 'name') count++;
     return count;
   }, [f7Query, descQuery, paperFormat, createdDateFilter, printedDateFilter, onlyWithoutF7, fileFormat, sort]);
 
@@ -338,7 +338,7 @@ export function Library({
     setPrintedDateFilter('all');
     setOnlyWithoutF7(false);
     setFileFormat('all');
-    setSort('date');
+    setSort('name');
   };
 
   const handleToggleSelectAll = () => {

@@ -86,7 +86,12 @@ export function applyPartAdjustmentToDocument(
   const resetAll = partKey === '*' && adjustment === null;
   const normalizedAdj = adjustment ? clampPartAdjustment(adjustment) : null;
   const isIdentity =
-    !normalizedAdj || (normalizedAdj.dx === 0 && normalizedAdj.dy === 0 && normalizedAdj.scale === 1);
+    !normalizedAdj ||
+    (normalizedAdj.dx === 0 &&
+      normalizedAdj.dy === 0 &&
+      normalizedAdj.scale === 1 &&
+      (normalizedAdj.scaleX ?? 1) === 1 &&
+      (normalizedAdj.scaleY ?? 1) === 1);
 
   const mapParts = (parts?: ImportedPricePart[]) => {
     if (!parts) return parts;

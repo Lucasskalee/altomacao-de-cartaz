@@ -18,7 +18,7 @@ import {
   type ColumnMapping,
   type ExcelWorkbook,
 } from '../../features/ofertas/excel';
-import { selectExcel } from '../../features/ofertas/service';
+import { compareAlphabeticalPtBr, selectExcel } from '../../features/ofertas/service';
 import type { PsdImportOfferContext } from '../../features/ofertas/types';
 import { analyzePsd, buildArtwork, type PsdRoleMap } from '../../features/psd/importer';
 import { readPsdByPath, selectPsd } from '../../features/psd/service';
@@ -262,7 +262,11 @@ export function ScantechCreator({ libraryData, run, onRefreshLibrary, onPrintBat
 
   const itemViews = useMemo(() => {
     if (!activeCampaign) return [];
-    return buildScantechItemViews(activeCampaign, libraryIndex, extraArtworks);
+    return buildScantechItemViews(activeCampaign, libraryIndex, extraArtworks).sort(
+      (a, b) =>
+        compareAlphabeticalPtBr(a.item.description, b.item.description) ||
+        compareAlphabeticalPtBr(a.item.f7, b.item.f7)
+    );
   }, [activeCampaign, libraryIndex, extraArtworks]);
 
   const filteredViews = useMemo(() => {
@@ -724,7 +728,13 @@ export function ScantechCreator({ libraryData, run, onRefreshLibrary, onPrintBat
     await persistUpdate(updatedCampaign);
   };
 
-  const visibleCampaigns = campaigns.filter(c => (showArchived ? true : !c.archived));
+  const visibleCampaigns = useMemo(
+    () =>
+      campaigns
+        .filter(c => (showArchived ? true : !c.archived))
+        .sort((a, b) => compareAlphabeticalPtBr(a.name, b.name) || b.globalEndDate.localeCompare(a.globalEndDate)),
+    [campaigns, showArchived]
+  );
 
   return (
     <div className="offers-module scantech-module">

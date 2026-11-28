@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   resolveFontFamily,
   resolveFontWeight,
+  normalizeValidityTransform,
   hasInvertedPsdPriceParts,
   normalizePsdPriceParts,
 } from '../src/components/editor/importedRenderer';
@@ -475,4 +476,154 @@ test('10. Exportação direta de PSD atualiza preços e invalida cache de pixels
   assert.ok((exportedWhole.right ?? 0) > (exportedWhole.left ?? 0), 'Camada de reais deve ter largura positiva');
   assert.ok((exportedWhole.bottom ?? 0) > (exportedWhole.top ?? 0), 'Camada de reais deve ter altura positiva');
 });
+
+test('11. Normalização da data de vencimento corrige esticamento 1.6x e preserva proporção natural', () => {
+  // Matriz real da camada "28/10" em public/templates/modelo_vencimento.psd (a/d = 1.60x)
+  const stretched: [number, number, number, number, number, number] = [
+    1.2878233216113812,
+    0,
+    0,
+    0.8056093384910318,
+    421.4356049037945,
+    1631.5668557714353,
+  ];
+  const bounds = { left: 343, top: 1603, right: 499, bottom: 1633 };
+  const vencimentoRef: [number, number, number, number, number, number] = [
+    0.7527449194462423,
+    0,
+    0,
+    0.7945186158587775,
+    199.46236045683253,
+    1632.0909782073193,
+  ];
+
+  const normalized = normalizeValidityTransform(stretched, bounds, vencimentoRef);
+  const normRatio = normalized[0] / normalized[3];
+  const refRatio = vencimentoRef[0] / vencimentoRef[3];
+
+  assert.ok(Math.abs(normRatio - refRatio) < 0.01, `Proporção da data (${normRatio.toFixed(3)}) deve acompanhar VENCIMENTO (${refRatio.toFixed(3)})`);
+  assert.equal(normalized[3], stretched[3], 'Escala vertical (altura da fonte) deve ser preservada');
+  assert.ok(normalized[4] < 395 && normalized[4] > 385, `Âncora X (${normalized[4].toFixed(1)}) deve manter o espaço logo após VENCIMENTO`);
+
+  // Matriz já proporcional (ex.: OFERTA VÁLIDA ATÉ 25/10) não deve ser alterada
+  const alreadyProportional: [number, number, number, number, number, number] = [0.76, 0, 0, 0.8, 390, 1632];
+  assert.deepEqual(normalizeValidityTransform(alreadyProportional, bounds), alreadyProportional);
+});
+
+test('12. Padronização Arial Bold (700) no vencimento: styles.css, prévia/impressão e importação/exportação PSD', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { initializeCanvas } = await import('ag-psd');
+  const { analyzePsd, buildArtwork } = await import('../src/features/psd/importer');
+  const { harmonizeValidityLayerWithVencimento } = await import('../src/features/scantech/directExport');
+
+  // 0. Verifica regra específica no styles.css (font-family: Arial, sans-serif; font-weight: 700;)
+  const css = readFileSync('src/styles.css', 'utf-8');
+  assert.match(
+    css,
+    /\.sk-validity-text,[\s\S]*?\.poster canvas\.sk-validity-text,[\s\S]*?\{[^}]*font-family:\s*Arial,\s*sans-serif;[^}]*font-weight:\s*700;/,
+    'styles.css deve aplicar Arial Bold (700) aos campos, avisos, canvas e exibições de vencimento/validade'
+  );
+  const posterViewSrc = readFileSync('src/components/editor/PosterView.tsx', 'utf-8');
+  assert.match(
+    posterViewSrc,
+    /<canvas[\s\S]*?className="sk-validity-text"/,
+    'PosterView deve aplicar a classe .sk-validity-text diretamente no componente <canvas>'
+  );
+  const exportPngSrc = readFileSync('src/components/editor/exportPng.ts', 'utf-8');
+  assert.ok(
+    exportPngSrc.includes("classList?.add('sk-validity-text')"),
+    'exportPng deve aplicar a classe .sk-validity-text no canvas offscreen'
+  );
+  const { resolveValidityCanvasTypography, VALIDITY_TEXT_CLASS } = await import('../src/components/editor/importedRenderer');
+  assert.equal(VALIDITY_TEXT_CLASS, 'sk-validity-text');
+  assert.deepEqual(resolveValidityCanvasTypography(null, 'ArialMT', false), {
+    fontFamily: 'Arial, sans-serif',
+    fontWeight: '700',
+  });
+
+  const fakeCanvas = (w: number, h: number) => ({
+    width: w,
+    height: h,
+    getContext: () => ({
+      fillRect: () => {},
+      drawImage: () => {},
+      getImageData: () => ({ data: new Uint8ClampedArray(w * h * 4) }),
+      putImageData: () => {},
+      save: () => {},
+      restore: () => {},
+    }),
+    toDataURL: () => 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+  });
+  initializeCanvas(fakeCanvas as any, (w, h) => ({ data: new Uint8ClampedArray(w * h * 4), width: w, height: h } as any));
+
+  // 1. Verifica importação de modelo_vencimento.psd -> data padronizada em Arial-BoldMT sem fauxBold duplicado
+  const buf = readFileSync('public/templates/modelo_vencimento.psd');
+  const analysis = await analyzePsd(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength), 'modelo_vencimento.psd');
+  const artwork = buildArtwork(analysis, analysis.suggested, analysis.templateSuggested);
+  const valPart = artwork.priceParts.find(p => p.role === 'validity');
+
+  assert.ok(valPart, 'Modelo de vencimento deve mapear camada de validade');
+  assert.equal(valPart.fontFamily, 'Arial-BoldMT', 'Data de vencimento deve ser padronizada para Arial-BoldMT (700)');
+  assert.equal(valPart.fauxBold, undefined, 'Data de vencimento não deve receber fauxBold duplicado');
+  assert.ok(valPart.transform, 'Data de vencimento deve conter transform normalizada');
+  const importRatio = Math.hypot(valPart.transform[0], valPart.transform[1]) / Math.hypot(valPart.transform[2], valPart.transform[3]);
+  assert.ok(importRatio < 1.05, `Transform importada não deve ficar esticada (ratio=${importRatio.toFixed(3)})`);
+
+  // 2. Verifica harmonização na exportação PSD quando letras e números misturam Arial Regular e Arial Bold
+  const mockPsd: any = {
+    width: 1181,
+    height: 1748,
+    children: [
+      {
+        name: 'VENCIMENTO',
+        hidden: false,
+        left: 74,
+        top: 1603,
+        right: 324,
+        bottom: 1633,
+        text: {
+          text: 'VENCIMENTO',
+          transform: [0.753, 0, 0, 0.795, 199.5, 1632],
+          style: { font: { name: 'ArialMT' }, fauxBold: false, fontSize: 50 },
+        },
+      },
+      {
+        name: 'ITEM PRÓXIMO AO VENCIMENTO',
+        hidden: false,
+        left: 74,
+        top: 1640,
+        right: 499,
+        bottom: 1670,
+        text: {
+          text: 'ITEM PRÓXIMO AO VENCIMENTO',
+          transform: [0.753, 0, 0, 0.795, 286, 1668],
+          style: { font: { name: 'ArialMT' }, fauxBold: false, fontSize: 50 },
+        },
+      },
+      {
+        name: '06/12',
+        hidden: false,
+        left: 343,
+        top: 1603,
+        right: 499,
+        bottom: 1633,
+        text: {
+          text: '06/12',
+          transform: [1.288, 0, 0, 0.806, 421.4, 1631.6],
+          style: { font: { name: 'ArialMT' }, fauxBold: true, fontSize: 50 },
+        },
+      },
+    ],
+  };
+
+  const updatedSiblings = harmonizeValidityLayerWithVencimento(mockPsd, mockPsd.children[2]);
+  assert.equal(updatedSiblings.length, 2, 'Camadas irmãs do rodapé em Arial Regular devem ser promovidas a Arial Bold');
+  assert.equal(mockPsd.children[0].text.style.font.name, 'Arial-BoldMT');
+  assert.equal(mockPsd.children[1].text.style.font.name, 'Arial-BoldMT');
+  assert.equal(mockPsd.children[2].text.style.font.name, 'Arial-BoldMT', 'Data de validade deve ficar em Arial-BoldMT');
+  assert.equal(mockPsd.children[2].text.style.fauxBold, false, 'fauxBold redundante deve ser desativado');
+  const exportRatio = mockPsd.children[2].text.transform[0] / mockPsd.children[2].text.transform[3];
+  assert.ok(exportRatio < 1.05, `Transform exportada da data deve ser normalizada (ratio=${exportRatio.toFixed(3)})`);
+});
+
 
