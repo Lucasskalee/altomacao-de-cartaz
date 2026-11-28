@@ -308,6 +308,7 @@ export const PRICE_GROUP_ROLES: ReadonlySet<ImportedRole> = new Set<ImportedRole
   'fraction',
   'decimal',
   'fractionRule',
+  'packaging',
 ]);
 
 export function isPriceGroupRole(role: ImportedRole): boolean {
@@ -318,6 +319,54 @@ export type SnapGuides = {
   verticalX: number | null;
   horizontalY: number | null;
 };
+
+export type CaixaAdaptedTransform = {
+  centerX: number;
+  origCenterY: number;
+  effectiveCenterY: number;
+  scale: number;
+};
+
+export function getCaixaAdaptedPriceTransform(
+  artwork?: ImportedArtwork | null,
+  hasBoxPrice?: boolean
+): CaixaAdaptedTransform | null {
+  if (!artwork || !hasBoxPrice) return null;
+  const hasNativeBox = Boolean(
+    artwork.layers?.some(l => l.visible && /caixa\s+com|fardo\s+com/i.test(l.text ?? l.name))
+  );
+  if (hasNativeBox) return null;
+
+  const canvasW = artwork.canvas.width;
+  const canvasH = artwork.canvas.height;
+  const centerX = canvasW / 2;
+  const wholePart = artwork.priceParts?.find(p => p.role === 'whole');
+  const fracPart = artwork.priceParts?.find(p => p.role === 'fraction');
+  const origTop = wholePart
+    ? Math.min(wholePart.bounds.top, fracPart?.bounds.top ?? wholePart.bounds.top)
+    : canvasH * 0.5;
+  const origBottom = wholePart
+    ? Math.max(wholePart.bounds.bottom, fracPart?.bounds.bottom ?? wholePart.bounds.bottom)
+    : canvasH * 0.8;
+  const origCenterY = (origTop + origBottom) / 2;
+  const boxDividerY = Math.round(canvasH * 0.821);
+  const targetCenterY = canvasH * 0.63;
+  const scale = 0.64;
+
+  const compPart =
+    artwork.templateParts?.find(p => p.role === 'complement') ||
+    artwork.priceParts?.find(p => p.role === 'complement');
+  const titlePart =
+    artwork.templateParts?.find(p => p.role === 'title') ||
+    artwork.priceParts?.find(p => p.role === 'title');
+  const maxTopObstacle = Math.max(compPart?.bounds.bottom ?? 0, titlePart?.bounds.bottom ?? 0);
+  const scaledHalfH = ((origBottom - origTop) * scale) / 2;
+  const safeMinCenterY = maxTopObstacle > 0 ? maxTopObstacle + scaledHalfH + 15 : canvasH * 0.58;
+  const maxAllowedCenterY = boxDividerY - scaledHalfH - 12;
+  const effectiveCenterY = Math.min(maxAllowedCenterY, Math.max(targetCenterY, safeMinCenterY));
+
+  return { centerX, origCenterY, effectiveCenterY, scale };
+}
 
 export function getEffectivePartBounds(
   part: ImportedPricePart
@@ -334,6 +383,23 @@ export function getEffectivePartBounds(
     top: cy - halfH,
     right: cx + halfW,
     bottom: cy + halfH,
+  };
+}
+
+export function getEffectivePartBoundsInArtwork(
+  part: ImportedPricePart,
+  artwork?: ImportedArtwork | null,
+  hasBoxPrice?: boolean
+): ArtworkRect {
+  const base = getEffectivePartBounds(part);
+  if (!isPriceGroupRole(part.role)) return base;
+  const caixa = getCaixaAdaptedPriceTransform(artwork, hasBoxPrice);
+  if (!caixa) return base;
+  return {
+    left: caixa.centerX + (base.left - caixa.centerX) * caixa.scale,
+    right: caixa.centerX + (base.right - caixa.centerX) * caixa.scale,
+    top: caixa.effectiveCenterY + (base.top - caixa.origCenterY) * caixa.scale,
+    bottom: caixa.effectiveCenterY + (base.bottom - caixa.origCenterY) * caixa.scale,
   };
 }
 
@@ -366,11 +432,13 @@ export function normalizeArtworkRect(
 
 export function getPartsIntersectingRect(
   parts: ImportedPricePart[],
-  rect: ArtworkRect
+  rect: ArtworkRect,
+  artwork?: ImportedArtwork | null,
+  hasBoxPrice?: boolean
 ): ImportedPricePart[] {
   const norm = normalizeArtworkRect(rect.left, rect.top, rect.right, rect.bottom);
   return parts.filter(part => {
-    const eff = getEffectivePartBounds(part);
+    const eff = getEffectivePartBoundsInArtwork(part, artwork, hasBoxPrice);
     return (
       eff.left <= norm.right &&
       eff.right >= norm.left &&
@@ -380,14 +448,18 @@ export function getPartsIntersectingRect(
   });
 }
 
-export function getUnionPartBounds(parts: ImportedPricePart[]): ArtworkRect | null {
+export function getUnionPartBounds(
+  parts: ImportedPricePart[],
+  artwork?: ImportedArtwork | null,
+  hasBoxPrice?: boolean
+): ArtworkRect | null {
   if (parts.length === 0) return null;
   let left = Infinity;
   let top = Infinity;
   let right = -Infinity;
   let bottom = -Infinity;
   for (const part of parts) {
-    const eff = getEffectivePartBounds(part);
+    const eff = getEffectivePartBoundsInArtwork(part, artwork, hasBoxPrice);
     if (eff.left < left) left = eff.left;
     if (eff.top < top) top = eff.top;
     if (eff.right > right) right = eff.right;
@@ -1070,7 +1142,7 @@ export async function drawImported(
     }
   }
   if (dynamicTexts?.marqueePreview) {
-    drawMarqueeOverlay(context, dynamicTexts.marqueePreview, allDrawableParts, artwork);
+    drawMarqueeOverlay(context, dynamicTexts.marqueePreview, allDrawableParts, artwork, dynamicTexts);
   }
   if (dynamicTexts?.transformReadout) {
     drawTransformReadout(context, dynamicTexts.transformReadout, artwork);
@@ -1157,7 +1229,7 @@ function drawSelectedPartOverlay(
   artwork: ImportedArtwork,
   dynamicTexts?: DynamicPosterTexts
 ) {
-  const eff = getEffectivePartBounds(part);
+  const eff = getEffectivePartBoundsInArtwork(part, artwork, dynamicTexts?.hasBoxPrice);
   const pad = Math.max(4, artwork.canvas.width * 0.006);
   const left = eff.left - pad;
   const top = eff.top - pad;
@@ -1166,40 +1238,6 @@ function drawSelectedPartOverlay(
   const handleSize = Math.max(14, Math.round(artwork.canvas.width * 0.018));
 
   context.save();
-  const hasNativeBox = Boolean(
-    artwork.layers?.some(l => l.visible && /caixa\s+com|fardo\s+com/i.test(l.text ?? l.name))
-  );
-  const isCaixaAdapted = Boolean(dynamicTexts?.hasBoxPrice && !hasNativeBox);
-  const isPricePart =
-    part.role === 'whole' ||
-    part.role === 'fraction' ||
-    part.role === 'decimal' ||
-    part.role === 'fractionRule' ||
-    part.role === 'packaging';
-
-  if (isCaixaAdapted && isPricePart) {
-    const canvasW = artwork.canvas.width;
-    const canvasH = artwork.canvas.height;
-    const centerX = canvasW / 2;
-    const wholePart = artwork.priceParts?.find(p => p.role === 'whole');
-    const fracPart = artwork.priceParts?.find(p => p.role === 'fraction');
-    const origTop = wholePart ? Math.min(wholePart.bounds.top, fracPart?.bounds.top ?? wholePart.bounds.top) : canvasH * 0.5;
-    const origBottom = wholePart ? Math.max(wholePart.bounds.bottom, fracPart?.bounds.bottom ?? wholePart.bounds.bottom) : canvasH * 0.8;
-    const origCenterY = (origTop + origBottom) / 2;
-    const boxDividerY = Math.round(canvasH * 0.821);
-    const targetCenterY = canvasH * 0.63;
-    const s = 0.64;
-    const compPart = artwork.templateParts?.find(p => p.role === 'complement') || artwork.priceParts?.find(p => p.role === 'complement');
-    const titlePart = artwork.templateParts?.find(p => p.role === 'title') || artwork.priceParts?.find(p => p.role === 'title');
-    const maxTopObstacle = Math.max(compPart?.bounds.bottom ?? 0, titlePart?.bounds.bottom ?? 0);
-    const scaledHalfH = ((origBottom - origTop) * s) / 2;
-    const safeMinCenterY = maxTopObstacle > 0 ? maxTopObstacle + scaledHalfH + 15 : canvasH * 0.58;
-    const maxAllowedCenterY = boxDividerY - scaledHalfH - 12;
-    const effectiveCenterY = Math.min(maxAllowedCenterY, Math.max(targetCenterY, safeMinCenterY));
-    context.translate(centerX, effectiveCenterY);
-    context.scale(s, s);
-    context.translate(-centerX, -origCenterY);
-  }
 
   // Selection outline
   context.strokeStyle = '#2563eb';
@@ -1259,9 +1297,9 @@ function drawMultiSelectedPartsOverlay(
   context: CanvasRenderingContext2D,
   selectedParts: ImportedPricePart[],
   artwork: ImportedArtwork,
-  _dynamicTexts?: DynamicPosterTexts
+  dynamicTexts?: DynamicPosterTexts
 ) {
-  const union = getUnionPartBounds(selectedParts);
+  const union = getUnionPartBounds(selectedParts, artwork, dynamicTexts?.hasBoxPrice);
   if (!union) return;
   const pad = Math.max(4, artwork.canvas.width * 0.006);
   const left = union.left - pad;
@@ -1274,7 +1312,7 @@ function drawMultiSelectedPartsOverlay(
 
   // 1. Subtle individual layer outlines inside the group
   for (const part of selectedParts) {
-    const eff = getEffectivePartBounds(part);
+    const eff = getEffectivePartBoundsInArtwork(part, artwork, dynamicTexts?.hasBoxPrice);
     context.fillStyle = 'rgba(37, 99, 235, 0.07)';
     context.fillRect(eff.left, eff.top, eff.right - eff.left, eff.bottom - eff.top);
     context.strokeStyle = 'rgba(37, 99, 235, 0.55)';
@@ -1373,7 +1411,8 @@ function drawMarqueeOverlay(
   context: CanvasRenderingContext2D,
   marquee: MarqueePreview,
   allParts: ImportedPricePart[],
-  artwork: ImportedArtwork
+  artwork: ImportedArtwork,
+  dynamicTexts?: DynamicPosterTexts
 ) {
   const rect = normalizeArtworkRect(
     marquee.rect.left,
@@ -1388,9 +1427,9 @@ function drawMarqueeOverlay(
   context.save();
 
   // Live highlight on every layer currently touched by the marquee box
-  const intersecting = getPartsIntersectingRect(allParts, rect);
+  const intersecting = getPartsIntersectingRect(allParts, rect, artwork, dynamicTexts?.hasBoxPrice);
   for (const part of intersecting) {
-    const eff = getEffectivePartBounds(part);
+    const eff = getEffectivePartBoundsInArtwork(part, artwork, dynamicTexts?.hasBoxPrice);
     context.fillStyle = 'rgba(37, 99, 235, 0.12)';
     context.fillRect(eff.left, eff.top, eff.right - eff.left, eff.bottom - eff.top);
     context.strokeStyle = 'rgba(37, 99, 235, 0.85)';

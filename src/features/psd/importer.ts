@@ -300,69 +300,186 @@ function suggest(layers: ImportedLayerInfo[]): PsdRoleMap {
   };
 }
 
+const VENCIMENTO_FOOTER_PATTERN =
+  /^(?:vencimento|item\s+pr[oó]ximo\s+ao\s+vencimento|n[aã]o\s+efetuamos\s+a\s+troca)\b/i;
+
+const MEAT_OR_FOOD_COMPLEMENT_PATTERN =
+  /^(?:SU[IÍ]NO|BOVINO|FRANGO|AVE|PEIXE|COSTELA|ALCATRA|PICANHA|BISTECA|LOMBO|PERNIL|COXA|PEITO|FIL[EÉ]|AC[EÉ]M|PATINHO|PALETA|FRALDINHA|CUPIM|MO[IÍ]DA|LINGUI[CÇ]A|SALSICHA|INTEGRAL|DESNATADO|SEMIDESNATADO|LIGHT|ZERO|TRADICIONAL|ORIGINAL|NATURAL|SABORES|MISTO|DOCE|SALGADO|EXTRA|ESPECIAL|CL[AÁ]SSICO|CLASSICO|PREMIUM)$/i;
+
+const PACKAGING_UNIT_TOKEN =
+  '(?:KG|GR|G|ML|LT|LTS|L|UNID|UNIDADE|UND|UN|PCT|CX|FD|FARDO|BDJ|BANDEJA|MA[CÇ]O|DZ|D[UÚ]ZIA|P[CÇ]|PE[CÇ]A|POTE|SACH[EÊ]|TP|PACK|GF|GARRAFA|SC|SACO|LATA|PET|LONG\\s*NECK|VIDRO|BISNAGA|REFIL|FRASCO|ROLO|CADA)';
+
+const PACKAGING_STANDALONE_PATTERN = new RegExp(
+  `^(?:-?\\s*\\d+(?:[.,]\\d+)?\\s*(?:X\\s*\\d+(?:[.,]\\d+)?\\s*)?(?:KG|GR|G|ML|LT|LTS|L|CM|M|MM|UNID|UNIDADE|UND|UN|PCT|CX|FD|BDJ|DZ|P[CÇ])\\.?|-?\\s*(?:${PACKAGING_UNIT_TOKEN})\\.?|(?:LATA|PET|PCT|CX|SC|BDJ|TP|POTE|SACH[EÊ]|FRASCO|GF|GARRAFA|FD|FARDO|PACK|LONG\\s*NECK)\\s*(?:C\\/\\s*\\d+|\\d+(?:[.,]\\d+)?\\s*(?:X\\s*\\d+(?:[.,]\\d+)?\\s*)?(?:KG|GR|G|ML|LT|LTS|L|UNID|UND|UN)?)\\.?|(?:CX\\s*)?C\\/\\s*\\d+\\s*(?:UNID|UND|UN|G|GR|KG|ML|L)?\\.?|\\d+(?:[.,]\\d+)?\\s*CM\\s*X\\s*\\d+(?:[.,]\\d+)?\\s*(?:M|CM)\\.?)$`,
+  'i'
+);
+
+export function isVencimentoFooterText(raw: string): boolean {
+  return VENCIMENTO_FOOTER_PATTERN.test(raw.trim());
+}
+
+export function isPackagingText(raw: string): boolean {
+  const text = raw.replace(/\s+/g, ' ').trim();
+  if (!text || text.length > 24) return false;
+  if (MEAT_OR_FOOD_COMPLEMENT_PATTERN.test(text)) return false;
+  if (isVencimentoFooterText(text)) return false;
+  if (/^\d{1,2}\/\d{1,2}(?:\/\d{2,4})?$/.test(text)) return false;
+  return PACKAGING_STANDALONE_PATTERN.test(text);
+}
+
 export function suggestTemplateLayers(
   layers: ImportedLayerInfo[],
   priceRoles: PsdRoleMap
 ): PsdTemplateRoleMap {
   const excluded = new Set(Object.values(priceRoles).filter(Boolean) as string[]);
 
-  // Filtra camadas que NÃO devem ser sugeridas como títulos textuais (números, vírgulas, caixas)
+  const wholeLayer = priceRoles.whole ? layers.find(l => l.id === priceRoles.whole) : undefined;
+  const fractionLayer = priceRoles.fraction ? layers.find(l => l.id === priceRoles.fraction) : undefined;
+  const boxLayer = layers.find(l => l.visible && /caixa\s+com|fardo\s+com/i.test(l.text ?? l.name));
+  const boxDivider = layers.find(l => l.visible && /rectangle\s*2\s*c[oó]pia/i.test(l.name));
+  const boxCutoffY = boxDivider ? boxDivider.bounds.top : boxLayer ? boxLayer.bounds.top : Infinity;
+
+  const inferredHeight = Math.max(
+    1,
+    ...layers.filter(l => l.visible).map(l => l.bounds.bottom || 0)
+  );
+  const priceTopCandidates = [wholeLayer?.bounds.top, fractionLayer?.bounds.top].filter(
+    (v): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0
+  );
+  const priceBottomCandidates = [wholeLayer?.bounds.bottom, fractionLayer?.bounds.bottom].filter(
+    (v): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0
+  );
+  const priceTop = priceTopCandidates.length > 0 ? Math.min(...priceTopCandidates) : inferredHeight * 0.55;
+  const priceBottom = priceBottomCandidates.length > 0 ? Math.max(...priceBottomCandidates) : inferredHeight * 0.88;
+
+  // Filtra camadas que NÃO devem ser sugeridas como títulos textuais (números, vírgulas, caixas, rodapé de vencimento)
   const isExcludedText = (l: ImportedLayerInfo) => {
-    const raw = (l.text ?? l.name ?? '').trim();
+    const raw = (l.text ?? l.name ?? '').replace(/\s+/g, ' ').trim();
     if (!raw) return true;
     if (/^\d{1,4}$/.test(raw)) return true; // Números puros (centavos, inteiros soltos)
     if (/^,\s*c[oó]pia/i.test(l.name) || /^\.\s*c[oó]pia/i.test(l.name) || raw === ',') return true; // Vírgulas
-    if (/caixa\s+com|fardo\s+com|^\d+\s*und\.?$/i.test(raw)) return true; // Termos de caixa/fardo
+    if (/caixa\s+com|fardo\s+com/i.test(raw)) return true; // Termos de caixa/fardo
+    if (/^\d+\s*und\.?$/i.test(raw) && (boxCutoffY < Infinity && l.bounds.top >= boxCutoffY - 30)) return true; // "12 UND." dentro da faixa de caixa
+    if (isVencimentoFooterText(raw)) return true; // Rodapé institucional de vencimento
+    if (/^\d{1,2}\/\d{1,2}(?:\/\d{2,4})?$/.test(raw)) return true; // Datas de validade
     if (/rectangle|shape|camada\s*\d+/i.test(l.name) && !l.text) return true;
     return false;
   };
 
-  const visible = layers.filter(layer => layer.visible && layer.type === 'text' && !excluded.has(layer.id) && !isExcludedText(layer));
-
-  const brushLayers = visible.filter(l => /brush/i.test(l.font ?? ''));
-  const titleCandidate =
-    brushLayers.find(l => l.bounds.top >= 200 && l.bounds.top <= 800) ??
-    [...visible]
-      .filter(l => l.bounds.top >= 200 && l.bounds.top <= 800)
-      .sort((a, b) => (b.bounds.right - b.bounds.left) * (b.bounds.bottom - b.bounds.top) - (a.bounds.right - a.bounds.left) * (a.bounds.bottom - a.bounds.top))[0];
-
-  const titleId = titleCandidate?.id;
-
-  const categoryCandidate =
-    visible.find(
-      l =>
-        l.id !== titleId &&
-        l.bounds.top < (titleCandidate ? titleCandidate.bounds.top : 500) &&
-        (/cerveja|refrigerante|bebida|horti|alimento|mercearia|limpeza|padaria|acougue|açougue/i.test(l.text ?? l.name) ||
-          /arial/i.test(l.font ?? ''))
-    ) ?? visible.find(l => l.id !== titleId && l.bounds.top < (titleCandidate ? titleCandidate.bounds.top : 480));
-
-  const categoryId = categoryCandidate?.id;
-
-  // Volume ou tipo de embalagem estrito (ex.: 1L, -1L, 350ML, 500G, 1KG, PET, LATA, etc.)
-  // NUNCA deve casar cortes de carne (SUÍNO, BOVINO, etc.) nem sabores/subtítulos do produto
-  const volumePattern = /^(?:-?\s*\d*\s*(?:L|ML|KG|G|GR)|PET|LATA|LONG\s*NECK|CX|PCT|UND?\.?)$/i;
-  const isMeatOrFoodComplement = (text: string) =>
-    /^(?:SU[IÍ]NO|BOVINO|FRANGO|AVE|PEIXE|COSTELA|ALCATRA|PICANHA|BISTECA|LOMBO|PERNIL|COXA|PEITO|FIL[EÉ]|AC[EÉ]M|PATINHO|PALETA|FRALDINHA|CUPIM|MO[IÍ]DA|LINGUI[CÇ]A|SALSICHA|INTEGRAL|DESNATADO|LIGHT|ZERO|TRADICIONAL)$/i.test(text);
-
-  const packagingCandidate = visible.find(
-    l =>
-      l.id !== titleId &&
-      l.id !== categoryId &&
-      volumePattern.test((l.text ?? l.name).trim()) &&
-      !isMeatOrFoodComplement((l.text ?? l.name).trim())
+  const visible = layers.filter(
+    layer =>
+      layer.visible &&
+      layer.type === 'text' &&
+      !excluded.has(layer.id) &&
+      !isExcludedText(layer) &&
+      layer.bounds.top < boxCutoffY
   );
+
+  const layerArea = (l: ImportedLayerInfo) =>
+    Math.max(1, (l.bounds.right - l.bounds.left) * (l.bounds.bottom - l.bounds.top));
+
+  // 1. Embalagem / Gramagem (ex.: 180G, 200G, 300G, 1,5L, 2,5KG, KG, UN, LT, PCT, LATA 350ML, 12X350ML)
+  // Detectada primeiro para que uma camada BrushHandNew de peso ("300G") nunca roube o papel de Título.
+  const regexPackagingCandidates = visible.filter(l => isPackagingText(l.text ?? l.name));
+  const priceZoneTop = priceTop - Math.max(24, inferredHeight * 0.02);
+  const priceZoneBottom = priceBottom + Math.max(80, inferredHeight * 0.08);
+  const isInPriceUnitZone = (l: ImportedLayerInfo) => {
+    if (priceTopCandidates.length === 0) return false;
+    const cy = (l.bounds.top + l.bounds.bottom) / 2;
+    return l.bounds.top >= priceZoneTop && cy <= priceZoneBottom;
+  };
+
+  let packagingCandidate: ImportedLayerInfo | undefined =
+    regexPackagingCandidates.find(isInPriceUnitZone) ??
+    regexPackagingCandidates[0];
+
+  // Fallback posicional: texto curto posicionado abaixo dos centavos / ao lado dos reais (zona da gramagem)
+  if (!packagingCandidate && priceTopCandidates.length > 0) {
+    const fractionBottom = fractionLayer?.bounds.bottom ?? priceTop + (priceBottom - priceTop) * 0.45;
+    const wholeMidX = wholeLayer ? (wholeLayer.bounds.left + wholeLayer.bounds.right) / 2 : 0;
+    packagingCandidate = visible.find(l => {
+      const raw = (l.text ?? l.name ?? '').replace(/\s+/g, ' ').trim();
+      if (!raw || raw.length > 20) return false;
+      if (MEAT_OR_FOOD_COMPLEMENT_PATTERN.test(raw)) return false;
+      const inVerticalUnitSpot = l.bounds.top >= fractionBottom - 35 && l.bounds.top <= priceZoneBottom;
+      const rightOfWhole = wholeLayer ? (l.bounds.left + l.bounds.right) / 2 >= wholeMidX : true;
+      return inVerticalUnitSpot && rightOfWhole;
+    });
+  }
 
   const packagingId = packagingCandidate?.id;
 
-  const complementCandidate = visible.find(
-    l =>
-      l.id !== titleId &&
-      l.id !== categoryId &&
-      l.id !== packagingId &&
-      (titleCandidate ? l.bounds.top > titleCandidate.bounds.top : l.bounds.top > 300) &&
-      l.bounds.top < 1200
+  // 2. Letras do produto (Categoria, Nome Principal, Complemento) posicionadas acima do bloco de preço
+  const upperCutoffY =
+    priceTopCandidates.length > 0
+      ? priceTop + Math.max(24, inferredHeight * 0.02)
+      : Math.max(1200, inferredHeight * 0.72);
+
+  const upperTextLayers = visible
+    .filter(l => l.id !== packagingId && l.bounds.top < upperCutoffY)
+    .sort((a, b) => a.bounds.top - b.bounds.top);
+
+  const isCategoryHint = (l: ImportedLayerInfo) =>
+    /cerveja|refrigerante|bebida|horti|alimento|mercearia|limpeza|padaria|acougue|açougue|latic[ií]nio|queijo|iogurte|sobremesa|biscoito|macarr[aã]o|caf[eé]|suco|leite|arroz|feij[aã]o|a[cç][uú]car|ra[cç][aã]o|higiene|perfumaria|frios|congelad/i.test(
+      l.text ?? l.name
+    );
+
+  const brushUpper = upperTextLayers.filter(l => /brush/i.test(l.font ?? ''));
+  let titleCandidate: ImportedLayerInfo | undefined;
+
+  if (brushUpper.length === 1) {
+    titleCandidate = brushUpper[0];
+  } else if (brushUpper.length > 1) {
+    // Quando há mais de uma camada Brush (ex.: CARRÉ + SUINO), prioriza a de maior área que não seja corte/complemento
+    const nonComplementBrush = brushUpper.filter(l => !MEAT_OR_FOOD_COMPLEMENT_PATTERN.test((l.text ?? l.name).trim()));
+    const pool = nonComplementBrush.length > 0 ? nonComplementBrush : brushUpper;
+    titleCandidate = [...pool].sort((a, b) => layerArea(b) - layerArea(a))[0];
+  } else if (upperTextLayers.length >= 3) {
+    const byArea = [...upperTextLayers].sort((a, b) => layerArea(b) - layerArea(a));
+    // Se a linha do topo parece categoria e a do meio tem área comparável, prefere a do meio como título
+    if (
+      byArea[0].id === upperTextLayers[0].id &&
+      (isCategoryHint(upperTextLayers[0]) || /arial/i.test(upperTextLayers[0].font ?? '')) &&
+      layerArea(upperTextLayers[1]) >= layerArea(upperTextLayers[0]) * 0.65
+    ) {
+      titleCandidate = upperTextLayers[1];
+    } else {
+      titleCandidate = byArea[0];
+    }
+  } else if (upperTextLayers.length === 2) {
+    const [first, second] = upperTextLayers;
+    if (
+      layerArea(second) >= layerArea(first) * 1.15 ||
+      (isCategoryHint(first) &&
+        layerArea(second) >= layerArea(first) * 0.7 &&
+        !MEAT_OR_FOOD_COMPLEMENT_PATTERN.test((second.text ?? second.name).trim()))
+    ) {
+      titleCandidate = second;
+    } else {
+      titleCandidate = first;
+    }
+  } else {
+    titleCandidate = upperTextLayers[0];
+  }
+
+  const titleId = titleCandidate?.id;
+
+  const categoryPool = upperTextLayers.filter(
+    l => l.id !== titleId && (titleCandidate ? l.bounds.top < titleCandidate.bounds.top : true)
   );
+  const categoryCandidate =
+    categoryPool.find(l => isCategoryHint(l) || /arial/i.test(l.font ?? '')) ??
+    categoryPool[0];
+  const categoryId = categoryCandidate?.id;
+
+  const complementCandidate =
+    upperTextLayers.find(
+      l =>
+        l.id !== titleId &&
+        l.id !== categoryId &&
+        (titleCandidate ? l.bounds.top > titleCandidate.bounds.top : true)
+    ) ??
+    upperTextLayers.find(l => l.id !== titleId && l.id !== categoryId);
 
   const complementId = complementCandidate?.id;
 
@@ -392,13 +509,17 @@ export function extractValidityFromRoles(layers: ImportedLayerInfo[], roles: Psd
 
 export function extractMetadata(layers: ImportedLayerInfo[], roles: PsdRoleMap): PsdProductMetadata {
   const excluded = new Set(Object.values(roles).filter(Boolean));
-  const unitRegex = /^(?:\d+\s*)?(KG|UN|UND|PCT|CX|LT|L|BDJ|MACO|MAÇO|DZ|GR|G|ML)$/i;
   const validityRegex = /(oferta\s+v[aá]lida|v[aá]lid[ao]\s+at[eé]|v[aá]lid[ao]\s+de\b)/i;
   const visible = layers.filter(layer => layer.visible && !excluded.has(layer.id));
-  const unitLayer = visible.find(layer => unitRegex.test((layer.text ?? layer.name).trim()));
-  const unit = unitLayer ? (unitLayer.text ?? unitLayer.name).trim().toUpperCase().slice(0, 12) : '';
 
   const templateRoles = suggestTemplateLayers(layers, roles);
+  const packagingLayer = templateRoles.packaging
+    ? layers.find(l => l.id === templateRoles.packaging)
+    : undefined;
+  const unitLayer =
+    packagingLayer ?? visible.find(layer => isPackagingText((layer.text ?? layer.name).trim()));
+  const unit = unitLayer ? (unitLayer.text ?? unitLayer.name).trim().toUpperCase().slice(0, 12) : '';
+
   let name = '';
   let complement = '';
 
@@ -412,7 +533,16 @@ export function extractMetadata(layers: ImportedLayerInfo[], roles: PsdRoleMap):
   }
   if (!name) {
     const textLayers = visible
-      .filter(layer => layer.type === 'text' && layer.text && layer.id !== unitLayer?.id && !/^[\d,.\sR$]+$/i.test(layer.text.trim()) && !unitRegex.test(layer.text.trim()) && !validityRegex.test(layer.text.trim()))
+      .filter(
+        layer =>
+          layer.type === 'text' &&
+          layer.text &&
+          layer.id !== unitLayer?.id &&
+          !/^[\d,.\sR$]+$/i.test(layer.text.trim()) &&
+          !isPackagingText(layer.text.trim()) &&
+          !isVencimentoFooterText(layer.text.trim()) &&
+          !validityRegex.test(layer.text.trim())
+      )
       .sort((a, b) => a.bounds.top - b.bounds.top);
     name = (textLayers[0]?.text ?? '').trim().toUpperCase().slice(0, 100);
     complement = (textLayers[1]?.text ?? '').trim().toUpperCase().slice(0, 100);
@@ -431,7 +561,16 @@ export function buildArtwork(
   if (!roles.whole || !roles.fraction) throw new Error('Selecione as camadas de reais e centavos.');
   const selected = new Set(Object.values(roles).filter(Boolean) as string[]);
   if (selected.size !== Object.values(roles).filter(Boolean).length) throw new Error('Cada função do preço deve usar uma camada diferente.');
-  const effectiveTemplateRoles = templateRoles ?? analysis.templateSuggested ?? {};
+  const rawTemplateRoles = templateRoles ?? analysis.templateSuggested ?? {};
+  const effectiveTemplateRoles: PsdTemplateRoleMap = {};
+  const usedTemplateIds = new Set<string>();
+  for (const role of ['category', 'title', 'complement', 'packaging'] as const) {
+    const id = rawTemplateRoles[role];
+    if (id && !selected.has(id) && !usedTemplateIds.has(id) && analysis.runtime.has(id)) {
+      effectiveTemplateRoles[role] = id;
+      usedTemplateIds.add(id);
+    }
+  }
   const templateSelected = new Set(Object.values(effectiveTemplateRoles).filter(Boolean) as string[]);
   const allExcluded = new Set([...selected, ...templateSelected]);
   const staticBackground = composeStatic(analysis, allExcluded);
@@ -703,6 +842,27 @@ function partFromLayer(role: ImportedRole, id: string, analysis: PsdAnalysis): I
   let stroke = layer.effects?.stroke?.find(item => item.enabled !== false);
   let transform = layer.text?.transform as ImportedPricePart['transform'];
   let bounds = { ...info.bounds };
+
+  // Fallback para camadas de texto sem cache rasterizado (bounds 0x0 no PSD): sintetiza caixa clicável a partir do transform
+  if (
+    (bounds.right <= bounds.left || bounds.bottom <= bounds.top) &&
+    Array.isArray(transform) &&
+    transform.length === 6
+  ) {
+    const scaleX = Math.max(0.1, Math.hypot(transform[0], transform[1]));
+    const scaleY = Math.max(0.1, Math.hypot(transform[2], transform[3]));
+    const estH = Math.max(24, Math.round((fontSize ?? 48) * scaleY));
+    const charCount = Math.max(1, (layer.text?.text?.trim() ?? '').length);
+    const estW = Math.max(estH * 0.8, Math.round(charCount * (fontSize ?? 48) * 0.58 * scaleX));
+    const cx = Math.round(transform[4]);
+    const baselineY = Math.round(transform[5]);
+    bounds = {
+      left: Math.max(0, Math.round(cx - estW / 2)),
+      top: Math.max(0, Math.round(baselineY - estH * 0.85)),
+      right: Math.min(analysis.width, Math.round(cx + estW / 2)),
+      bottom: Math.min(analysis.height, Math.round(baselineY + estH * 0.15)),
+    };
+  }
 
   // Em modelos de Vencimento, harmoniza proporção e peso tipográfico da data (ex.: "06/12")
   // com a camada irmã "VENCIMENTO" para evitar mismatch Arial Bold x Arial Regular ou esticamento 1.6x.

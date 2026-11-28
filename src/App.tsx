@@ -485,7 +485,13 @@ export default function App() {
   const hasAnyPartAdjustment = editableParts.some(part => {
     if (!part.adjustments) return false;
     const adj = clampPartAdjustment(part.adjustments);
-    return adj.dx !== 0 || adj.dy !== 0 || adj.scale !== 1;
+    return (
+      adj.dx !== 0 ||
+      adj.dy !== 0 ||
+      adj.scale !== 1 ||
+      (adj.scaleX ?? 1) !== 1 ||
+      (adj.scaleY ?? 1) !== 1
+    );
   });
   const hasTextRole = (role: 'category' | 'title' | 'complement' | 'packaging') =>
     Boolean(poster.artwork?.templateParts?.some(part => part.role === role));
@@ -919,6 +925,11 @@ export default function App() {
         }
 
         if (!isTextField && imported) {
+          if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'a' && editableParts.length > 0) {
+            e.preventDefault();
+            setSelectedPartKeys(editableParts.map(getPartKey));
+            return;
+          }
           if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'g') {
             e.preventDefault();
             setShowCanvasGrid(prev => !prev);
@@ -2257,7 +2268,7 @@ export default function App() {
                     className={`editor-btn subtle sk-canvas-tool-btn ${lockPriceGroup ? 'is-active' : ''}`}
                     onClick={() => setLockPriceGroup(prev => !prev)}
                     aria-pressed={lockPriceGroup}
-                    title="Mover e redimensionar Reais, Centavos, Vírgula e Traço juntos em bloco"
+                    title="Mover e redimensionar Reais, Centavos, Vírgula, Traço e Unidade/Gramagem juntos em bloco"
                   >
                     Preço junto
                   </button>

@@ -1911,4 +1911,116 @@ test('Exportações e pastas em ordem alfabética: sem F7 na frente dos nomes de
   );
 });
 
+test('Seleção de camadas inclui gramagem e todas as letras em qualquer resolução, Preço junto e modo Caixa', async () => {
+  const { isPackagingText, suggestTemplateLayers } = await import('../src/features/psd/importer');
+  const { hasUnmappedTextLayersInArtwork } = await import('../src/features/psd/editLinkedArtwork');
+  const {
+    PRICE_GROUP_ROLES,
+    isPriceGroupRole,
+    getEffectivePartBoundsInArtwork,
+    getPartsIntersectingRect,
+  } = await import('../src/components/editor/importedRenderer');
+
+  // 1. Reconhecimento amplo de gramagem/embalagem sem falsos positivos em cortes ou rodapé de vencimento
+  for (const valid of ['180G', '200G.', '300G', '1,5L', '2,5KG', '0,5L', '1LT', 'KG', 'UN', 'UNID', 'BDJ', 'LATA 350ML', 'PET 2L', '12X350ML', 'C/12']) {
+    assert.equal(isPackagingText(valid), true, `Deve reconhecer gramagem "${valid}"`);
+  }
+  for (const invalid of ['SUÍNO', 'BOVINO', 'TRADICIONAL', 'INTEGRAL', 'VENCIMENTO', '28/10', 'NÃO EFETUAMOS A TROCA']) {
+    assert.equal(isPackagingText(invalid), false, `Não deve classificar "${invalid}" como gramagem`);
+  }
+
+  // 2. Detecção independente de resolução: A4 300 DPI (2480x3508) com categoria, título, complemento e gramagem decimal
+  const highResLayers = [
+    { id: 'c1', name: 'REFRIGERANTE', type: 'text' as const, visible: true, depth: 0, text: 'REFRIGERANTE', font: 'ArialMT', bounds: { left: 300, top: 920, right: 2180, bottom: 1120 } },
+    { id: 't1', name: 'GUARANÁ ANTARCTICA', type: 'text' as const, visible: true, depth: 0, text: 'GUARANÁ ANTARCTICA', font: 'BrushHandNew', bounds: { left: 220, top: 1180, right: 2260, bottom: 1460 } },
+    { id: 's1', name: 'ZERO AÇÚCAR', type: 'text' as const, visible: true, depth: 0, text: 'ZERO AÇÚCAR', font: 'ArialMT', bounds: { left: 400, top: 1500, right: 2080, bottom: 1680 } },
+    { id: 'w1', name: '7', type: 'text' as const, visible: true, depth: 0, text: '7', font: 'Zullia', bounds: { left: 320, top: 1780, right: 1320, bottom: 3020 } },
+    { id: 'f1', name: '99', type: 'text' as const, visible: true, depth: 0, text: '99', font: 'Zullia', bounds: { left: 1420, top: 1780, right: 2180, bottom: 2420 } },
+    { id: 'p1', name: '1,5L', type: 'text' as const, visible: true, depth: 0, text: '1,5L', font: 'BrushHandNew', bounds: { left: 1460, top: 2560, right: 2120, bottom: 2920 } },
+    { id: 'v1', name: 'VENCIMENTO', type: 'text' as const, visible: true, depth: 0, text: 'VENCIMENTO', font: 'ArialMT', bounds: { left: 200, top: 3220, right: 900, bottom: 3300 } },
+  ];
+  const highResSuggested = suggestTemplateLayers(highResLayers, { whole: 'w1', fraction: 'f1' });
+  assert.deepEqual(highResSuggested, {
+    category: 'c1',
+    title: 't1',
+    complement: 's1',
+    packaging: 'p1',
+  });
+
+  // 3. Detecção em PSD pequeno (A6 72 DPI) com fallback posicional de gramagem abaixo dos centavos
+  const smallA6Layers = [
+    { id: 't2', name: 'QUEIJO MINAS', type: 'text' as const, visible: true, depth: 0, text: 'QUEIJO MINAS', font: 'Arial-BoldMT', bounds: { left: 20, top: 80, right: 280, bottom: 125 } },
+    { id: 's2', name: 'FRESCAL', type: 'text' as const, visible: true, depth: 0, text: 'FRESCAL', font: 'ArialMT', bounds: { left: 40, top: 130, right: 260, bottom: 158 } },
+    { id: 'w2', name: '19', type: 'text' as const, visible: true, depth: 0, text: '19', font: 'Zullia', bounds: { left: 20, top: 175, right: 175, bottom: 340 } },
+    { id: 'f2', name: '90', type: 'text' as const, visible: true, depth: 0, text: '90', font: 'Zullia', bounds: { left: 185, top: 175, right: 280, bottom: 250 } },
+    { id: 'p2', name: 'A CADA 100', type: 'text' as const, visible: true, depth: 0, text: 'PEÇA', font: 'ArialMT', bounds: { left: 190, top: 268, right: 278, bottom: 315 } },
+  ];
+  const smallSuggested = suggestTemplateLayers(smallA6Layers, { whole: 'w2', fraction: 'f2' });
+  assert.equal(smallSuggested.title, 't2');
+  assert.equal(smallSuggested.complement, 's2');
+  assert.equal(smallSuggested.packaging, 'p2');
+
+  // 4. Preço junto inclui packaging (gramagem) junto com reais, centavos, vírgula e traço
+  assert.equal(PRICE_GROUP_ROLES.has('packaging'), true);
+  assert.equal(isPriceGroupRole('packaging'), true);
+  assert.equal(isPriceGroupRole('title'), false);
+
+  // 5. Hit-test/marquee em modo Caixa adaptado usa coordenadas efetivas da gramagem e preserva letras no topo
+  const art = importedArtwork();
+  art.templateParts = [
+    { role: 'title', layerId: 't1', bounds: { left: 100, top: 300, right: 700, bottom: 420 }, color: '#000000', originalText: 'FRIMESA' },
+    { role: 'packaging', layerId: 'p1', bounds: { left: 560, top: 880, right: 780, bottom: 1000 }, color: '#000000', originalText: '300G' },
+  ];
+  const titleCaixaBounds = getEffectivePartBoundsInArtwork(art.templateParts[0], art, true);
+  const packNormalBounds = getEffectivePartBoundsInArtwork(art.templateParts[1], art, false);
+  const packCaixaBounds = getEffectivePartBoundsInArtwork(art.templateParts[1], art, true);
+  assert.deepEqual(titleCaixaBounds, art.templateParts[0].bounds, 'Letras do topo mantêm bounds originais no modo Caixa');
+  assert.notDeepEqual(packCaixaBounds, packNormalBounds, 'Gramagem acompanha a transformação do bloco de preço no modo Caixa');
+  const hitPack = getPartsIntersectingRect(art.templateParts, packCaixaBounds, art, true);
+  assert.ok(hitPack.some(p => p.role === 'packaging'), 'Marquee/clique encontra gramagem na posição adaptada do modo Caixa');
+
+  // 6. Auto-recuperação detecta camadas de gramagem/letras faltando e preserva mapeamentos e ajustes existentes
+  const doc = createDocument();
+  const baseArt = importedArtwork();
+  baseArt.layers = [
+    { id: 'c1', name: 'NATA', type: 'text', visible: true, depth: 0, text: 'NATA', font: 'ArialMT', bounds: { left: 100, top: 220, right: 700, bottom: 300 } },
+    { id: 't1', name: 'FRIMESA', type: 'text', visible: true, depth: 0, text: 'FRIMESA', font: 'BrushHandNew', bounds: { left: 100, top: 330, right: 760, bottom: 440 } },
+    { id: 'p1', name: '300G', type: 'text', visible: true, depth: 0, text: '300G', font: 'BrushHandNew', bounds: { left: 560, top: 860, right: 780, bottom: 980 } },
+    { id: '6', name: '2', type: 'text', visible: true, depth: 0, text: '2', font: 'Zullia', bounds: { left: 121, top: 606, right: 422, bottom: 1036 } },
+    { id: '5', name: '89', type: 'text', visible: true, depth: 0, text: '89', font: 'Zullia', bounds: { left: 461, top: 615, right: 721, bottom: 840 } },
+  ];
+  baseArt.templateParts = [
+    { role: 'title', layerId: 't1', bounds: baseArt.layers[1].bounds, color: '#000000', originalText: 'FRIMESA', adjustments: { dx: 18, dy: -6, scale: 1.1 } },
+  ];
+  doc.product.name = 'FRIMESA EDITADA';
+  doc.product.category = '';
+  doc.product.unit = '';
+  doc.layout = { template: 'imported-psd', paper: 'A5', orientation: 'portrait', artwork: baseArt };
+
+  assert.equal(hasUnmappedTextLayersInArtwork(baseArt), true, 'Deve detectar que categoria e gramagem ainda não foram mapeadas');
+
+  const analysis: PsdAnalysis = {
+    fileName: 'nata.psd',
+    hash: baseArt.source.sha256,
+    width: 886,
+    height: 1240,
+    resolutionPpi: 150,
+    originalPreview: pixel,
+    layers: baseArt.layers,
+    suggested: { whole: '6', fraction: '5' },
+    metadata: { name: 'FRIMESA', complement: '', unit: '300G', price: '2,89', validityText: '' },
+    warnings: [],
+    psd: { width: 886, height: 1240 },
+    runtime: new Map(),
+  };
+  const recoveredMapping = suggestLinkedArtworkMapping(doc, analysis);
+  assert.equal(recoveredMapping.roles.title, 't1');
+  assert.equal(recoveredMapping.roles.category, 'c1');
+  assert.equal(recoveredMapping.roles.packaging, 'p1');
+  assert.equal(recoveredMapping.texts.title, 'FRIMESA EDITADA');
+  assert.equal(recoveredMapping.texts.category, 'NATA');
+  assert.equal(recoveredMapping.texts.packaging, '300G');
+});
+
+
 

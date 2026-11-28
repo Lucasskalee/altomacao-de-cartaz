@@ -7,8 +7,9 @@ import {
   computeGroupSnapAdjustment,
   computeSnapAdjustment,
   drawImported,
+  getCaixaAdaptedPriceTransform,
   getEditableParts,
-  getEffectivePartBounds,
+  getEffectivePartBoundsInArtwork,
   getEffectivePartScales,
   getPartKey,
   getPartsIntersectingRect,
@@ -405,7 +406,7 @@ function ImportedPosterView({
     if (keys.length === 0) return null;
     const keySet = new Set(keys);
     const selectedParts = parts.filter(p => keySet.has(getPartKey(p)));
-    const union = getUnionPartBounds(selectedParts);
+    const union = getUnionPartBounds(selectedParts, poster.artwork, poster.hasBoxPrice);
     if (!union) return null;
     const pad = Math.max(4, canvasWidth * 0.006);
     const handleRadius = Math.max(22, canvasWidth * 0.026);
@@ -547,7 +548,7 @@ function ImportedPosterView({
           const currentAdj = clampPartAdjustment(primaryPart.adjustments);
           const groupMap = resolveActiveTransformMap(primaryPart);
           const targetParts = parts.filter(p => Object.prototype.hasOwnProperty.call(groupMap, getPartKey(p)));
-          const targetUnion = getUnionPartBounds(targetParts) ?? handleHit.union;
+          const targetUnion = getUnionPartBounds(targetParts, poster.artwork, poster.hasBoxPrice) ?? handleHit.union;
           const cx = (targetUnion.left + targetUnion.right) / 2;
           const cy = (targetUnion.top + targetUnion.bottom) / 2;
 
@@ -593,10 +594,10 @@ function ImportedPosterView({
       }
     }
 
-    // 2. Hit-test all editable parts (smallest area wins when overlapping, e.g. comma/fraction vs whole)
+    // 2. Hit-test all editable parts (smallest area wins when overlapping, e.g. comma/fraction/packaging vs whole)
     const hits = parts
       .map(part => {
-        const eff = getEffectivePartBounds(part);
+        const eff = getEffectivePartBoundsInArtwork(part, poster.artwork, poster.hasBoxPrice);
         const hit =
           pt.x >= eff.left - pad &&
           pt.x <= eff.right + pad &&
@@ -620,7 +621,7 @@ function ImportedPosterView({
       if (activeSelectedKeys.length > 0) {
         const keySet = new Set(activeSelectedKeys);
         const selParts = parts.filter(p => keySet.has(getPartKey(p)));
-        selectedUnion = getUnionPartBounds(selParts);
+        selectedUnion = getUnionPartBounds(selParts, poster.artwork, poster.hasBoxPrice);
         if (
           selectedUnion &&
           pt.x >= selectedUnion.left - pad &&
@@ -638,7 +639,10 @@ function ImportedPosterView({
         if (primaryPart) {
           const groupMap = resolveActiveTransformMap(primaryPart);
           const targetParts = parts.filter(p => Object.prototype.hasOwnProperty.call(groupMap, getPartKey(p)));
-          const targetUnion = getUnionPartBounds(targetParts) ?? selectedUnion ?? getEffectivePartBounds(primaryPart);
+          const targetUnion =
+            getUnionPartBounds(targetParts, poster.artwork, poster.hasBoxPrice) ??
+            selectedUnion ??
+            getEffectivePartBoundsInArtwork(primaryPart, poster.artwork, poster.hasBoxPrice);
           dragStateRef.current = {
             mode: 'shift-stretch',
             partKey: primaryKey,
@@ -696,7 +700,7 @@ function ImportedPosterView({
     if (!event.shiftKey && activeSelectedKeys.length > 1) {
       const keySet = new Set(activeSelectedKeys);
       const selectedParts = parts.filter(p => keySet.has(getPartKey(p)));
-      const union = getUnionPartBounds(selectedParts);
+      const union = getUnionPartBounds(selectedParts, poster.artwork, poster.hasBoxPrice);
       if (
         union &&
         pt.x >= union.left - pad &&
@@ -760,8 +764,11 @@ function ImportedPosterView({
       };
 
       if (drag.mode === 'move') {
-        const rawDeltaX = Math.round(pt.x - drag.startArtX);
-        const rawDeltaY = Math.round(pt.y - drag.startArtY);
+        const caixa = getCaixaAdaptedPriceTransform(poster.artwork, poster.hasBoxPrice);
+        const moveScale =
+          caixa && draggedPart && isPriceGroupRole(draggedPart.role) ? caixa.scale : 1;
+        const rawDeltaX = Math.round((pt.x - drag.startArtX) / moveScale);
+        const rawDeltaY = Math.round((pt.y - drag.startArtY) / moveScale);
 
         if (drag.groupInitial && onUpdateMultiplePartAdjustments) {
           const groupKeys = new Set(Object.keys(drag.groupInitial));
@@ -1012,7 +1019,7 @@ function ImportedPosterView({
     }
     const pad = Math.max(8, poster.artwork.canvas.width * 0.01);
     const overPart = parts.find(part => {
-      const eff = getEffectivePartBounds(part);
+      const eff = getEffectivePartBoundsInArtwork(part, poster.artwork, poster.hasBoxPrice);
       return (
         pt.x >= eff.left - pad &&
         pt.x <= eff.right + pad &&
@@ -1023,7 +1030,11 @@ function ImportedPosterView({
     let overGroupBox = false;
     if (!overPart && activeSelectedKeys.length > 1) {
       const keySet = new Set(activeSelectedKeys);
-      const union = getUnionPartBounds(parts.filter(p => keySet.has(getPartKey(p))));
+      const union = getUnionPartBounds(
+        parts.filter(p => keySet.has(getPartKey(p))),
+        poster.artwork,
+        poster.hasBoxPrice
+      );
       if (
         union &&
         pt.x >= union.left - pad &&
@@ -1078,7 +1089,12 @@ function ImportedPosterView({
         } else {
           const rect = normalizeArtworkRect(drag.startArtX, drag.startArtY, pt.x, pt.y);
           const parts = getEditableParts(poster.artwork);
-          const matchedKeys = getPartsIntersectingRect(parts, rect).map(getPartKey);
+          const matchedKeys = getPartsIntersectingRect(
+            parts,
+            rect,
+            poster.artwork,
+            poster.hasBoxPrice
+          ).map(getPartKey);
           const nextKeys = drag.additive
             ? Array.from(new Set([...drag.baseSelection, ...matchedKeys]))
             : matchedKeys;

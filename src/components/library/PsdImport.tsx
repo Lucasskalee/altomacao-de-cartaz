@@ -1,5 +1,13 @@
 import { useMemo, useRef, useState } from 'react';
-import { analyzePsd, buildArtwork, extractPriceFromRoles, type PsdAnalysis, type PsdRoleMap } from '../../features/psd/importer';
+import {
+  analyzePsd,
+  buildArtwork,
+  extractPriceFromRoles,
+  suggestTemplateLayers,
+  type PsdAnalysis,
+  type PsdRoleMap,
+  type PsdTemplateRoleMap,
+} from '../../features/psd/importer';
 import { selectPsd } from '../../features/psd/service';
 import { createDocument } from '../../features/cartazes/serialization';
 import { chooseSave, saveDocument } from '../../features/cartazes/storage';
@@ -7,7 +15,7 @@ import { digitsOnly } from '../../features/cartazes/f7';
 import { fileName, priceToCents } from '../../features/cartazes/validation';
 import { PosterView } from '../editor/PosterView';
 import { importedPriceWarning } from '../editor/importedRenderer';
-import type { Cartaz, ImportedPriceRole, PaperFormat } from '../../features/cartazes/types';
+import type { Cartaz, ImportedPriceRole, ImportedTextRole, PaperFormat } from '../../features/cartazes/types';
 import {
   buildUniqueCartazPathForOfferItem,
   detectPsdPaperFormat,
@@ -32,6 +40,13 @@ const roleLabels: Record<ImportedPriceRole, string> = {
   validity: 'Validade da oferta',
 };
 
+const textRoleLabels: Record<ImportedTextRole, string> = {
+  category: 'Categoria',
+  title: 'Nome Principal',
+  complement: 'Complemento / Sabor',
+  packaging: 'Unidade / Gramagem',
+};
+
 const centsToBr = (cents: number) => (cents / 100).toFixed(2).replace('.', ',');
 
 export function PsdImport({ close, saved, offerContext = null, existingEntries = [] }: Props) {
@@ -42,6 +57,7 @@ export function PsdImport({ close, saved, offerContext = null, existingEntries =
 
   const [analysis, setAnalysis] = useState<PsdAnalysis | null>(null);
   const [roles, setRoles] = useState<PsdRoleMap>({});
+  const [templateRoles, setTemplateRoles] = useState<PsdTemplateRoleMap>({});
   const [name, setName] = useState(excelSuggestion?.name ?? '');
   const [complement, setComplement] = useState(excelSuggestion?.complement ?? '');
   const [unit, setUnit] = useState(excelSuggestion?.unit ?? '');
@@ -58,11 +74,11 @@ export function PsdImport({ close, saved, offerContext = null, existingEntries =
   const artwork = useMemo(() => {
     if (!analysis) return null;
     try {
-      return buildArtwork(analysis, roles, analysis.templateSuggested);
+      return buildArtwork(analysis, roles, templateRoles);
     } catch {
       return null;
     }
-  }, [analysis, roles]);
+  }, [analysis, roles, templateRoles]);
 
   const validPrice = useMemo(() => {
     try {
@@ -100,6 +116,7 @@ export function PsdImport({ close, saved, offerContext = null, existingEntries =
       const result = await analyzePsd(selected.buffer, selected.name, selected.path ?? null);
       setAnalysis(result);
       setRoles(result.suggested);
+      setTemplateRoles(result.templateSuggested ?? suggestTemplateLayers(result.layers, result.suggested));
       const detectedPaper = detectPsdPaperFormat(selected.name, excelSuggestion?.name || offerContext?.description);
       if (!paperChosenManually) {
         setPaper(detectedPaper);
@@ -225,8 +242,38 @@ export function PsdImport({ close, saved, offerContext = null, existingEntries =
           if (!offerContext) setPrice(extracted);
         }
       }
+      if (id) {
+        setTemplateRoles(prevTpl => {
+          const cleaned = { ...prevTpl };
+          for (const key of Object.keys(cleaned) as ImportedTextRole[]) {
+            if (cleaned[key] === id) cleaned[key] = undefined;
+          }
+          return cleaned;
+        });
+      }
       return next;
     });
+  };
+
+  const setTextRole = (role: ImportedTextRole, id: string) => {
+    setTemplateRoles(previous => {
+      const next = { ...previous };
+      if (id) {
+        for (const key of Object.keys(next) as ImportedTextRole[]) {
+          if (key !== role && next[key] === id) next[key] = undefined;
+        }
+      }
+      next[role] = id || undefined;
+      return next;
+    });
+    if (id && analysis) {
+      const layerText = analysis.layers.find(l => l.id === id)?.text?.trim().toUpperCase();
+      if (layerText) {
+        if (role === 'title' && !name.trim()) setName(layerText.slice(0, 100));
+        if (role === 'complement' && !complement.trim()) setComplement(layerText.slice(0, 100));
+        if (role === 'packaging' && !unit.trim()) setUnit(layerText.slice(0, 12));
+      }
+    }
   };
 
   return (
@@ -487,6 +534,26 @@ export function PsdImport({ close, saved, offerContext = null, existingEntries =
                     <option value="">Não mapeada</option>
                     {analysis.layers
                       .filter(layer => layer.visible && layer.type !== 'group' && layer.type !== 'empty')
+                      .map(layer => (
+                        <option value={layer.id} key={layer.id}>
+                          {layer.name}
+                          {layer.text ? ` — “${layer.text}”` : ''}
+                        </option>
+                      ))}
+                  </select>
+                </label>
+              ))}
+            </div>
+
+            <h3>Mapeamento de textos e gramagem</h3>
+            <div className="psd-role-grid">
+              {(Object.keys(textRoleLabels) as ImportedTextRole[]).map(role => (
+                <label key={role}>
+                  {textRoleLabels[role]}
+                  <select value={templateRoles[role] ?? ''} onChange={event => setTextRole(role, event.target.value)}>
+                    <option value="">Não mapeada</option>
+                    {analysis.layers
+                      .filter(layer => layer.visible && layer.type === 'text' && layer.text)
                       .map(layer => (
                         <option value={layer.id} key={layer.id}>
                           {layer.name}

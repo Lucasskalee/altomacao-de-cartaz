@@ -16,7 +16,7 @@ import {
 } from '../components/editor/importedRenderer';
 import { readPsdByPath, selectPsd } from '../features/psd/service';
 import { analyzePsd, buildArtwork } from '../features/psd/importer';
-import { prepareLinkedArtworkAutomatically } from '../features/psd/editLinkedArtwork';
+import { hasUnmappedTextLayersInArtwork, prepareLinkedArtworkAutomatically } from '../features/psd/editLinkedArtwork';
 import { exportDerivedPsdDirect, extractLayerAdjustmentsFromArtwork } from '../features/scantech/directExport';
 import { createOfficialDocument, fetchTemplateBuffer, getPosterModel, switchPosterModel } from '../features/psd/templateService';
 
@@ -368,22 +368,26 @@ export function useCartaz(options?: UseCartazOptions) {
         const cloned = deserialize(serialize(preloadedDoc));
         document = cloned;
         if (
-          prepareTexts &&
           cloned.layout.template === 'imported-psd' &&
-          !cloned.layout.artwork.templateParts?.length
+          (!cloned.layout.artwork.templateParts?.length || hasUnmappedTextLayersInArtwork(cloned.layout.artwork))
         ) {
-          try {
-            const sourcePath = cloned.layout.artwork.source.sourcePath;
-            if (!sourcePath) throw new Error('O caminho do PSD original não está registrado.');
-            const source = await readPsdByPath(sourcePath);
-            const analysis = await analyzePsd(source.buffer, source.name, source.path);
-            document = prepareLinkedArtworkAutomatically(cloned, analysis);
-            prepared = true;
-          } catch (ex) {
-            preparationError = ex instanceof Error ? ex.message : String(ex);
+          const sourcePath = cloned.layout.artwork.source.sourcePath;
+          if (sourcePath) {
+            try {
+              const source = await readPsdByPath(sourcePath);
+              const analysis = await analyzePsd(source.buffer, source.name, source.path);
+              document = prepareLinkedArtworkAutomatically(cloned, analysis);
+              prepared = true;
+            } catch (ex) {
+              if (prepareTexts) {
+                preparationError = ex instanceof Error ? ex.message : String(ex);
+              }
+            }
+          } else if (prepareTexts && !cloned.layout.artwork.templateParts?.length) {
+            preparationError = 'O caminho do PSD original não está registrado.';
           }
         }
-        load(document, selected, prepared);
+        load(document, selected, prepareTexts && prepared);
         return { prepared, preparationError };
       }
 
@@ -450,21 +454,28 @@ export function useCartaz(options?: UseCartazOptions) {
       } else {
         const original = await storage.openDocument(selected);
         document = original;
-        if (prepareTexts && original.layout.template === 'imported-psd' &&
-            !original.layout.artwork.templateParts?.length) {
-          try {
-            const sourcePath = original.layout.artwork.source.sourcePath;
-            if (!sourcePath) throw new Error('O caminho do PSD original não está registrado.');
-            const source = await readPsdByPath(sourcePath);
-            const analysis = await analyzePsd(source.buffer, source.name, source.path);
-            document = prepareLinkedArtworkAutomatically(original, analysis);
-            prepared = true;
-          } catch (ex) {
-            preparationError = ex instanceof Error ? ex.message : String(ex);
+        if (
+          original.layout.template === 'imported-psd' &&
+          (!original.layout.artwork.templateParts?.length || hasUnmappedTextLayersInArtwork(original.layout.artwork))
+        ) {
+          const sourcePath = original.layout.artwork.source.sourcePath;
+          if (sourcePath) {
+            try {
+              const source = await readPsdByPath(sourcePath);
+              const analysis = await analyzePsd(source.buffer, source.name, source.path);
+              document = prepareLinkedArtworkAutomatically(original, analysis);
+              prepared = true;
+            } catch (ex) {
+              if (prepareTexts) {
+                preparationError = ex instanceof Error ? ex.message : String(ex);
+              }
+            }
+          } else if (prepareTexts && !original.layout.artwork.templateParts?.length) {
+            preparationError = 'O caminho do PSD original não está registrado.';
           }
         }
       }
-      load(document, selected, prepared);
+      load(document, selected, prepareTexts && prepared);
       return { prepared, preparationError };
     },
     stageDocument(d: Cartaz, expectedPath: string | null) {
