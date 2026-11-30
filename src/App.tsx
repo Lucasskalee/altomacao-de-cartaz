@@ -1,5 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { PosterView, type Poster } from './components/editor/PosterView';
+import { EditorQuickSearch } from './components/editor/EditorQuickSearch';
 import { SurgicalLayerEditor } from './components/editor/SurgicalLayerEditor';
 import { exportPng } from './components/editor/exportPng';
 import { Library } from './components/library/Library';
@@ -311,6 +312,7 @@ export default function App() {
   const [librarySelectedPaths, setLibrarySelectedPaths] = useState<Set<string>>(new Set());
   const [offerSelectedItemIds, setOfferSelectedItemIds] = useState<Set<string>>(new Set());
   const mainContentRef = useRef<HTMLDivElement | null>(null);
+  const quickSearchInputRef = useRef<HTMLInputElement | null>(null);
   const [autoSaveEnabled, setAutoSaveEnabled] = useState<boolean>(() => {
     if (typeof window !== 'undefined') {
       const savedPref = localStorage.getItem('skalee_autosave_enabled');
@@ -977,6 +979,12 @@ export default function App() {
       }
 
       if (section === 'editor' && !isSurgicalOpen) {
+        if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k') {
+          e.preventDefault();
+          quickSearchInputRef.current?.focus();
+          quickSearchInputRef.current?.select();
+          return;
+        }
         const saveShortcutAction = getEditorSaveShortcutAction(e, section);
         if (saveShortcutAction) {
           e.preventDefault();
@@ -1678,6 +1686,14 @@ export default function App() {
               Duplicar
             </button>
           </div>
+
+          <EditorQuickSearch
+            libraryData={data}
+            activePath={editor.path}
+            onOpenCartaz={targetPath => run(() => open(targetPath))}
+            onEnsureLibrary={() => run(refresh)}
+            inputRef={quickSearchInputRef}
+          />
 
           <div className="sk-save-status-cluster">
             {isQuickEditMode ? (

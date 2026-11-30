@@ -3,6 +3,7 @@ import type { Poster } from '../../components/editor/PosterView';
 import { formatCentsBr, posterFromDocument } from '../cartazes/presentation';
 import type { Cartaz, ImportedArtwork } from '../cartazes/types';
 import { analyzePsd } from '../psd/importer';
+import { renderCartazPreviewDataUrl } from '../../components/library/PosterThumbnail';
 import { createOptimizedThumbnail, globalThumbnailCache } from './cache';
 import type {
   ConductorFileFormat,
@@ -283,10 +284,17 @@ export async function loadConductorItem(
       updated.validityText = (parsed.product as any).validityText || poster.validityText || undefined;
       updated.originalCartaz = parsed;
       updated.poster = keepFull ? poster : undefined;
-      let thumb = poster.artwork ? globalThumbnailCache.get(item.sourcePath) : undefined;
-      if (!thumb && poster.artwork?.originalPreview) {
-        thumb = await createOptimizedThumbnail(poster.artwork.originalPreview);
-        globalThumbnailCache.set(item.sourcePath, thumb);
+      const thumbCacheKey = `${item.sourcePath}::${parsed.metadata?.updatedAt ?? ''}::${parsed.product.priceCents}`;
+      let thumb = poster.artwork ? globalThumbnailCache.get(thumbCacheKey) : undefined;
+      if (!thumb && poster.artwork) {
+        const rendered = await renderCartazPreviewDataUrl(parsed, 240);
+        if (rendered) {
+          thumb = rendered;
+          globalThumbnailCache.set(thumbCacheKey, thumb);
+        } else if (poster.artwork.originalPreview) {
+          thumb = await createOptimizedThumbnail(poster.artwork.originalPreview);
+          globalThumbnailCache.set(thumbCacheKey, thumb);
+        }
       }
       updated.thumbnailUrl = thumb || (keepFull ? poster.artwork?.originalPreview : undefined);
       updated.status = 'ready';

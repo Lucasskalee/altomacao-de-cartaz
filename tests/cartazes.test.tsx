@@ -2313,6 +2313,126 @@ test('Modo Destaque: App renderiza botão + Destaque, seletor Destaque e prévia
   assert.ok(classicHtml.includes('poster-destaque'), 'Cartaz clássico em Modo Destaque deve aplicar classe poster-destaque');
 });
 
+test('PosterThumbnail: chave de cache muda ao criar/salvar novo F7 a partir de um modelo PSD existente', async () => {
+  const { buildPosterThumbnailCacheKey, PosterThumbnail, clearPosterThumbnailCache } = await import(
+    '../src/components/library/PosterThumbnail'
+  );
+  clearPosterThumbnailCache();
+
+  const art = importedArtwork();
+  const baseDoc = createDocument();
+  baseDoc.product = {
+    name: 'FRIMESA',
+    complement: 'TRADICIONAL',
+    category: 'NATA',
+    priceCents: 1097,
+    unit: '300G',
+    productCode: '11111',
+    validityText: '28/10',
+  };
+  baseDoc.layout = { template: 'imported-psd', paper: 'A5', orientation: 'portrait', artwork: art };
+
+  // Novo F7 salvo usando o mesmo modelo PSD (mesmo sha256 e mesmo originalPreview antigo)
+  const newF7Doc = duplicate(baseDoc);
+  newF7Doc.product = {
+    ...newF7Doc.product,
+    name: 'SADIA',
+    complement: 'CALABRESA',
+    category: 'LASANHA',
+    priceCents: 1497,
+    unit: '600G',
+    productCode: '48113',
+    validityText: '16/12',
+  };
+
+  const keyBase = buildPosterThumbnailCacheKey(posterFromDocument(baseDoc), 300);
+  const keyNewF7 = buildPosterThumbnailCacheKey(posterFromDocument(newF7Doc), 300);
+  assert.notEqual(keyBase, keyNewF7, 'Miniatura de novo F7 derivado do mesmo PSD deve gerar chave distinta');
+
+  // Mudar apenas validade, modelo Destaque ou ajuste de camada também invalida a chave
+  const destaqueDoc = duplicate(newF7Doc);
+  if (destaqueDoc.layout.template === 'imported-psd') {
+    destaqueDoc.layout.artwork = { ...destaqueDoc.layout.artwork, posterModel: 'destaque' };
+  }
+  assert.notEqual(
+    keyNewF7,
+    buildPosterThumbnailCacheKey(posterFromDocument(destaqueDoc), 300),
+    'Trocar para Modo Destaque deve gerar nova chave de miniatura'
+  );
+
+  const html = renderToStaticMarkup(<PosterThumbnail document={newF7Doc} className="sk-lib-thumb-img" />);
+  assert.ok(html.includes('SADIA'), 'PosterThumbnail deve renderizar alt com o nome atualizado do produto');
+});
+
+test('EditorQuickSearch: busca instantânea na biblioteca por F7, acentos, múltiplos termos e barra renderizada no Editor', async () => {
+  const { searchLibraryCartazes, extractRelativeFolderLabel } = await import(
+    '../src/components/editor/EditorQuickSearch'
+  );
+  const appModule = await import('../src/App');
+
+  const root = 'C:\\Skalee\\Cartazes';
+  const doc1 = createDocument();
+  doc1.product = {
+    name: 'LASANHA SADIA',
+    complement: 'CALABRESA',
+    category: 'CONGELADOS',
+    priceCents: 1497,
+    unit: '600G',
+    productCode: '48113',
+  };
+  const doc2 = createDocument();
+  doc2.product = {
+    name: 'LINGUIÇA SADIA',
+    complement: 'SUÍNA',
+    category: 'AÇOUGUE',
+    priceCents: 1599,
+    unit: 'KG',
+    productCode: '29245',
+  };
+  const doc3 = createDocument();
+  doc3.product = {
+    name: 'CAFÉ PILÃO',
+    complement: 'EXTRA FORTE',
+    category: 'MERCEARIA',
+    priceCents: 1899,
+    unit: '500G',
+    productCode: '481139',
+  };
+
+  const entries: Entry[] = [
+    { name: 'lasanha-sadia.skcartaz', path: `${root}\\Vencimentos\\lasanha-sadia.skcartaz`, folder: false, content: serialize(doc1) },
+    { name: 'linguica-sadia.skcartaz', path: `${root}\\Cartaz A3 Açougue\\linguica-sadia.skcartaz`, folder: false, content: serialize(doc2) },
+    { name: 'cafe-pilao.skcartaz', path: `${root}\\cafe-pilao.skcartaz`, folder: false, content: serialize(doc3) },
+  ];
+  const indexed = indexCartazes(entries);
+
+  // Busca por F7 prioriza correspondência exata antes de prefixo
+  const byF7 = searchLibraryCartazes(indexed, '48113');
+  assert.equal(byF7.totalMatches, 2);
+  assert.equal(byF7.items[0].document.product.name, 'LASANHA SADIA');
+  assert.equal(byF7.items[1].document.product.name, 'CAFÉ PILÃO');
+
+  // Busca sem acento e com múltiplos termos encontra produto por nome + complemento/gramagem
+  const byMulti = searchLibraryCartazes(indexed, 'linguica suina');
+  assert.equal(byMulti.totalMatches, 1);
+  assert.equal(byMulti.items[0].document.product.name, 'LINGUIÇA SADIA');
+
+  const byAccentFree = searchLibraryCartazes(indexed, 'cafe 500g');
+  assert.equal(byAccentFree.totalMatches, 1);
+  assert.equal(byAccentFree.items[0].document.product.name, 'CAFÉ PILÃO');
+
+  // Extrai pasta relativa corretamente
+  assert.equal(extractRelativeFolderLabel(`${root}\\Vencimentos\\lasanha-sadia.skcartaz`, root), 'Vencimentos');
+  assert.equal(extractRelativeFolderLabel(`${root}\\cafe-pilao.skcartaz`, root), 'Principal');
+
+  // Barra de busca rápida renderizada na barra de ferramentas do Editor com atalho Ctrl+K
+  const html = renderToStaticMarkup(<appModule.default />);
+  assert.ok(html.includes('sk-editor-quick-search'), 'Editor deve renderizar barra de busca rápida');
+  assert.ok(html.includes('Ctrl+K'), 'Barra de busca rápida deve indicar o atalho Ctrl+K');
+});
+
+
+
 
 
 

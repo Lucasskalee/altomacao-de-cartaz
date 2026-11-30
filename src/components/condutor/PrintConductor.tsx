@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { PosterView, type Poster } from '../editor/PosterView';
+import { PosterThumbnail } from '../library/PosterThumbnail';
 import { formatCentsBr } from '../../features/cartazes/presentation';
 import type { Cartaz, Library as LibraryData } from '../../features/cartazes/types';
 import {
@@ -1417,7 +1418,9 @@ export function PrintConductor({
                                 onClick={() => handleOpenEnlarged(item)}
                                 title="Clique para ver prévia ampliada"
                               >
-                                {item.thumbnailUrl ? (
+                                {item.poster?.artwork ? (
+                                  <PosterThumbnail poster={item.poster} maxWidth={160} alt={item.name} />
+                                ) : item.thumbnailUrl ? (
                                   <img src={item.thumbnailUrl} alt={item.name} />
                                 ) : item.status === 'error' ? (
                                   <span style={{ color: '#ef4444', fontSize: 13 }}>⚠</span>
@@ -1654,7 +1657,9 @@ export function PrintConductor({
                           }}
                           title="Clique para ver prévia ampliada"
                         >
-                        {item.thumbnailUrl ? (
+                        {item.poster?.artwork ? (
+                          <PosterThumbnail poster={item.poster} maxWidth={260} alt={item.name} />
+                        ) : item.thumbnailUrl ? (
                           <img src={item.thumbnailUrl} alt={item.name} />
                         ) : item.status === 'error' ? (
                           <span style={{ color: '#ef4444', fontSize: 22 }}>⚠</span>

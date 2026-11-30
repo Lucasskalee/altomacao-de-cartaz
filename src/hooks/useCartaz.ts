@@ -19,6 +19,7 @@ import { analyzePsd, buildArtwork } from '../features/psd/importer';
 import { hasUnmappedTextLayersInArtwork, prepareLinkedArtworkAutomatically } from '../features/psd/editLinkedArtwork';
 import { exportDerivedPsdDirect, extractLayerAdjustmentsFromArtwork } from '../features/scantech/directExport';
 import { createOfficialDocument, fetchTemplateBuffer, getPosterModel, switchPosterModel } from '../features/psd/templateService';
+import { renderCartazPreviewDataUrl } from '../components/library/PosterThumbnail';
 
 export type UseCartazOptions = {
   confirmAction?: (request: ConfirmDialogRequest) => Promise<boolean>;
@@ -502,6 +503,21 @@ export function useCartaz(options?: UseCartazOptions) {
       report(18, 'Validando e preparando cartaz…');
       await yieldToMain();
 
+      // Atualiza a miniatura (originalPreview) com a renderização real dos textos/preço/validade atuais
+      // para que cartazes criados a partir de outro modelo sempre exibam a prévia atualizada na biblioteca e no condutor.
+      if (d.layout.template === 'imported-psd') {
+        const freshPreview = await renderCartazPreviewDataUrl(d, 420);
+        if (freshPreview) {
+          d.layout = {
+            ...d.layout,
+            artwork: {
+              ...d.layout.artwork,
+              originalPreview: freshPreview,
+            },
+          };
+        }
+      }
+
       const baseName = d.product.productCode
         ? `${d.product.productCode} - ${d.product.name}${d.product.complement ? ' ' + d.product.complement : ''}`
         : `${d.product.name}${d.product.complement ? ' ' + d.product.complement : ''}`;
@@ -529,6 +545,16 @@ export function useCartaz(options?: UseCartazOptions) {
           } else if (revisionRef.current === snapshotRevision) {
             setDocument(prev => ({
               ...prev,
+              layout:
+                prev.layout.template === 'imported-psd' && d.layout.template === 'imported-psd'
+                  ? {
+                      ...prev.layout,
+                      artwork: {
+                        ...prev.layout.artwork,
+                        originalPreview: d.layout.artwork.originalPreview,
+                      },
+                    }
+                  : prev.layout,
               metadata: { ...prev.metadata, updatedAt },
             }));
             setDirty(false);
@@ -691,6 +717,7 @@ export function useCartaz(options?: UseCartazOptions) {
                     artwork: {
                       ...prev.layout.artwork,
                       source: d.layout.artwork.source,
+                      originalPreview: d.layout.artwork.originalPreview,
                     },
                   }
                 : prev.layout;

@@ -9,6 +9,7 @@ const SHORTCUT_GROUPS: ShortcutGroup[] = [
   {
     title: 'Editor de Cartazes',
     items: [
+      { keys: ['Ctrl', 'K'], description: 'Buscar produto rapidamente na biblioteca pelo nome ou código F7' },
       { keys: ['Ctrl', 'O'], description: 'Abrir pasta/arquivo PSD de referência para editar' },
       { keys: ['Ctrl', 'P'], description: 'Imprimir o cartaz atual no Editor com o formato selecionado (ou Alt+P)' },
       { keys: ['Ctrl', 'S'], description: 'Salvar alterações no cartaz atual' },

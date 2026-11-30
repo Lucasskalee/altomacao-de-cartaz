@@ -4,6 +4,7 @@ import type { Cartaz, Entry, Library as LibraryData } from '../../features/carta
 import { duplicate } from '../../features/cartazes/serialization';
 import * as storage from '../../features/cartazes/storage';
 import { PosterView } from '../editor/PosterView';
+import { PosterThumbnail } from './PosterThumbnail';
 import { getF7, indexCartazes, matchesCartazSearch, withoutF7 } from '../../features/cartazes/f7';
 import { posterFromDocument } from '../../features/cartazes/presentation';
 import { getLatestPrintMap } from '../../features/history/service';
@@ -1149,16 +1150,11 @@ export function Library({
                         onClick={() => run(() => open(e.path))}
                         title="Clique para abrir no editor de cartaz"
                       >
-                        {d.layout.template === 'imported-psd' && (d.layout.artwork?.originalPreview || d.layout.artwork?.staticBackground) ? (
-                          <img
-                            src={d.layout.artwork.originalPreview || d.layout.artwork.staticBackground}
-                            alt={d.product.name}
-                            loading="lazy"
-                            className="sk-lib-thumb-img"
-                          />
-                        ) : (
-                          <PosterView poster={posterFromDocument(d)} />
-                        )}
+                        <PosterThumbnail
+                          document={d}
+                          className="sk-lib-thumb-img"
+                          maxWidth={300}
+                        />
                       </button>
                     ) : (
                       <div className="sk-lib-card-thumb-error">
@@ -1361,18 +1357,17 @@ export function Library({
                               onClick={() => run(() => open(e.path))}
                               title="Clique para abrir"
                             >
-                              <div className="sk-lib-table-thumb-inner">
-                                {d.layout.template === 'imported-psd' && (d.layout.artwork?.originalPreview || d.layout.artwork?.staticBackground) ? (
-                                  <img
-                                    src={d.layout.artwork.originalPreview || d.layout.artwork.staticBackground}
-                                    alt={d.product.name}
-                                    loading="lazy"
-                                    className="sk-lib-thumb-img"
-                                  />
-                                ) : (
+                              {d.layout.template === 'imported-psd' ? (
+                                <PosterThumbnail
+                                  document={d}
+                                  className="sk-lib-thumb-img"
+                                  maxWidth={140}
+                                />
+                              ) : (
+                                <div className="sk-lib-table-thumb-inner">
                                   <PosterView poster={posterFromDocument(d)} />
-                                )}
-                              </div>
+                                </div>
+                              )}
                             </button>
                           ) : (
                             <div className="sk-lib-table-thumb-empty">✕</div>
