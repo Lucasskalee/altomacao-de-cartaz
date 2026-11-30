@@ -639,6 +639,7 @@ export function useCartaz(options?: UseCartazOptions) {
               boxPackageType: (d.product as any).boxPackageType,
               boxPackageLabel: (d.product as any).boxPackageLabel,
               unitBadgeMode: (d.product as any).unitBadgeMode,
+              posterModel: getPosterModel(d),
               layerAdjustments: extractLayerAdjustmentsFromArtwork(d.layout.artwork),
               roles: {
                 wholeLayerId: wholePart?.layerId,

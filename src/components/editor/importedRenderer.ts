@@ -327,6 +327,18 @@ export type CaixaAdaptedTransform = {
   scale: number;
 };
 
+export type PartLayoutTransform = CaixaAdaptedTransform;
+
+export type DestaqueLayoutTransform = {
+  topTransform: PartLayoutTransform;
+  priceTransform: PartLayoutTransform;
+  topShiftY: number;
+};
+
+export function isTopTextRole(role?: string | null): boolean {
+  return role === 'category' || role === 'title' || role === 'complement';
+}
+
 export function getCaixaAdaptedPriceTransform(
   artwork?: ImportedArtwork | null,
   hasBoxPrice?: boolean
@@ -368,6 +380,127 @@ export function getCaixaAdaptedPriceTransform(
   return { centerX, origCenterY, effectiveCenterY, scale };
 }
 
+/**
+ * Calcula o reposicionamento do Modo Destaque (papel amarelo liso sem cabeçalho "OFERTA"):
+ * - Sobe os textos do produto (categoria, título, complemento) para a área superior livre (~6,5% do topo)
+ *   mantendo tamanho e leitura limpa.
+ * - Amplia o bloco de preço (inteiro, centavos, vírgula, traço, embalagem) para preencher o espaço
+ *   vertical liberado com segurança, tanto no preço unitário quanto com Caixa Fechada ativada.
+ */
+export function getDestaqueLayoutTransform(
+  artwork?: ImportedArtwork | null,
+  hasBoxPrice?: boolean
+): DestaqueLayoutTransform | null {
+  if (!artwork || artwork.posterModel !== 'destaque') return null;
+
+  const canvasW = artwork.canvas.width;
+  const canvasH = artwork.canvas.height;
+  const centerX = canvasW / 2;
+
+  const allParts = [...(artwork.priceParts ?? []), ...(artwork.templateParts ?? [])];
+  const topParts = allParts.filter(p => isTopTextRole(p.role));
+  const priceParts = allParts.filter(p => isPriceGroupRole(p.role));
+
+  const topMinY =
+    topParts.length > 0 ? Math.min(...topParts.map(p => p.bounds.top)) : Math.round(canvasH * 0.28);
+  const topMaxY =
+    topParts.length > 0 ? Math.max(...topParts.map(p => p.bounds.bottom)) : Math.round(canvasH * 0.45);
+  const targetTopY = Math.round(canvasH * 0.065);
+  const topShiftY = topMinY > targetTopY ? targetTopY - topMinY : 0;
+  const topOrigCenterY = (topMinY + topMaxY) / 2;
+  const shiftedTextsBottom = topMaxY + topShiftY;
+
+  const topTransform: PartLayoutTransform = {
+    centerX,
+    origCenterY: topOrigCenterY,
+    effectiveCenterY: topOrigCenterY + topShiftY,
+    scale: 1,
+  };
+
+  const hasNativeBox = Boolean(
+    artwork.layers?.some(l => l.visible && /caixa\s+com|fardo\s+com/i.test(l.text ?? l.name))
+  );
+  const isCaixaActive = Boolean(hasBoxPrice && !hasNativeBox);
+
+  const priceMinX =
+    priceParts.length > 0 ? Math.min(...priceParts.map(p => p.bounds.left)) : canvasW * 0.14;
+  const priceMaxX =
+    priceParts.length > 0 ? Math.max(...priceParts.map(p => p.bounds.right)) : canvasW * 0.86;
+  const priceMinY =
+    priceParts.length > 0 ? Math.min(...priceParts.map(p => p.bounds.top)) : canvasH * 0.5;
+  const priceMaxY =
+    priceParts.length > 0 ? Math.max(...priceParts.map(p => p.bounds.bottom)) : canvasH * 0.85;
+
+  const priceOrigCenterY = (priceMinY + priceMaxY) / 2;
+  const priceSpanW = Math.max(1, priceMaxX - priceMinX);
+  const priceSpanH = Math.max(1, priceMaxY - priceMinY);
+
+  const availTop =
+    topParts.length > 0
+      ? shiftedTextsBottom + Math.round(canvasH * 0.032)
+      : Math.round(canvasH * 0.12);
+  const boxDividerY = Math.round(canvasH * 0.821);
+  const availBottom = isCaixaActive
+    ? boxDividerY - Math.round(canvasH * 0.022)
+    : Math.round(canvasH * 0.945);
+  const availH = Math.max(canvasH * 0.24, availBottom - availTop);
+
+  const maxDistFromCenterX = Math.max(
+    Math.abs(priceMinX - centerX),
+    Math.abs(priceMaxX - centerX),
+    priceSpanW / 2
+  );
+  const safeHalfW = canvasW * 0.455;
+  const maxScaleX = safeHalfW / Math.max(1, maxDistFromCenterX);
+  const maxScaleY = (availH * 0.92) / priceSpanH;
+  const maxAllowedScale = isCaixaActive ? 1.12 : 1.28;
+  const scale = Number(Math.max(0.72, Math.min(maxAllowedScale, maxScaleX, maxScaleY)).toFixed(3));
+
+  const scaledHalfH = (priceSpanH * scale) / 2;
+  const idealCenterY = (availTop + availBottom) / 2;
+  const effectiveCenterY = Math.min(
+    availBottom - scaledHalfH,
+    Math.max(availTop + scaledHalfH, idealCenterY)
+  );
+
+  const priceTransform: PartLayoutTransform = {
+    centerX,
+    origCenterY: priceOrigCenterY,
+    effectiveCenterY,
+    scale,
+  };
+
+  return {
+    topTransform,
+    priceTransform,
+    topShiftY,
+  };
+}
+
+/**
+ * Retorna a transformação de layout aplicável a uma camada específica,
+ * unificando o Modo Destaque (textos no topo + preço ampliado) e a adaptação
+ * de preço do Modo Caixa Fechada.
+ */
+export function getPartLayoutTransform(
+  part: Pick<ImportedPricePart, 'role'>,
+  artwork?: ImportedArtwork | null,
+  hasBoxPrice?: boolean
+): PartLayoutTransform | null {
+  if (!artwork) return null;
+  if (artwork.posterModel === 'destaque') {
+    const destaque = getDestaqueLayoutTransform(artwork, hasBoxPrice);
+    if (!destaque) return null;
+    if (isTopTextRole(part.role)) return destaque.topTransform;
+    if (isPriceGroupRole(part.role)) return destaque.priceTransform;
+    return null;
+  }
+  if (isPriceGroupRole(part.role)) {
+    return getCaixaAdaptedPriceTransform(artwork, hasBoxPrice);
+  }
+  return null;
+}
+
 export function getEffectivePartBounds(
   part: ImportedPricePart
 ): { left: number; top: number; right: number; bottom: number } {
@@ -392,14 +525,13 @@ export function getEffectivePartBoundsInArtwork(
   hasBoxPrice?: boolean
 ): ArtworkRect {
   const base = getEffectivePartBounds(part);
-  if (!isPriceGroupRole(part.role)) return base;
-  const caixa = getCaixaAdaptedPriceTransform(artwork, hasBoxPrice);
-  if (!caixa) return base;
+  const layoutTransform = getPartLayoutTransform(part, artwork, hasBoxPrice);
+  if (!layoutTransform) return base;
   return {
-    left: caixa.centerX + (base.left - caixa.centerX) * caixa.scale,
-    right: caixa.centerX + (base.right - caixa.centerX) * caixa.scale,
-    top: caixa.effectiveCenterY + (base.top - caixa.origCenterY) * caixa.scale,
-    bottom: caixa.effectiveCenterY + (base.bottom - caixa.origCenterY) * caixa.scale,
+    left: layoutTransform.centerX + (base.left - layoutTransform.centerX) * layoutTransform.scale,
+    right: layoutTransform.centerX + (base.right - layoutTransform.centerX) * layoutTransform.scale,
+    top: layoutTransform.effectiveCenterY + (base.top - layoutTransform.origCenterY) * layoutTransform.scale,
+    bottom: layoutTransform.effectiveCenterY + (base.bottom - layoutTransform.origCenterY) * layoutTransform.scale,
   };
 }
 
@@ -1074,8 +1206,11 @@ export async function drawImported(
     preparedPlan?.scale ?? Math.min(finalWidth / artwork.canvas.width, finalHeight / artwork.canvas.height);
   const offsetX = preparedPlan?.offsetX ?? (finalWidth - artwork.canvas.width * scale) / 2;
   const offsetY = preparedPlan?.offsetY ?? (finalHeight - artwork.canvas.height * scale) / 2;
-  const background = await loadImage(artwork.staticBackground);
-  context.drawImage(background, offsetX, offsetY, artwork.canvas.width * scale, artwork.canvas.height * scale);
+  // Modo Destaque mantém fundo branco limpo (sem cabeçalho/arte estática) para economizar tinta em papel amarelo liso
+  if (artwork.posterModel !== 'destaque') {
+    const background = await loadImage(artwork.staticBackground);
+    context.drawImage(background, offsetX, offsetY, artwork.canvas.width * scale, artwork.canvas.height * scale);
+  }
   await ensurePosterFontsLoaded(scale);
   const { whole, fraction } = preparedPlan
     ? { whole: preparedPlan.whole, fraction: preparedPlan.fraction }
@@ -1849,38 +1984,17 @@ function drawPart(
   const font = part.fontFamily || (part.role === 'validity' ? 'ArialMT, Arial, sans-serif' : 'Zullia');
   context.save();
 
-  // Adaptação cirúrgica de escala e posição quando formato de Caixa está ativo em template que não possui camadas nativas de caixa
   const hasNativeBox = Boolean(
     artwork?.layers?.some(l => l.visible && /caixa\s+com|fardo\s+com/i.test(l.text ?? l.name))
   );
   const isCaixaAdapted = Boolean(dynamicTexts?.hasBoxPrice && !hasNativeBox);
-  const isPricePart = part.role === 'whole' || part.role === 'fraction' || part.role === 'decimal' || part.role === 'fractionRule' || part.role === 'packaging';
-  const isTopPart = part.role === 'title' || part.role === 'complement' || part.role === 'category' || part.role === 'validity';
 
-  if (isCaixaAdapted && isPricePart) {
-    const canvasW = artwork?.canvas.width ?? 886;
-    const canvasH = artwork?.canvas.height ?? 1260;
-    const centerX = canvasW / 2;
-    const wholePart = artwork?.priceParts?.find(p => p.role === 'whole');
-    const fracPart = artwork?.priceParts?.find(p => p.role === 'fraction');
-    const origTop = wholePart ? Math.min(wholePart.bounds.top, fracPart?.bounds.top ?? wholePart.bounds.top) : canvasH * 0.50;
-    const origBottom = wholePart ? Math.max(wholePart.bounds.bottom, fracPart?.bounds.bottom ?? wholePart.bounds.bottom) : canvasH * 0.80;
-    const origCenterY = (origTop + origBottom) / 2;
-    const boxDividerY = Math.round(canvasH * 0.821);
-    const targetCenterY = canvasH * 0.63;
-    const scale = 0.64;
-
-    const compPart = artwork?.templateParts?.find(p => p.role === 'complement') || artwork?.priceParts?.find(p => p.role === 'complement');
-    const titlePart = artwork?.templateParts?.find(p => p.role === 'title') || artwork?.priceParts?.find(p => p.role === 'title');
-    const maxTopObstacle = Math.max(compPart?.bounds.bottom ?? 0, titlePart?.bounds.bottom ?? 0);
-    const scaledHalfH = ((origBottom - origTop) * scale) / 2;
-    const safeMinCenterY = maxTopObstacle > 0 ? maxTopObstacle + scaledHalfH + 15 : canvasH * 0.58;
-    const maxAllowedCenterY = boxDividerY - scaledHalfH - 12;
-    const effectiveCenterY = Math.min(maxAllowedCenterY, Math.max(targetCenterY, safeMinCenterY));
-
-    context.translate(centerX, effectiveCenterY);
-    context.scale(scale, scale);
-    context.translate(-centerX, -origCenterY);
+  // Adaptação cirúrgica de escala e posição (Modo Destaque: textos no topo + preço ampliado; ou Caixa Fechada)
+  const layoutTransform = getPartLayoutTransform(part, artwork, dynamicTexts?.hasBoxPrice);
+  if (layoutTransform) {
+    context.translate(layoutTransform.centerX, layoutTransform.effectiveCenterY);
+    context.scale(layoutTransform.scale, layoutTransform.scale);
+    context.translate(-layoutTransform.centerX, -layoutTransform.origCenterY);
   }
 
   // Per-layer operator fine adjustments (move/resize/stretch directly in editor, persisted in .skcartaz)

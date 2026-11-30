@@ -1,18 +1,34 @@
 export type PaperSize = 'A6' | 'A5' | 'A4' | 'A3' | 'expositor-a3-2x2' | 'custom';
 export type Orientation = 'portrait' | 'landscape';
 
+export interface PrintMarginsMm {
+  top: number;
+  bottom: number;
+  left: number;
+  right: number;
+}
+
+export const DEFAULT_PRINT_MARGINS_MM: PrintMarginsMm = {
+  top: 0,
+  bottom: 0,
+  left: 0,
+  right: 0,
+};
+
 export interface PosterFormatConfig {
   paper: PaperSize;
   orientation: Orientation;
   customWidthMm?: number;
   customHeightMm?: number;
   printerSheetA4?: boolean;
+  printMarginsMm?: PrintMarginsMm;
 }
 
 export const DEFAULT_FORMAT_CONFIG: PosterFormatConfig = {
   paper: 'A5',
   orientation: 'portrait',
   printerSheetA4: true,
+  printMarginsMm: { ...DEFAULT_PRINT_MARGINS_MM },
 };
 
 export const STANDARD_PAPER_DIMENSIONS_MM: Record<'A6' | 'A5' | 'A4' | 'A3' | 'expositor-a3-2x2', { width: number; height: number }> = {

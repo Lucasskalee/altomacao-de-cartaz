@@ -1,9 +1,62 @@
 import {
   DEFAULT_FORMAT_CONFIG,
+  DEFAULT_PRINT_MARGINS_MM,
   PosterFormatConfig,
+  PrintMarginsMm,
   ResolutionCheckResult,
   STANDARD_PAPER_DIMENSIONS_MM,
 } from './types';
+
+export const PRINT_MARGINS_STORAGE_KEY = 'skalee_printer_margins_mm';
+export const PRINT_MARGIN_MIN_MM = 0;
+export const PRINT_MARGIN_MAX_MM = 50;
+
+function clampMarginMm(value: unknown): number {
+  const num = typeof value === 'number' ? value : Number(String(value ?? '').replace(',', '.'));
+  if (!Number.isFinite(num) || num <= PRINT_MARGIN_MIN_MM) return 0;
+  return Math.round(Math.min(PRINT_MARGIN_MAX_MM, num) * 10) / 10;
+}
+
+/**
+ * Normaliza as margens da impressora (superior, inferior, esquerda, direita) em milímetros,
+ * garantindo valores seguros entre 0 e 50 mm com precisão de 0,1 mm.
+ */
+export function normalizePrintMarginsMm(margins?: Partial<PrintMarginsMm> | null): PrintMarginsMm {
+  if (!margins) return { ...DEFAULT_PRINT_MARGINS_MM };
+  return {
+    top: clampMarginMm(margins.top),
+    bottom: clampMarginMm(margins.bottom),
+    left: clampMarginMm(margins.left),
+    right: clampMarginMm(margins.right),
+  };
+}
+
+export function hasCustomPrintMargins(margins?: Partial<PrintMarginsMm> | null): boolean {
+  const norm = normalizePrintMarginsMm(margins);
+  return norm.top > 0 || norm.bottom > 0 || norm.left > 0 || norm.right > 0;
+}
+
+export function loadPrintMarginsMm(): PrintMarginsMm {
+  if (typeof window === 'undefined') return { ...DEFAULT_PRINT_MARGINS_MM };
+  try {
+    const raw = window.localStorage.getItem(PRINT_MARGINS_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_PRINT_MARGINS_MM };
+    const parsed = JSON.parse(raw) as Partial<PrintMarginsMm>;
+    return normalizePrintMarginsMm(parsed);
+  } catch {
+    return { ...DEFAULT_PRINT_MARGINS_MM };
+  }
+}
+
+export function savePrintMarginsMm(margins: PrintMarginsMm): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(
+      PRINT_MARGINS_STORAGE_KEY,
+      JSON.stringify(normalizePrintMarginsMm(margins))
+    );
+  } catch {}
+}
 
 /**
  * Retorna as dimensões em milímetros (largura × altura) para a configuração de formato e orientação informada.
@@ -98,20 +151,31 @@ export function checkPosterResolution(
   };
 }
 
-/**
- * Injeta ou atualiza a tag de estilo de impressão dinâmica no documento
- * para garantir que o driver de impressão use o tamanho exato da página em mm.
- *
- * Quando printerSheetA4 estiver ativo (padrão de proteção da impressora):
- * Para formatos que cabem em A4 (A5, A6, A4), a página física enviada ao driver
- * é sempre A4 (210 × 297 mm), com a arte centralizada horizontalmente no topo (0 mm).
- */
-export function applyDynamicPrintStyles(config: PosterFormatConfig = DEFAULT_FORMAT_CONFIG): void {
-  if (typeof document === 'undefined') return;
+export interface PrintSheetLayout {
+  sheetWidth: number;
+  sheetHeight: number;
+  artWidth: number;
+  artHeight: number;
+  renderWidth: number;
+  renderHeight: number;
+  printableWidth: number;
+  printableHeight: number;
+  margins: PrintMarginsMm;
+  useSheetA4: boolean;
+  scale: number;
+}
 
+/**
+ * Calcula as dimensões da folha física, área imprimível após as margens da impressora
+ * e tamanho final da arte preservando a proporção (sem cortar bordas em A4 quando há margem).
+ */
+export function computePrintSheetLayout(
+  config: PosterFormatConfig = DEFAULT_FORMAT_CONFIG
+): PrintSheetLayout {
   const dims = getFormatDimensionsMm(config);
   const artWidth = dims.width;
   const artHeight = dims.height;
+  const margins = normalizePrintMarginsMm(config.printMarginsMm);
 
   const useSheetA4 =
     config.printerSheetA4 !== false &&
@@ -134,7 +198,58 @@ export function applyDynamicPrintStyles(config: PosterFormatConfig = DEFAULT_FOR
     sheetHeight = artHeight;
   }
 
-  const scale = artWidth / 148;
+  const printableWidth = Math.max(20, Number((sheetWidth - margins.left - margins.right).toFixed(2)));
+  const printableHeight = Math.max(20, Number((sheetHeight - margins.top - margins.bottom).toFixed(2)));
+
+  let renderWidth = artWidth;
+  let renderHeight = artHeight;
+
+  if (artWidth > printableWidth || artHeight > printableHeight) {
+    const fitScale = Math.min(printableWidth / artWidth, printableHeight / artHeight);
+    renderWidth = Number((artWidth * fitScale).toFixed(2));
+    renderHeight = Number((artHeight * fitScale).toFixed(2));
+  }
+
+  return {
+    sheetWidth,
+    sheetHeight,
+    artWidth,
+    artHeight,
+    renderWidth,
+    renderHeight,
+    printableWidth,
+    printableHeight,
+    margins,
+    useSheetA4,
+    scale: renderWidth / 148,
+  };
+}
+
+/**
+ * Injeta ou atualiza a tag de estilo de impressão dinâmica no documento
+ * para garantir que o driver de impressão use o tamanho exato da página em mm.
+ *
+ * Quando printerSheetA4 estiver ativo (padrão de proteção da impressora):
+ * Para formatos que cabem em A4 (A5, A6, A4), a página física enviada ao driver
+ * é sempre A4 (210 × 297 mm), com a arte centralizada horizontalmente no topo
+ * respeitando as margens manuais configuradas (superior, inferior, esquerda, direita) em mm.
+ */
+export function applyDynamicPrintStyles(config: PosterFormatConfig = DEFAULT_FORMAT_CONFIG): void {
+  if (typeof document === 'undefined') return;
+
+  const {
+    sheetWidth,
+    sheetHeight,
+    renderWidth,
+    renderHeight,
+    margins,
+    scale,
+  } = computePrintSheetLayout(config);
+
+  const hasMargins = hasCustomPrintMargins(margins);
+  const pagePaddingCss = hasMargins
+    ? `${margins.top}mm ${margins.right}mm ${margins.bottom}mm ${margins.left}mm`
+    : '0';
 
   const styleId = 'sk-dynamic-print-page-style';
 
@@ -207,7 +322,7 @@ export function applyDynamicPrintStyles(config: PosterFormatConfig = DEFAULT_FOR
         align-items: center !important;
         justify-content: flex-start !important;
         margin: 0 auto !important;
-        padding: 0 !important;
+        padding: ${pagePaddingCss} !important;
         background: transparent !important;
         box-sizing: border-box !important;
       }
@@ -216,8 +331,8 @@ export function applyDynamicPrintStyles(config: PosterFormatConfig = DEFAULT_FOR
         break-after: auto !important;
       }
       .print-only .poster {
-        width: ${artWidth}mm !important;
-        height: ${artHeight}mm !important;
+        width: ${renderWidth}mm !important;
+        height: ${renderHeight}mm !important;
         margin: 0 auto !important;
         box-shadow: none !important;
         print-color-adjust: exact !important;

@@ -81,7 +81,7 @@ pub(crate) fn document(s: &str) -> Result<Value, String> {
         || p["unit"].as_str().unwrap_or("").trim().is_empty()
         || !(p["productCode"].is_null() || p["productCode"].is_string())
         || p["priceCents"].as_u64().map(|n| n > 99_999_999).unwrap_or(true)
-        || !matches!(template, Some("oferta-classica" | "imported-psd" | "oferta" | "caixa" | "vencimento"))
+        || !matches!(template, Some("oferta-classica" | "imported-psd" | "oferta" | "caixa" | "vencimento" | "destaque"))
         || !imported_ok
         || !matches!(v["layout"]["paper"].as_str(), Some("A6" | "A5" | "A4" | "A3" | "expositor-a3-2x2" | "custom"))
         || !matches!(v["layout"]["orientation"].as_str(), Some("portrait" | "landscape"))
@@ -208,7 +208,18 @@ pub async fn files(app: tauri::AppHandle, access: tauri::State<'_, Access>, requ
     let root = app.path().document_dir().map_err(err)?.join("Skalee Cartazes");
     if !root.exists() {
         fs::create_dir_all(&root).map_err(err)?;
-        for n in ["Hortifruti", "Açougue", "Padaria", "Mercearia", "Bebidas"] { fs::create_dir_all(root.join(n)).map_err(err)?; }
+        for n in [
+            "Pequenos (A6)",
+            "FLV Médio (A5)",
+            "Cartaz Médio (A5)",
+            "Cartaz A4",
+            "Cartaz A3 Açougue",
+            "Externos Gerais",
+            "Vencimentos",
+            "Destaques",
+        ] {
+            fs::create_dir_all(root.join(n)).map_err(err)?;
+        }
     }
     let root = root.canonicalize().map_err(err)?;
     let r = request;

@@ -15,6 +15,11 @@ import {
   hasActiveModalDialog,
   isTextEditingElement,
 } from '../../features/cartazes/keyboard';
+import {
+  findStandardFolderPreset,
+  getMissingStandardFolders,
+  sortLibraryFolders,
+} from '../../features/cartazes/folders';
 
 const PsdImport = lazy(() => import('./PsdImport').then(module => ({ default: module.PsdImport })));
 
@@ -191,9 +196,33 @@ export function Library({
   );
 
   const folders = useMemo(
-    () => data.entries.filter(e => e.folder).sort((a, b) => a.path.localeCompare(b.path, 'pt-BR')),
-    [data.entries]
+    () => sortLibraryFolders(data.entries, data.root),
+    [data.entries, data.root]
   );
+
+  const missingStandardFolders = useMemo(
+    () => getMissingStandardFolders(data.entries, data.root),
+    [data.entries, data.root]
+  );
+
+  const handleCreateStandardFolders = async () => {
+    if (missingStandardFolders.length === 0) return;
+    let created = 0;
+    for (const preset of missingStandardFolders) {
+      try {
+        await storage.createFolder(data.root, preset.name);
+        created += 1;
+      } catch {
+        // Ignora se a pasta já existir no disco
+      }
+    }
+    await refresh();
+    if (created > 0) {
+      onNotify?.(
+        `${created} pasta${created === 1 ? '' : 's'} padrão por tamanho criada${created === 1 ? '' : 's'} em Meus Cartazes.`
+      );
+    }
+  };
 
   // Contagem real de cartazes por pasta
   const folderCounts = useMemo(() => {
@@ -575,13 +604,15 @@ export function Library({
                   const count = folderCounts.get(e.path) ?? 0;
                   const isSelected = active === e.path;
 
+                  const preset = findStandardFolderPreset(e.name);
+
                   return (
                     <div key={e.path} className="sk-lib-folder-item" style={{ paddingLeft: depth * 10 }}>
                       <button
                         type="button"
                         className={isSelected ? 'folder selected sk-lib-folder-btn' : 'folder sk-lib-folder-btn'}
                         onClick={() => setFolder(e.path)}
-                        title={e.path}
+                        title={preset ? `${preset.description} (${e.path})` : e.path}
                       >
                         <span className="sk-lib-folder-icon">📁</span>
                         <span className="sk-lib-folder-name">{e.name}</span>
@@ -644,6 +675,17 @@ export function Library({
                   </button>
                 </div>
               </form>
+
+              {missingStandardFolders.length > 0 && (
+                <button
+                  type="button"
+                  className="editor-btn subtle sk-lib-preset-folders-btn"
+                  onClick={() => run(handleCreateStandardFolders)}
+                  title={`Criar automaticamente: ${missingStandardFolders.map(f => f.name).join(', ')}`}
+                >
+                  + Criar pastas por tamanho ({missingStandardFolders.length})
+                </button>
+              )}
             </>
           ) : (
             <div className="sk-lib-sidebar-compact-icons">

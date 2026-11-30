@@ -61,13 +61,19 @@ test('3. Espessura do traçado (stroke) compensa escala da matriz para evitar de
   assert.ok(Math.abs(effectiveStrokePxOnScreen - desiredPsdStrokePx) < 0.0001, 'Espessura do stroke deve ser de 2px no documento');
 });
 
-test('4. Sincronização e formatação da data de campanha para validade', () => {
+test('4. Pasta de Ofertas não injeta data final em ofertas comuns (exclusivo Scantech) e mantém DD/MM em Vencimento', () => {
   const dateIso = '2026-11-19';
   const valVencimento = formatCampaignDateToValidity(dateIso, 'vencimento');
   const valOferta = formatCampaignDateToValidity(dateIso, 'oferta');
+  const valCaixa = formatCampaignDateToValidity(dateIso, 'caixa');
+  const valDestaque = formatCampaignDateToValidity(dateIso, 'destaque');
+  const valClassico = formatCampaignDateToValidity(dateIso);
 
   assert.equal(valVencimento, '19/11');
-  assert.equal(valOferta, 'OFERTA VÁLIDA ATÉ 19/11/2026');
+  assert.equal(valOferta, '');
+  assert.equal(valCaixa, '');
+  assert.equal(valDestaque, '');
+  assert.equal(valClassico, '');
 });
 
 test('5. Seleção em lote rápida (updateAllPostersSelection) marca e desmarca instantaneamente', () => {

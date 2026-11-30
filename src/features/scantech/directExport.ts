@@ -1,6 +1,6 @@
 import { readPsd, writePsd, initializeCanvas, type Layer, type Psd } from 'ag-psd';
 import type { ScantechExportJob, ScantechExportJobResult, ScantechExportBatchResult } from './types';
-import type { ImportedArtwork } from '../cartazes/types';
+import type { ImportedArtwork, PosterTemplateModel } from '../cartazes/types';
 import { isTauri, invoke } from '@tauri-apps/api/core';
 import { readPsdByPath } from '../psd/service';
 import { colorHex } from '../psd/importer';
@@ -1259,6 +1259,7 @@ export type DerivedPsdPayload = {
   boxPackageLabel?: string;
   unitBadgeMode?: 'auto' | 'un' | 'text';
   productImage?: { dataUrl: string; fileName?: string };
+  posterModel?: PosterTemplateModel;
   layerAdjustments?: Record<string, PsdLayerAdjustmentSpec>;
   roles: {
     categoryLayerId?: string;
@@ -1550,6 +1551,114 @@ function scaleAndCenterPriceLayer(
   }
 }
 
+  // Modo Destaque: oculta cabeçalhos/fundos estáticos para economizar tinta (fundo branco limpo),
+  // sobe os textos do produto para o topo e amplia o bloco de preço no espaço liberado.
+  if (payload.posterModel === 'destaque') {
+    const canvasW = psd.width;
+    const canvasH = psd.height;
+
+    const catLayer = resolveLayerByPath(psd, payload.roles.categoryLayerId);
+    const titleLayer = resolveLayerByPath(psd, payload.roles.titleLayerId);
+    const compLayer = resolveLayerByPath(psd, payload.roles.complementLayerId);
+    const wholeLayer = resolvedWholeLayer || resolveLayerByPath(psd, payload.roles.wholeLayerId);
+    const fracLayer = resolvedFractionLayer || resolveLayerByPath(psd, payload.roles.fractionLayerId);
+    const packLayer = resolveLayerByPath(psd, payload.roles.packagingLayerId);
+    const ruleLayer =
+      resolveLayerByPath(psd, payload.roles.fractionRuleLayerId) ||
+      psd.children?.find(l => l.name === 'Rectangle 3') ||
+      null;
+    const commaLayer =
+      resolveLayerByPath(psd, payload.roles.decimalLayerId) ||
+      findFirstTextLayerMatching(psd, /^,\s*(?:c[oó]pia)?$/i);
+
+    const keepLayers = new Set<Layer>();
+    for (const l of [catLayer, titleLayer, compLayer, wholeLayer, fracLayer, packLayer, ruleLayer, commaLayer]) {
+      if (l) keepLayers.add(l);
+    }
+
+    const hideNonDestaqueLayers = (container: { children?: Layer[] }) => {
+      if (!container.children) return;
+      for (const child of container.children) {
+        if (keepLayers.has(child)) continue;
+        if (child.children && child.children.length > 0) {
+          hideNonDestaqueLayers(child);
+          const hasKeptDescendant = child.children.some(c => !c.hidden);
+          if (!hasKeptDescendant) child.hidden = true;
+        } else {
+          child.hidden = true;
+        }
+      }
+    };
+    hideNonDestaqueLayers(psd);
+
+    const topLayers = [catLayer, titleLayer, compLayer].filter((l): l is Layer => Boolean(l));
+    const topYs = topLayers
+      .map(l => (typeof l.top === 'number' ? l.top : l.text?.transform?.[5]))
+      .filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
+    const targetTopY = Math.round(canvasH * 0.065);
+    const minTopY = topYs.length > 0 ? Math.min(...topYs) : Math.round(canvasH * 0.28);
+    const topShiftY = minTopY > targetTopY ? targetTopY - minTopY : 0;
+
+    if (topShiftY !== 0) {
+      for (const l of topLayers) {
+        if (typeof l.top === 'number') l.top = Math.round(l.top + topShiftY);
+        if (typeof l.bottom === 'number') l.bottom = Math.round(l.bottom + topShiftY);
+        if (l.text?.transform) {
+          l.text.transform[5] += topShiftY;
+        }
+        if (l.text?.text) {
+          renderTextLayerToBitmap(l, l.text.text, canvasW, canvasH);
+        }
+      }
+    }
+
+    // No preço unitário (sem Caixa Fechada), amplia e centraliza o preço no espaço livre abaixo dos textos
+    if (!payload.hasBoxPrice && !payload.boxWhole && !payload.boxFraction) {
+      const priceGroup = [wholeLayer, fracLayer, packLayer, ruleLayer, commaLayer].filter(
+        (l): l is Layer => Boolean(l)
+      );
+      const validTops = priceGroup.map(l => l.top).filter((v): v is number => typeof v === 'number');
+      const validBottoms = priceGroup.map(l => l.bottom).filter((v): v is number => typeof v === 'number');
+      const validLefts = priceGroup.map(l => l.left).filter((v): v is number => typeof v === 'number');
+      const validRights = priceGroup.map(l => l.right).filter((v): v is number => typeof v === 'number');
+
+      if (validTops.length > 0 && validBottoms.length > 0) {
+        const pMinY = Math.min(...validTops);
+        const pMaxY = Math.max(...validBottoms);
+        const pMinX = validLefts.length > 0 ? Math.min(...validLefts) : canvasW * 0.14;
+        const pMaxX = validRights.length > 0 ? Math.max(...validRights) : canvasW * 0.86;
+        const origPriceCenterY = (pMinY + pMaxY) / 2;
+        const origPriceH = Math.max(1, pMaxY - pMinY);
+        const maxTopBottom = Math.max(
+          0,
+          ...topLayers.map(l => (typeof l.bottom === 'number' ? l.bottom : 0))
+        );
+        const availTop = maxTopBottom > 0 ? maxTopBottom + Math.round(canvasH * 0.032) : Math.round(canvasH * 0.14);
+        const availBottom = Math.round(canvasH * 0.945);
+        const availH = Math.max(canvasH * 0.25, availBottom - availTop);
+        const centerX = canvasW / 2;
+        const maxDistX = Math.max(Math.abs(pMinX - centerX), Math.abs(pMaxX - centerX), (pMaxX - pMinX) / 2);
+        const maxScaleX = (canvasW * 0.455) / Math.max(1, maxDistX);
+        const maxScaleY = (availH * 0.92) / origPriceH;
+        const scale = Number(Math.max(0.75, Math.min(1.28, maxScaleX, maxScaleY)).toFixed(3));
+        const scaledHalfH = (origPriceH * scale) / 2;
+        const targetCenterY = Math.min(
+          availBottom - scaledHalfH,
+          Math.max(availTop + scaledHalfH, (availTop + availBottom) / 2)
+        );
+
+        for (const l of priceGroup) {
+          scaleAndCenterPriceLayer(l, canvasW, canvasH, origPriceCenterY, targetCenterY, scale, availBottom);
+          if (l.text?.text) {
+            renderTextLayerToBitmap(l, l.text.text, canvasW, canvasH);
+          }
+        }
+      }
+    }
+
+    updatedAnyText = true;
+  }
+
   // Atualização dos campos de Caixa Fechada / Atacado
   if (payload.hasBoxPrice || payload.boxWhole || payload.boxFraction) {
     const mainWholeId = payload.roles.wholeLayerId;
@@ -1651,8 +1760,16 @@ function scaleAndCenterPriceLayer(
 
       // Linha divisória da caixa calibrada fielmente ao modelo (Rectangle 2 cópia)
       const boxDividerY = Math.round(1018 * (canvasH / BOX_TEMPLATE_CANVAS.height));
-      const targetCenterY = Math.round(canvasH * 0.63);
-      const scale = 0.64;
+      const isDestaqueBox = payload.posterModel === 'destaque';
+      const availTopForBox = maxObstacleBottom > 0 ? maxObstacleBottom + Math.round(canvasH * 0.03) : Math.round(canvasH * 0.35);
+      const availBottomForBox = boxDividerY - Math.round(canvasH * 0.022);
+      const availHForBox = Math.max(canvasH * 0.24, availBottomForBox - availTopForBox);
+      const scale = isDestaqueBox
+        ? Number(Math.max(0.72, Math.min(1.08, (availHForBox * 0.9) / Math.max(1, origPriceH))).toFixed(3))
+        : 0.64;
+      const targetCenterY = isDestaqueBox
+        ? Math.round((availTopForBox + availBottomForBox) / 2)
+        : Math.round(canvasH * 0.63);
       const scaledHalfH = (origPriceH * scale) / 2;
       const safeMinCenterY = maxObstacleBottom > 0 ? maxObstacleBottom + scaledHalfH + 15 : Math.round(canvasH * 0.58);
       // Trava de segurança absoluta: o centro NUNCA pode empurrar a base do preço sobre ou abaixo da linha divisória

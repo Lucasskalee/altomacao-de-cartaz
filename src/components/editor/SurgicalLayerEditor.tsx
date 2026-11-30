@@ -414,7 +414,8 @@ export function SurgicalLayerEditor({
                       setBoxPriceDraft(null);
                       onChangeField('boxPriceCents', effectiveUnitCents * boxQuantity);
                     }
-                    if (onSwitchModel) {
+                    const currentModel = artwork?.posterModel || product.posterModel;
+                    if (onSwitchModel && currentModel !== 'destaque') {
                       await onSwitchModel(checked ? 'caixa' : 'oferta');
                     }
                   }}

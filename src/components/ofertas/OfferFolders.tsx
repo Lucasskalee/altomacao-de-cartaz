@@ -4511,7 +4511,7 @@ export function OfferFolders({
                   <div>
                     <strong>Arquivos Photoshop (.PSD)</strong>
                     <div style={{ fontSize: 12, color: '#64748b' }}>
-                      Artes editáveis preservando camadas, com preço e validade da oferta atualizados.
+                      Artes editáveis preservando camadas, com o preço programado da oferta atualizado.
                     </div>
                   </div>
                 </label>

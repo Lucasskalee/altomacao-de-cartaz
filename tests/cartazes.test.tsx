@@ -2022,5 +2022,298 @@ test('Seleção de camadas inclui gramagem e todas as letras em qualquer resolu�
   assert.equal(recoveredMapping.texts.packaging, '300G');
 });
 
+test('Meus Cartazes: pastas organizadas por tamanho e finalidade (Pequenos, FLV Médio, Médio, A4, A3 Açougue, Externos, Vencimentos e Destaques)', async () => {
+  const {
+    STANDARD_LIBRARY_FOLDERS,
+    getMissingStandardFolders,
+    sortLibraryFolders,
+  } = await import('../src/features/cartazes/folders');
+  const { detectPsdPaperFormat } = await import('../src/features/ofertas/service');
+
+  const expectedNames = [
+    'Pequenos (A6)',
+    'FLV Médio (A5)',
+    'Cartaz Médio (A5)',
+    'Cartaz A4',
+    'Cartaz A3 Açougue',
+    'Externos Gerais',
+    'Vencimentos',
+    'Destaques',
+  ];
+  assert.deepEqual(STANDARD_LIBRARY_FOLDERS.map(f => f.name), expectedNames);
+
+  // Ordenação mantém sequência lógica por tamanho + subpastas agrupadas + pastas personalizadas em A-Z
+  const root = 'C:\\Skalee\\Cartazes';
+  const shuffledEntries: Entry[] = [
+    { name: 'Zebra', path: `${root}\\Zebra`, folder: true },
+    { name: 'Destaques', path: `${root}\\Destaques`, folder: true },
+    { name: 'Cartaz A4', path: `${root}\\Cartaz A4`, folder: true },
+    { name: 'Sub B', path: `${root}\\Cartaz A4\\Sub B`, folder: true },
+    { name: 'Sub A', path: `${root}\\Cartaz A4\\Sub A`, folder: true },
+    { name: 'Pequenos (A6)', path: `${root}\\Pequenos (A6)`, folder: true },
+    { name: 'Avulso', path: `${root}\\Avulso`, folder: true },
+    { name: 'Vencimentos', path: `${root}\\Vencimentos`, folder: true },
+    { name: 'FLV Médio (A5)', path: `${root}\\FLV Médio (A5)`, folder: true },
+  ];
+  const sorted = sortLibraryFolders(shuffledEntries, root);
+  assert.deepEqual(
+    sorted.map(e => e.name),
+    ['Pequenos (A6)', 'FLV Médio (A5)', 'Cartaz A4', 'Sub A', 'Sub B', 'Vencimentos', 'Destaques', 'Avulso', 'Zebra']
+  );
+
+  // Detecta pastas padrão faltantes ignorando caixa e acentos
+  const partialEntries: Entry[] = [
+    { name: 'pequenos (a6)', path: `${root}\\pequenos (a6)`, folder: true },
+    { name: 'flv medio (a5)', path: `${root}\\flv medio (a5)`, folder: true },
+  ];
+  const missing = getMissingStandardFolders(partialEntries, root);
+  assert.equal(missing.length, 6);
+  assert.equal(missing.some(m => m.name === 'Pequenos (A6)'), false);
+  assert.equal(missing.some(m => m.name === 'FLV Médio (A5)'), false);
+  assert.equal(missing.some(m => m.name === 'Vencimentos'), true);
+  assert.equal(missing.some(m => m.name === 'Destaques'), true);
+
+  // Detecção de formato por pasta funciona com os novos nomes padrão
+  assert.equal(detectPsdPaperFormat(`${root}\\Pequenos (A6)\\feijao.psd`), 'A6');
+  assert.equal(detectPsdPaperFormat(`${root}\\FLV Médio (A5)\\repolho.psd`), 'A5');
+  assert.equal(detectPsdPaperFormat(`${root}\\Cartaz Médio (A5)\\cerveja.psd`), 'A5');
+  assert.equal(detectPsdPaperFormat(`${root}\\Cartaz A4\\arroz.psd`), 'A4');
+  assert.equal(detectPsdPaperFormat(`${root}\\Cartaz A3 Açougue\\picanha.psd`), 'A3');
+  assert.equal(detectPsdPaperFormat(`${root}\\Externos Gerais\\guarana.psd`), 'expositor-a3-2x2');
+
+  // Renderização da aba Meus Cartazes exibe botão de criação quando faltam pastas padrão e o oculta quando todas existem
+  const htmlPartial = renderToStaticMarkup(
+    <Library
+      data={{ root, entries: partialEntries }}
+      open={async () => {}}
+      newDocument={async () => {}}
+      run={() => {}}
+      refresh={async () => {}}
+      relocated={() => {}}
+      removed={() => {}}
+    />
+  );
+  assert.ok(htmlPartial.includes('Criar pastas por tamanho (6)'));
+
+  const fullEntries: Entry[] = expectedNames.map(name => ({
+    name,
+    path: `${root}\\${name}`,
+    folder: true,
+  }));
+  const htmlFull = renderToStaticMarkup(
+    <Library
+      data={{ root, entries: fullEntries }}
+      open={async () => {}}
+      newDocument={async () => {}}
+      run={() => {}}
+      refresh={async () => {}}
+      relocated={() => {}}
+      removed={() => {}}
+    />
+  );
+  assert.equal(htmlFull.includes('Criar pastas por tamanho'), false);
+  for (const name of expectedNames) {
+    assert.ok(htmlFull.includes(name), `Deve exibir pasta "${name}" na lateral`);
+  }
+});
+
+test('Modo Destaque: isQuickEditNoAutoSaveModel desativa auto-save em Destaque e Vencimento e preserva Oferta/Caixa', async () => {
+  const { isQuickEditNoAutoSaveModel, getPosterModel } = await import('../src/features/psd/templateService');
+
+  assert.equal(isQuickEditNoAutoSaveModel('destaque'), true);
+  assert.equal(isQuickEditNoAutoSaveModel('vencimento'), true);
+  assert.equal(isQuickEditNoAutoSaveModel('oferta'), false);
+  assert.equal(isQuickEditNoAutoSaveModel('caixa'), false);
+  assert.equal(isQuickEditNoAutoSaveModel('scantech'), false);
+
+  // Reconhece posterModel === 'destaque' em cartazes clássicos e importados
+  const classicDestaque = createDocument();
+  classicDestaque.product.posterModel = 'destaque';
+  assert.equal(getPosterModel(classicDestaque), 'destaque');
+
+  const importedDestaque = createDocument();
+  const art = importedArtwork();
+  art.posterModel = 'destaque';
+  importedDestaque.layout = { template: 'imported-psd', paper: 'A5', orientation: 'portrait', artwork: art };
+  assert.equal(getPosterModel(importedDestaque), 'destaque');
+});
+
+test('Modo Destaque: createOfficialDocument e switchPosterModel preservam Destaque e permitem combinar Caixa Fechada', async () => {
+  const { createOfficialDocument, switchPosterModel, getPosterModel } = await import('../src/features/psd/templateService');
+
+  const destaqueDoc = await createOfficialDocument('destaque', {
+    name: 'CAFÉ PILÃO 500G',
+    priceCents: 1899,
+  });
+  assert.equal(getPosterModel(destaqueDoc), 'destaque');
+  assert.equal(destaqueDoc.product.posterModel, 'destaque');
+  assert.equal(destaqueDoc.product.hasBoxPrice, false);
+  assert.equal(destaqueDoc.layout.template, 'imported-psd');
+  if (destaqueDoc.layout.template === 'imported-psd') {
+    assert.equal(destaqueDoc.layout.artwork.posterModel, 'destaque');
+  }
+
+  // Trocar de Caixa Fechada para Destaque preserva hasBoxPrice=true
+  const caixaDoc = await createOfficialDocument('caixa');
+  assert.equal(caixaDoc.product.hasBoxPrice, true);
+  const destaqueComCaixa = await switchPosterModel(caixaDoc, 'destaque');
+  assert.equal(getPosterModel(destaqueComCaixa), 'destaque');
+  assert.equal(destaqueComCaixa.product.hasBoxPrice, true);
+
+  // Trocar de Oferta Normal para Destaque mantém hasBoxPrice=false
+  const ofertaDoc = await createOfficialDocument('oferta');
+  const destaqueUnitario = await switchPosterModel(ofertaDoc, 'destaque');
+  assert.equal(getPosterModel(destaqueUnitario), 'destaque');
+  assert.equal(destaqueUnitario.product.hasBoxPrice, false);
+});
+
+test('Modo Destaque: getDestaqueLayoutTransform sobe textos para o topo, amplia o preço e atualiza hit-test/bounds', async () => {
+  const {
+    getDestaqueLayoutTransform,
+    getPartLayoutTransform,
+    getEffectivePartBoundsInArtwork,
+    getPartsIntersectingRect,
+  } = await import('../src/components/editor/importedRenderer');
+
+  const baseArt: ImportedArtwork = {
+    ...importedArtwork(),
+    posterModel: 'destaque',
+    canvas: { width: 886, height: 1260, resolutionPpi: 150, fit: 'contain' },
+    templateParts: [
+      {
+        layerId: 'cat',
+        role: 'category',
+        originalText: 'MERCEARIA',
+        bounds: { left: 220, top: 340, right: 666, bottom: 390 },
+        fontSize: 42,
+        fontFamily: 'Arial',
+        color: '#000000',
+        alignment: 'center',
+      },
+      {
+        layerId: 'title',
+        role: 'title',
+        originalText: 'ARROZ CAMIL',
+        bounds: { left: 100, top: 400, right: 786, bottom: 485 },
+        fontSize: 80,
+        fontFamily: 'Arial',
+        color: '#000000',
+        alignment: 'center',
+      },
+      {
+        layerId: 'comp',
+        role: 'complement',
+        originalText: 'TIPO 1',
+        bounds: { left: 240, top: 490, right: 646, bottom: 535 },
+        fontSize: 38,
+        fontFamily: 'Arial',
+        color: '#000000',
+        alignment: 'center',
+      },
+      {
+        layerId: 'pack',
+        role: 'packaging',
+        originalText: '5KG',
+        bounds: { left: 600, top: 820, right: 730, bottom: 890 },
+        fontSize: 55,
+        fontFamily: 'Arial',
+        color: '#000000',
+        alignment: 'left',
+      },
+    ],
+    priceParts: [
+      {
+        layerId: 'whole',
+        role: 'whole',
+        originalText: '24',
+        bounds: { left: 140, top: 610, right: 560, bottom: 1020 },
+        fontSize: 390,
+        fontFamily: 'Zullia',
+        color: '#ff0000',
+        alignment: 'right',
+      },
+      {
+        layerId: 'frac',
+        role: 'fraction',
+        originalText: '90',
+        bounds: { left: 580, top: 620, right: 740, bottom: 800 },
+        fontSize: 180,
+        fontFamily: 'Zullia',
+        color: '#ff0000',
+        alignment: 'left',
+      },
+    ],
+  };
+
+  // 1. Modo Destaque unitário: textos sobem para ~6,5% do topo e preço amplia (scale > 1) dentro das margens
+  const unitTx = getDestaqueLayoutTransform(baseArt, false);
+  assert.ok(unitTx, 'Deve calcular transformação de Destaque');
+  assert.ok(unitTx.topShiftY < -200, `Textos devem subir para o topo (shift=${unitTx.topShiftY})`);
+  assert.equal(unitTx.topTransform.scale, 1);
+  assert.ok(unitTx.priceTransform.scale > 1.05, `Preço unitário deve ampliar no Destaque (scale=${unitTx.priceTransform.scale})`);
+
+  const catPart = baseArt.templateParts![0];
+  const wholePart = baseArt.priceParts[0];
+  const packPart = baseArt.templateParts![3];
+
+  const catEff = getEffectivePartBoundsInArtwork(catPart, baseArt, false);
+  assert.ok(Math.abs(catEff.top - Math.round(1260 * 0.065)) <= 2, 'Categoria deve iniciar próxima ao topo (~6,5%)');
+
+  const wholeEff = getEffectivePartBoundsInArtwork(wholePart, baseArt, false);
+  assert.ok(wholeEff.left >= 0 && wholeEff.right <= 886, 'Preço ampliado não pode vazar horizontalmente');
+  assert.ok(wholeEff.bottom <= 1260, 'Preço ampliado não pode vazar na base');
+  assert.ok(
+    (wholeEff.right - wholeEff.left) > (wholePart.bounds.right - wholePart.bounds.left),
+    'Largura efetiva do preço deve refletir ampliação do Modo Destaque'
+  );
+
+  // Hit-test / seleção por arraste encontra a categoria no topo e a gramagem ampliada no preço
+  const allParts = [...baseArt.priceParts, ...baseArt.templateParts!];
+  const hitTop = getPartsIntersectingRect(
+    allParts,
+    { left: catEff.left + 10, top: catEff.top + 5, right: catEff.left + 30, bottom: catEff.top + 20 },
+    baseArt,
+    false
+  );
+  assert.ok(hitTop.some(p => p.role === 'category'), 'Hit-test deve selecionar categoria na nova posição superior');
+
+  const packEff = getEffectivePartBoundsInArtwork(packPart, baseArt, false);
+  const hitPack = getPartsIntersectingRect(
+    allParts,
+    { left: packEff.left + 5, top: packEff.top + 5, right: packEff.left + 20, bottom: packEff.top + 20 },
+    baseArt,
+    false
+  );
+  assert.ok(hitPack.some(p => p.role === 'packaging'), 'Hit-test deve selecionar gramagem ampliada no Modo Destaque');
+
+  // 2. Modo Destaque com Caixa Fechada ativada: mantém textos no topo e encaixa preço acima da faixa da caixa (82,1%)
+  const caixaTx = getDestaqueLayoutTransform(baseArt, true);
+  assert.ok(caixaTx);
+  assert.equal(caixaTx.topShiftY, unitTx.topShiftY);
+  const wholeCaixaEff = getEffectivePartBoundsInArtwork(wholePart, baseArt, true);
+  const boxDividerY = Math.round(1260 * 0.821);
+  assert.ok(wholeCaixaEff.bottom <= boxDividerY, `Preço no Destaque+Caixa deve ficar acima da divisória (${wholeCaixaEff.bottom} <= ${boxDividerY})`);
+  assert.ok(
+    getPartLayoutTransform(wholePart, baseArt, true)!.scale > 0.64,
+    'Destaque+Caixa deve aproveitar o espaço superior para manter preço maior que Caixa tradicional (0.64)'
+  );
+});
+
+test('Modo Destaque: App renderiza botão + Destaque, seletor Destaque e prévia clássica aplica classe poster-destaque', async () => {
+  const appModule = await import('../src/App');
+  const html = renderToStaticMarkup(<appModule.default />);
+  assert.ok(html.includes('+ Destaque'), 'Barra superior deve exibir botão + Destaque');
+  assert.ok(html.includes('Destaque'), 'Seletor de Modelo de Layout deve exibir opção Destaque');
+
+  const classicDoc = createDocument();
+  classicDoc.product.posterModel = 'destaque';
+  const poster = posterFromDocument(classicDoc);
+  assert.equal(poster.posterModel, 'destaque');
+  const classicHtml = renderToStaticMarkup(<PosterView poster={poster} />);
+  assert.ok(classicHtml.includes('poster-destaque'), 'Cartaz clássico em Modo Destaque deve aplicar classe poster-destaque');
+});
+
+
+
 
 

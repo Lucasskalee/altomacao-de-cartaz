@@ -469,17 +469,19 @@ export function confirmBatchPrinted(campaign: OfferCampaign, printedKeys: Set<st
   };
 }
 
+/**
+ * Na Pasta de Ofertas, cartazes comuns (Oferta, Caixa, Destaque e clássico) não
+ * recebem rodapé automático de data final ("OFERTA VÁLIDA ATÉ ..."), pois esse
+ * formato é exclusivo do fluxo Scantech. Apenas cartazes de Vencimento usam DD/MM.
+ */
 export function formatCampaignDateToValidity(campaignDate: string, posterModel?: string): string {
   if (!campaignDate) return '';
+  if (posterModel !== 'vencimento') return '';
   const parts = campaignDate.split('-');
   if (parts.length === 3) {
     const day = parts[2];
     const month = parts[1];
-    const year = parts[0];
-    if (posterModel === 'vencimento') {
-      return `${day}/${month}`;
-    }
-    return `OFERTA VÁLIDA ATÉ ${day}/${month}/${year}`;
+    return `${day}/${month}`;
   }
   return campaignDate;
 }
@@ -610,7 +612,10 @@ export function buildCampaignMatchViews(campaign: OfferCampaign, library: Indexe
         if (linkedContent.has(key)) return [];
         linkedContent.add(key);
       }
-      const posterModel = lib?.document.layout.template === 'imported-psd' ? lib.document.layout.artwork.posterModel : undefined;
+      const posterModel =
+        lib?.document.layout.template === 'imported-psd'
+          ? lib.document.layout.artwork.posterModel
+          : lib?.document.product.posterModel;
       const campaignValidity = formatCampaignDateToValidity(campaign.campaignDate, posterModel);
       const inspection = lib ? inspectScheduledPriceApplication(lib.document, item.scheduledPriceCents, campaignValidity) : null;
       return [{
@@ -1426,6 +1431,7 @@ export function detectPsdPaperFormat(
   // 5. Cartazes A4
   if (
     normalized.includes('CARTAZES A4') ||
+    normalized.includes('CARTAZ A4') ||
     normalized.includes('[A4]') ||
     normalized.includes('(A4)') ||
     normalized.includes(' A4 ') ||

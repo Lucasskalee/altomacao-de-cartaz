@@ -5,6 +5,7 @@ import { exportPng } from './components/editor/exportPng';
 import { Library } from './components/library/Library';
 import { useCartaz } from './hooks/useCartaz';
 import { listFiles, removeLibraryEntry, upsertLibraryEntry } from './features/cartazes/storage';
+import { STANDARD_LIBRARY_FOLDERS } from './features/cartazes/folders';
 import type { Cartaz, Library as LibraryData } from './features/cartazes/types';
 import { F7Field } from './components/editor/F7Field';
 import { useF7Matches } from './hooks/useF7Matches';
@@ -37,21 +38,32 @@ import {
 } from './features/condutor/service';
 import type { ConductorQueueItem } from './features/condutor/types';
 import { createDocument, serialize } from './features/cartazes/serialization';
-import type { PaperSize, Orientation, PosterFormatConfig } from './features/formatos/types';
+import {
+  DEFAULT_PRINT_MARGINS_MM,
+  type PaperSize,
+  type Orientation,
+  type PosterFormatConfig,
+  type PrintMarginsMm,
+} from './features/formatos/types';
 import {
   applyDynamicPrintStyles,
   removeDynamicPrintStyles,
   getFormatDimensionsMm,
   getFormatLabel,
   checkPosterResolution,
+  hasCustomPrintMargins,
+  loadPrintMarginsMm,
+  normalizePrintMarginsMm,
+  savePrintMarginsMm,
 } from './features/formatos/service';
+import { PrintMarginsControls } from './components/common/PrintMarginsControls';
 import { addPrintHistoryEntries, updatePrintHistoryStatus } from './features/history/service';
 import { PrintHistoryModal } from './components/history/PrintHistoryModal';
 import { expandExpositorToA3Posters } from './features/formatos/expositor';
 import { priceToCents } from './features/cartazes/validation';
 import { isTauri } from '@tauri-apps/api/core';
 import { exportDerivedPsdDirect, extractLayerAdjustmentsFromArtwork } from './features/scantech/directExport';
-import { fetchTemplateBuffer } from './features/psd/templateService';
+import { fetchTemplateBuffer, isQuickEditNoAutoSaveModel } from './features/psd/templateService';
 import { chooseSave } from './features/cartazes/storage';
 import { openInPhotoshop } from './features/psd/service';
 import { ConfirmModal, type ConfirmDialogRequest } from './components/common/ConfirmModal';
@@ -81,35 +93,67 @@ function getDemoLibrary(): LibraryData {
   const now = Date.now();
   const doc1 = createDocument();
   doc1.product = { name: 'REPOLHO', complement: 'VERDE', priceCents: 289, unit: 'KG', productCode: '001245' };
+  doc1.layout = { ...doc1.layout, paper: 'A5' };
+
   const doc2 = createDocument();
   doc2.product = { name: 'CERVEJA CORONA EXTRA', complement: 'LATA 350ML', priceCents: 419, unit: 'UN', productCode: '0025037' };
+  doc2.layout = { ...doc2.layout, paper: 'A5' };
+
   const doc3 = createDocument();
   doc3.product = { name: 'ARROZ RAMPINELLI', complement: 'TIPO 1 5KG', priceCents: 1989, unit: 'PCT', productCode: '0038340' };
+  doc3.layout = { ...doc3.layout, paper: 'A4' };
+
   const doc4 = createDocument();
   doc4.product = { name: 'GUARANÁ ANTARCTICA', complement: 'TRADICIONAL 3L', priceCents: 1119, unit: 'UN', productCode: '0029965' };
+  doc4.layout = { ...doc4.layout, paper: 'expositor-a3-2x2' };
+
   const doc5 = createDocument();
   doc5.product = { name: 'MAÇÃ GALA NACIONAL', complement: 'SELECIONADA', priceCents: 799, unit: 'KG', productCode: null };
+  doc5.layout = { ...doc5.layout, paper: 'A5' };
+
   const doc6 = createDocument();
   doc6.product = { name: 'TOMATE ITALIANO', complement: 'MÉDIO', priceCents: 649, unit: 'KG', productCode: '0018450' };
+  doc6.layout = { ...doc6.layout, paper: 'A5' };
+
   const doc7 = createDocument();
   doc7.product = { name: 'FEIJÃO CARIOCA', complement: 'TIPO 1 1KG', priceCents: 689, unit: 'PCT', productCode: '0015020' };
+  doc7.layout = { ...doc7.layout, paper: 'A6' };
+
   const doc8 = createDocument();
   doc8.product = { name: 'AÇÚCAR REFINADO', complement: 'PACOTE 1KG', priceCents: 399, unit: 'PCT', productCode: null };
+  doc8.layout = { ...doc8.layout, paper: 'A6' };
+
+  const doc9 = createDocument();
+  doc9.product = { name: 'PICANHA BOVINA', complement: 'RESFRIADA PEÇA', priceCents: 5990, unit: 'KG', productCode: '0041200' };
+  doc9.layout = { ...doc9.layout, paper: 'A3' };
+
+  const doc10 = createDocument();
+  doc10.product = { name: 'IOGURTE NATURAL', complement: 'INTEGRAL 170G', priceCents: 199, unit: 'UN', productCode: '0051120', validityText: '30/11' };
+  doc10.layout = { ...doc10.layout, paper: 'A5' };
+
+  const doc11 = createDocument();
+  doc11.product = { name: 'CAFÉ TORRADO MOÍDO', complement: 'EXTRA FORTE 500G', priceCents: 1499, unit: 'PCT', productCode: '0044388' };
+  doc11.layout = { ...doc11.layout, paper: 'A4' };
 
   return {
     root,
     entries: [
-      { name: 'Hortifruti', path: `${root}\\Hortifruti`, folder: true },
-      { name: 'Bebidas', path: `${root}\\Bebidas`, folder: true },
-      { name: 'Mercearia', path: `${root}\\Mercearia`, folder: true },
-      { name: 'feijao carioca 1kg.skcartaz', path: `${root}\\feijao carioca 1kg.skcartaz`, folder: false, modifiedAt: now - 1800000, content: serialize(doc7) },
-      { name: 'acucar refinado 1kg.skcartaz', path: `${root}\\acucar refinado 1kg.skcartaz`, folder: false, modifiedAt: now - 2500000, content: serialize(doc8) },
-      { name: 'repolho verde kg.skcartaz', path: `${root}\\Hortifruti\\repolho verde kg.skcartaz`, folder: false, modifiedAt: now - 3600000, content: serialize(doc1) },
-      { name: 'maca gala nacional kg.skcartaz', path: `${root}\\Hortifruti\\maca gala nacional kg.skcartaz`, folder: false, modifiedAt: now - 7200000, content: serialize(doc5) },
-      { name: 'tomate italiano kg.skcartaz', path: `${root}\\Hortifruti\\tomate italiano kg.skcartaz`, folder: false, modifiedAt: now - 10800000, content: serialize(doc6) },
-      { name: 'cerveja corona extra lata 350ml.psd', path: `${root}\\Bebidas\\cerveja corona extra lata 350ml.psd`, folder: false, modifiedAt: now - 14400000, content: serialize(doc2) },
-      { name: 'guarana antarctica 3l.psd', path: `${root}\\Bebidas\\guarana antarctica 3l.psd`, folder: false, modifiedAt: now - 18000000, content: serialize(doc4) },
-      { name: 'arroz rampinelli 5kg.skcartaz', path: `${root}\\Mercearia\\arroz rampinelli 5kg.skcartaz`, folder: false, modifiedAt: now - 21600000, content: serialize(doc3) },
+      ...STANDARD_LIBRARY_FOLDERS.map(preset => ({
+        name: preset.name,
+        path: `${root}\\${preset.name}`,
+        folder: true,
+      })),
+      { name: 'feijao carioca 1kg.skcartaz', path: `${root}\\Pequenos (A6)\\feijao carioca 1kg.skcartaz`, folder: false, modifiedAt: now - 1800000, content: serialize(doc7) },
+      { name: 'acucar refinado 1kg.skcartaz', path: `${root}\\Pequenos (A6)\\acucar refinado 1kg.skcartaz`, folder: false, modifiedAt: now - 2500000, content: serialize(doc8) },
+      { name: 'repolho verde kg.skcartaz', path: `${root}\\FLV Médio (A5)\\repolho verde kg.skcartaz`, folder: false, modifiedAt: now - 3600000, content: serialize(doc1) },
+      { name: 'maca gala nacional kg.skcartaz', path: `${root}\\FLV Médio (A5)\\maca gala nacional kg.skcartaz`, folder: false, modifiedAt: now - 7200000, content: serialize(doc5) },
+      { name: 'tomate italiano kg.skcartaz', path: `${root}\\FLV Médio (A5)\\tomate italiano kg.skcartaz`, folder: false, modifiedAt: now - 10800000, content: serialize(doc6) },
+      { name: 'cerveja corona extra lata 350ml.psd', path: `${root}\\Cartaz Médio (A5)\\cerveja corona extra lata 350ml.psd`, folder: false, modifiedAt: now - 14400000, content: serialize(doc2) },
+      { name: 'arroz rampinelli 5kg.skcartaz', path: `${root}\\Cartaz A4\\arroz rampinelli 5kg.skcartaz`, folder: false, modifiedAt: now - 21600000, content: serialize(doc3) },
+      { name: 'picanha bovina resfriada kg.skcartaz', path: `${root}\\Cartaz A3 Açougue\\picanha bovina resfriada kg.skcartaz`, folder: false, modifiedAt: now - 16000000, content: serialize(doc9) },
+      { name: 'guarana antarctica 3l.psd', path: `${root}\\Externos Gerais\\guarana antarctica 3l.psd`, folder: false, modifiedAt: now - 18000000, content: serialize(doc4) },
+      { name: 'iogurte natural 170g vencimento.skcartaz', path: `${root}\\Vencimentos\\iogurte natural 170g vencimento.skcartaz`, folder: false, modifiedAt: now - 5400000, content: serialize(doc10) },
+      { name: 'cafe torrado moido 500g destaque.skcartaz', path: `${root}\\Destaques\\cafe torrado moido 500g destaque.skcartaz`, folder: false, modifiedAt: now - 4200000, content: serialize(doc11) },
     ]
   };
 }
@@ -331,6 +375,21 @@ export default function App() {
     }
     return true; // Padrão: folha física A4 com arte centralizada no topo
   });
+  const [printMarginsMm, setPrintMarginsMm] = useState<PrintMarginsMm>(() => loadPrintMarginsMm());
+
+  const handlePrintMarginChange = useCallback((side: keyof PrintMarginsMm, value: number) => {
+    setPrintMarginsMm(prev => {
+      const next = normalizePrintMarginsMm({ ...prev, [side]: value });
+      savePrintMarginsMm(next);
+      return next;
+    });
+  }, []);
+
+  const handleResetPrintMargins = useCallback(() => {
+    const reset = { ...DEFAULT_PRINT_MARGINS_MM };
+    savePrintMarginsMm(reset);
+    setPrintMarginsMm(reset);
+  }, []);
 
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     if (typeof window !== 'undefined') {
@@ -397,6 +456,7 @@ export default function App() {
     customWidthMm: editor.document.layout.customWidthMm,
     customHeightMm: editor.document.layout.customHeightMm,
     printerSheetA4,
+    printMarginsMm,
   };
   const activeFormatRef = useRef<PosterFormatConfig>(activeFormat);
   activeFormatRef.current = activeFormat;
@@ -416,6 +476,10 @@ export default function App() {
     activeFormat.customWidthMm,
     activeFormat.customHeightMm,
     activeFormat.printerSheetA4,
+    printMarginsMm.top,
+    printMarginsMm.bottom,
+    printMarginsMm.left,
+    printMarginsMm.right,
   ]);
 
   useEffect(() => {
@@ -568,7 +632,15 @@ export default function App() {
     activePrintCleanupRef.current?.();
     activePrintCleanupRef.current = null;
 
-    const effectiveFormat = options?.formatConfig || activeFormatRef.current;
+    const effectiveFormat: PosterFormatConfig = options?.formatConfig
+      ? {
+          ...options.formatConfig,
+          printerSheetA4:
+            options.formatConfig.printerSheetA4 ?? activeFormatRef.current.printerSheetA4,
+          printMarginsMm:
+            options.formatConfig.printMarginsMm ?? activeFormatRef.current.printMarginsMm,
+        }
+      : activeFormatRef.current;
     batchPrintFormatRef.current = effectiveFormat;
     setBatchPrintFormat(effectiveFormat);
     applyDynamicPrintStyles(effectiveFormat);
@@ -704,10 +776,17 @@ export default function App() {
     };
   }, []);
 
-  // Debounced auto-save for already-saved documents so edits persist smoothly without freezing the editor
+  // Debounced auto-save for already-saved documents so edits persist smoothly without freezing the editor.
+  // Nos modos de uso rápido (Destaque e Vencimento), o auto-save fica pausado para evitar sobrescrita
+  // acidental enquanto o operador troca produto/preço/data rapidamente para imprimir em sequência.
+  const isQuickEditMode = isQuickEditNoAutoSaveModel(editor.posterModel);
   useEffect(() => {
     const saver = asyncSaverRef.current;
     if (!saver) return;
+    if (isQuickEditMode) {
+      saver.cancel();
+      return;
+    }
     if (!autoSaveEnabled || !editor.dirty || !editor.path || Boolean(priceWarning)) {
       if (!editor.dirty) saver.cancel();
       return;
@@ -720,6 +799,7 @@ export default function App() {
     }
     saver.schedule();
   }, [
+    isQuickEditMode,
     autoSaveEnabled,
     editor.revision,
     editor.dirty,
@@ -1094,7 +1174,7 @@ export default function App() {
     const hasExistingCaixaLayers = d.layout.template === 'imported-psd' &&
       d.layout.artwork.layers.some(l => /caixa\s*com/i.test(l.name || l.text || ''));
 
-    if (isCaixaMode && !hasExistingCaixaLayers) {
+    if (isCaixaMode && !hasExistingCaixaLayers && editor.posterModel !== 'destaque') {
       sourceBuffer = await fetchTemplateBuffer('caixa');
       sourcePath = undefined;
     } else if (!sourcePath || sourcePath.startsWith('/templates/')) {
@@ -1132,6 +1212,7 @@ export default function App() {
       boxPackageLabel: d.product.boxPackageLabel,
       unitBadgeMode: d.product.unitBadgeMode,
       productImage: d.product.productImage,
+      posterModel: editor.posterModel,
       layerAdjustments: extractLayerAdjustmentsFromArtwork(artwork),
       roles: {
         wholeLayerId: wholePart?.layerId,
@@ -1285,6 +1366,13 @@ export default function App() {
                   <span>Trava a saída física em A4. Cartazes A5 e A6 saem no topo central sem desconfigurar a impressora.</span>
                 </div>
               </label>
+
+              <PrintMarginsControls
+                margins={printMarginsMm}
+                onChange={handlePrintMarginChange}
+                onReset={handleResetPrintMargins}
+                compact
+              />
 
               <div className="sk-format-dropdown-heading" style={{ marginTop: 6 }}>Opção Adicional</div>
 
@@ -1542,6 +1630,14 @@ export default function App() {
             </button>
             <button
               type="button"
+              className="editor-btn subtle sk-btn-tint-gold"
+              onClick={() => run(async () => { await editor.newOfficial('destaque'); })}
+              title="Criar cartaz em Modo Destaque (papel amarelo liso, fundo branco para economizar tinta e sem auto-save)"
+            >
+              + Destaque
+            </button>
+            <button
+              type="button"
               className="editor-btn subtle"
               onClick={() => run(openReferencePsdInEditor)}
               title="Abrir pasta/arquivo PSD de referência para editar (Ctrl+O)"
@@ -1584,26 +1680,35 @@ export default function App() {
           </div>
 
           <div className="sk-save-status-cluster">
-            <label
-              className="sk-autosave-toggle"
-              title="Salva alterações automaticamente após uma breve pausa na edição (somente para cartazes já salvos)"
-            >
-              <input
-                type="checkbox"
-                checked={autoSaveEnabled}
-                onChange={e => {
-                  const checked = e.target.checked;
-                  setAutoSaveEnabled(checked);
-                  if (!checked) asyncSaverRef.current?.cancel();
-                  if (typeof window !== 'undefined') {
-                    try {
-                      localStorage.setItem('skalee_autosave_enabled', String(checked));
-                    } catch {}
-                  }
-                }}
-              />
-              <span>Auto-salvar</span>
-            </label>
+            {isQuickEditMode ? (
+              <span
+                className="sk-quick-mode-pill"
+                title="Nos modos Destaque e Vencimento o auto-save fica pausado para edição e impressão rápida. Clique em Salvar (Ctrl+S) ou Salvar Como para gravar."
+              >
+                Modo rápido · Salva só ao clicar
+              </span>
+            ) : (
+              <label
+                className="sk-autosave-toggle"
+                title="Salva alterações automaticamente após uma breve pausa na edição (somente para cartazes já salvos)"
+              >
+                <input
+                  type="checkbox"
+                  checked={autoSaveEnabled}
+                  onChange={e => {
+                    const checked = e.target.checked;
+                    setAutoSaveEnabled(checked);
+                    if (!checked) asyncSaverRef.current?.cancel();
+                    if (typeof window !== 'undefined') {
+                      try {
+                        localStorage.setItem('skalee_autosave_enabled', String(checked));
+                      } catch {}
+                    }
+                  }}
+                />
+                <span>Auto-salvar</span>
+              </label>
+            )}
 
             <div
               className={`sk-doc-status ${
@@ -1714,6 +1819,8 @@ export default function App() {
                     ? 'Vencimento'
                     : editor.posterModel === 'caixa'
                     ? 'Caixa Fechada'
+                    : editor.posterModel === 'destaque'
+                    ? 'Destaque'
                     : 'Oferta Normal'}
                 </span>
               </div>
@@ -1753,6 +1860,18 @@ export default function App() {
                   })}
                 >
                   Vencimento
+                </button>
+                <button
+                  type="button"
+                  className={`sk-model-btn ${editor.posterModel === 'destaque' ? 'active is-destaque' : ''}`}
+                  onClick={() => run(async () => {
+                    if (editor.posterModel !== 'destaque') {
+                      await editor.switchModel('destaque');
+                      setMessage('Modo Destaque ativado (textos no topo, preço ampliado, fundo branco e sem auto-save).');
+                    }
+                  })}
+                >
+                  Destaque
                 </button>
               </div>
             </div>
@@ -1934,13 +2053,17 @@ export default function App() {
                         if (!editor.document.product.boxPriceCents) {
                           editor.change('boxPriceCents', safeEditorUnitCents * editorBoxQty);
                         }
-                        if (editor.posterModel !== 'caixa') {
+                        if (editor.posterModel !== 'caixa' && editor.posterModel !== 'destaque') {
                           await editor.switchModel('caixa');
                           setMessage('Layout ajustado automaticamente para Caixa Fechada.');
+                        } else if (editor.posterModel === 'destaque') {
+                          setMessage('Caixa Fechada ativada dentro do Modo Destaque.');
                         }
                       } else if (editor.posterModel === 'caixa') {
                         await editor.switchModel('oferta');
                         setMessage('Layout retornado para Oferta Normal.');
+                      } else if (editor.posterModel === 'destaque') {
+                        setMessage('Caixa Fechada desativada no Modo Destaque.');
                       }
                     }}
                   />
@@ -2120,6 +2243,12 @@ export default function App() {
                   </label>
                 )}
 
+                <PrintMarginsControls
+                  margins={printMarginsMm}
+                  onChange={handlePrintMarginChange}
+                  onReset={handleResetPrintMargins}
+                />
+
                 <div className="sk-editor-print-meta sk-tabular">
                   {activeFormat.paper === 'expositor-a3-2x2'
                     ? 'Saída: 4 folhas A3 (297 × 420 mm) em grade 2×2'
@@ -2129,6 +2258,8 @@ export default function App() {
                         getFormatDimensionsMm(activeFormat).height <= 297
                       ? `Arte ${getFormatDimensionsMm(activeFormat).width} × ${getFormatDimensionsMm(activeFormat).height} mm · Folha A4 (210 × 297 mm) topo central`
                       : `Folha nativa: ${getFormatDimensionsMm(activeFormat).width} × ${getFormatDimensionsMm(activeFormat).height} mm (centralizada)`}
+                  {hasCustomPrintMargins(printMarginsMm) &&
+                    ` · Margens: Sup ${printMarginsMm.top} · Inf ${printMarginsMm.bottom} · Esq ${printMarginsMm.left} · Dir ${printMarginsMm.right} mm`}
                 </div>
               </div>
 
@@ -2682,7 +2813,18 @@ export default function App() {
       />
     </div>
     <div hidden={section !== 'scantech'} className="library-container"><ScantechCreator libraryData={data} run={run} onPrintBatch={handlePrintBatch} onRefreshLibrary={refresh}/></div>
-    <div hidden={section !== 'conductor'} className="library-container"><PrintConductor queue={conductorQueue} setQueue={setConductorQueue} libraryData={data} run={run} onPrintBatch={handlePrintBatch}/></div>
+    <div hidden={section !== 'conductor'} className="library-container">
+      <PrintConductor
+        queue={conductorQueue}
+        setQueue={setConductorQueue}
+        libraryData={data}
+        run={run}
+        onPrintBatch={handlePrintBatch}
+        printMarginsMm={printMarginsMm}
+        onChangePrintMargin={handlePrintMarginChange}
+        onResetPrintMargins={handleResetPrintMargins}
+      />
+    </div>
     </fieldset>
     {workspaceMarqueeRect && (
       <div

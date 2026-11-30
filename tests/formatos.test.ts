@@ -241,3 +241,101 @@ test('Editor de Cartazes: formatação de impressão centraliza A6/A5 sem fallba
   assert.ok(appSource.includes("((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'p')"));
 });
 
+test('Margens da impressora (mm): normalização, alinhamento fino em folha A4, CSS dinâmico e controles no painel', async () => {
+  const {
+    computePrintSheetLayout,
+    hasCustomPrintMargins,
+    normalizePrintMarginsMm,
+  } = await import('../src/features/formatos/service');
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const React = await import('react');
+  const { PrintMarginsControls } = await import('../src/components/common/PrintMarginsControls');
+
+  // 1. Normalização limita valores entre 0 e 50 mm com precisão de 0,1 mm
+  assert.deepEqual(
+    normalizePrintMarginsMm({ top: -4, bottom: 75, left: 2.36, right: Number.NaN }),
+    { top: 0, bottom: 50, left: 2.4, right: 0 }
+  );
+  assert.equal(hasCustomPrintMargins({ top: 0, bottom: 0, left: 0, right: 0 }), false);
+  assert.equal(hasCustomPrintMargins({ top: 1.5, bottom: 0, left: 0, right: 0 }), true);
+
+  // 2. A5 na folha A4 com margens finas preserva 148×210 mm exatos dentro da área imprimível
+  const a5OnA4 = computePrintSheetLayout({
+    paper: 'A5',
+    orientation: 'portrait',
+    printerSheetA4: true,
+    printMarginsMm: { top: 4, bottom: 3, left: 2.5, right: 2.5 },
+  });
+  assert.equal(a5OnA4.sheetWidth, 210);
+  assert.equal(a5OnA4.sheetHeight, 297);
+  assert.equal(a5OnA4.printableWidth, 205);
+  assert.equal(a5OnA4.printableHeight, 290);
+  assert.equal(a5OnA4.renderWidth, 148);
+  assert.equal(a5OnA4.renderHeight, 210);
+
+  // 3. A4 na folha A4 com margens ajusta proporcionalmente sem cortar bordas
+  const a4OnA4 = computePrintSheetLayout({
+    paper: 'A4',
+    orientation: 'portrait',
+    printerSheetA4: true,
+    printMarginsMm: { top: 5, bottom: 5, left: 4, right: 4 },
+  });
+  assert.equal(a4OnA4.sheetWidth, 210);
+  assert.equal(a4OnA4.sheetHeight, 297);
+  assert.equal(a4OnA4.printableWidth, 202);
+  assert.equal(a4OnA4.printableHeight, 287);
+  assert.ok(a4OnA4.renderWidth <= 202 && a4OnA4.renderHeight <= 287);
+  assert.ok(Math.abs(a4OnA4.renderWidth / a4OnA4.renderHeight - 210 / 297) < 0.01);
+
+  // 4. CSS dinâmico injeta padding exato (top right bottom left) em mm
+  if (typeof document !== 'undefined' && typeof document.getElementById === 'function') {
+    applyDynamicPrintStyles({
+      paper: 'A5',
+      orientation: 'portrait',
+      printerSheetA4: true,
+      printMarginsMm: { top: 4, bottom: 3, left: 2.5, right: 1.5 },
+    });
+    const tag = document.getElementById('sk-dynamic-print-page-style');
+    assert.ok(tag);
+    assert.ok(tag.textContent?.includes('padding: 4mm 1.5mm 3mm 2.5mm !important;'));
+    assert.ok(tag.textContent?.includes('size: 210mm 297mm;'));
+    assert.ok(tag.textContent?.includes('width: 148mm !important;'));
+    removeDynamicPrintStyles();
+  }
+
+  // 5. Componente PrintMarginsControls renderiza os 4 campos em mm e botão Zerar quando ativo
+  const htmlZero = renderToStaticMarkup(
+    React.createElement(PrintMarginsControls, {
+      margins: { top: 0, bottom: 0, left: 0, right: 0 },
+      onChange: () => {},
+      onReset: () => {},
+    })
+  );
+  assert.ok(htmlZero.includes('Superior'));
+  assert.ok(htmlZero.includes('Inferior'));
+  assert.ok(htmlZero.includes('Esquerda'));
+  assert.ok(htmlZero.includes('Direita'));
+  assert.equal(htmlZero.includes('Zerar'), false);
+
+  const htmlActive = renderToStaticMarkup(
+    React.createElement(PrintMarginsControls, {
+      margins: { top: 3, bottom: 2, left: 1.5, right: 1.5 },
+      onChange: () => {},
+      onReset: () => {},
+    })
+  );
+  assert.ok(htmlActive.includes('Zerar'));
+
+  // 6. Verifica integração no painel de impressão do Editor, menu de formato e Condutor
+  const appSource = fs.readFileSync(path.join(process.cwd(), 'src/App.tsx'), 'utf8');
+  assert.ok(appSource.includes('<PrintMarginsControls'));
+  assert.ok(appSource.includes('printMarginsMm:'));
+  const conductorSource = fs.readFileSync(
+    path.join(process.cwd(), 'src/components/condutor/PrintConductor.tsx'),
+    'utf8'
+  );
+  assert.ok(conductorSource.includes('Margens A4'));
+  assert.ok(conductorSource.includes('<PrintMarginsControls'));
+});
+
+

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { ImportedArtwork, PartAdjustment } from '../../features/cartazes/types';
+import type { ImportedArtwork, PartAdjustment, PosterTemplateModel } from '../../features/cartazes/types';
 import {
   clampPartAdjustment,
   computeGroupAxisScaleAdjustments,
@@ -7,11 +7,11 @@ import {
   computeGroupSnapAdjustment,
   computeSnapAdjustment,
   drawImported,
-  getCaixaAdaptedPriceTransform,
   getEditableParts,
   getEffectivePartBoundsInArtwork,
   getEffectivePartScales,
   getPartKey,
+  getPartLayoutTransform,
   getPartsIntersectingRect,
   getUnionPartBounds,
   isPriceGroupRole,
@@ -53,6 +53,7 @@ export type Poster = {
   boxPackageLabel?: string;
   unitBadgeMode?: 'auto' | 'un' | 'text';
   productImage?: { dataUrl: string; fileName?: string; bounds?: { left: number; top: number; right: number; bottom: number } };
+  posterModel?: PosterTemplateModel;
   showSurgicalGuides?: boolean;
 };
 
@@ -155,6 +156,7 @@ export function PosterView({
     poster.boxQuantity,
     poster.boxUnitLabel,
     poster.boxPrice,
+    poster.posterModel,
     poster.artwork,
     activeFormat,
   ]);
@@ -182,7 +184,7 @@ export function PosterView({
   const { whole, fraction } = sanitizePrice(poster.price);
   return (
     <div
-      className="poster"
+      className={`poster${poster.posterModel === 'destaque' ? ' poster-destaque' : ''}`}
       style={posterStyle}
       aria-label={`Prévia do cartaz ${getFormatLabel(activeFormat)}`}
     >
@@ -764,9 +766,10 @@ function ImportedPosterView({
       };
 
       if (drag.mode === 'move') {
-        const caixa = getCaixaAdaptedPriceTransform(poster.artwork, poster.hasBoxPrice);
-        const moveScale =
-          caixa && draggedPart && isPriceGroupRole(draggedPart.role) ? caixa.scale : 1;
+        const layoutTransform = draggedPart
+          ? getPartLayoutTransform(draggedPart, poster.artwork, poster.hasBoxPrice)
+          : null;
+        const moveScale = layoutTransform ? layoutTransform.scale : 1;
         const rawDeltaX = Math.round((pt.x - drag.startArtX) / moveScale);
         const rawDeltaY = Math.round((pt.y - drag.startArtY) / moveScale);
 

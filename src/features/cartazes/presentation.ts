@@ -61,6 +61,7 @@ export function posterFromDocument(document: Cartaz, priceOverride?: string): Po
     ...(product.boxPackageLabel ? { boxPackageLabel: product.boxPackageLabel } : {}),
     ...(product.unitBadgeMode ? { unitBadgeMode: product.unitBadgeMode } : {}),
     ...(product.productImage ? { productImage: product.productImage } : {}),
+    ...((artwork?.posterModel || product.posterModel) ? { posterModel: artwork?.posterModel || product.posterModel } : {}),
     artwork,
   };
 }

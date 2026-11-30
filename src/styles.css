@@ -2283,6 +2283,31 @@ header:not(.sk-header){height:78px;padding:0 36px;background:#101b33;color:white
   color: #78350f;
 }
 
+.editor-btn.sk-btn-tint-gold {
+  background: #fefce8;
+  color: #854d0e;
+  border-color: #facc15;
+}
+
+.editor-btn.sk-btn-tint-gold:hover:not(:disabled) {
+  background: #fef08a;
+  border-color: #eab308;
+  color: #713f12;
+}
+
+.sk-quick-mode-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 9px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  background: #fef9c3;
+  color: #854d0e;
+  border: 1px solid #fde047;
+  white-space: nowrap;
+}
+
 .sk-doc-status {
   display: inline-flex;
   align-items: center;
@@ -2370,9 +2395,13 @@ header:not(.sk-header){height:78px;padding:0 36px;background:#101b33;color:white
   color: #b45309;
 }
 
+.sk-model-active-text.is-destaque {
+  color: #a16207;
+}
+
 .sk-model-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 6px;
 }
 
@@ -2411,6 +2440,45 @@ header:not(.sk-header){height:78px;padding:0 36px;background:#101b33;color:white
   background: #d97706;
   border-color: #b45309;
   color: #ffffff;
+}
+
+.sk-model-btn.active.is-destaque {
+  background: #ca8a04;
+  border-color: #a16207;
+  color: #ffffff;
+}
+
+/* Modo Destaque para cartazes clássicos (sem PSD): fundo branco limpo, textos no topo e preço ampliado */
+.poster-destaque {
+  background: #ffffff;
+}
+
+.poster-destaque .poster-content {
+  top: 8%;
+}
+
+.poster-destaque .poster-price {
+  margin-top: 22px;
+}
+
+.poster-destaque .price-whole {
+  font-size: 278px;
+}
+
+.poster-destaque .price-fraction {
+  font-size: 136px;
+}
+
+@media print {
+  .print-only .poster-destaque .poster-content {
+    top: 8%;
+  }
+  .print-only .poster-destaque .price-whole {
+    font-size: 92mm;
+  }
+  .print-only .poster-destaque .price-fraction {
+    font-size: 45mm;
+  }
 }
 
 /* Semantic banners & alerts */
@@ -2890,6 +2958,24 @@ header:not(.sk-header){height:78px;padding:0 36px;background:#101b33;color:white
   color: #fef3c7;
 }
 
+[data-theme="dark"] .editor-btn.sk-btn-tint-gold {
+  background: rgba(234, 179, 8, 0.18);
+  color: #fde047;
+  border-color: rgba(250, 204, 21, 0.42);
+}
+
+[data-theme="dark"] .editor-btn.sk-btn-tint-gold:hover:not(:disabled) {
+  background: rgba(234, 179, 8, 0.3);
+  border-color: #facc15;
+  color: #fef9c3;
+}
+
+[data-theme="dark"] .sk-quick-mode-pill {
+  background: rgba(234, 179, 8, 0.18);
+  color: #fde047;
+  border-color: rgba(250, 204, 21, 0.42);
+}
+
 [data-theme="dark"] .sk-doc-status {
   color: #cbd5e1;
 }
@@ -2935,6 +3021,10 @@ header:not(.sk-header){height:78px;padding:0 36px;background:#101b33;color:white
   color: #fbbf24;
 }
 
+[data-theme="dark"] .sk-model-active-text.is-destaque {
+  color: #fde047;
+}
+
 [data-theme="dark"] .sk-model-btn {
   background: #1e293b;
   border-color: #334155;
@@ -2962,6 +3052,12 @@ header:not(.sk-header){height:78px;padding:0 36px;background:#101b33;color:white
 [data-theme="dark"] .sk-model-btn.active.is-vencimento {
   background: #d97706;
   border-color: #f59e0b;
+  color: #ffffff;
+}
+
+[data-theme="dark"] .sk-model-btn.active.is-destaque {
+  background: #ca8a04;
+  border-color: #eab308;
   color: #ffffff;
 }
 
@@ -5388,6 +5484,160 @@ header:not(.sk-header){height:78px;padding:0 36px;background:#101b33;color:white
 [data-theme="dark"] .sk-editor-print-toggle {
   color: #e2e8f0;
 }
+
+.sk-print-margins-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 8px;
+  margin-top: 2px;
+  border-top: 1px dashed #cbd5e1;
+}
+
+.sk-print-margins-box.is-compact {
+  padding: 8px 10px;
+  margin-top: 6px;
+  border-top: none;
+  border-radius: 8px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+}
+
+.sk-print-margins-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.sk-print-margins-title {
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #475569;
+}
+
+.sk-print-margins-reset {
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #334155;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 5px;
+  cursor: pointer;
+  line-height: 1.3;
+}
+
+.sk-print-margins-reset:hover {
+  background: #f1f5f9;
+  border-color: #94a3b8;
+}
+
+.sk-print-margins-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 8px;
+}
+
+.sk-conductor-margins-bar {
+  margin: 10px 0 12px 0;
+  padding: 10px 14px;
+  border-radius: 8px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+}
+
+.sk-conductor-margins-bar .sk-print-margins-box {
+  padding-top: 0;
+  margin-top: 0;
+  border-top: none;
+}
+
+.sk-conductor-margins-bar .sk-print-margins-grid {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.sk-print-margin-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.sk-print-margin-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: #475569;
+}
+
+.sk-print-margin-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.sk-print-margin-input {
+  width: 100%;
+  height: 30px;
+  padding: 0 30px 0 8px !important;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.sk-print-margin-unit {
+  position: absolute;
+  right: 8px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #64748b;
+  pointer-events: none;
+}
+
+[data-theme="dark"] .sk-print-margins-box {
+  border-top-color: #243550;
+}
+
+[data-theme="dark"] .sk-print-margins-box.is-compact,
+[data-theme="dark"] .sk-conductor-margins-bar {
+  background: #0d1424;
+  border-color: #1e2d45;
+}
+
+[data-theme="dark"] .sk-print-margins-title,
+[data-theme="dark"] .sk-print-margin-label,
+[data-theme="dark"] .sk-print-margin-unit {
+  color: #94a3b8;
+}
+
+[data-theme="dark"] .sk-print-margins-reset {
+  background: #131f35;
+  border-color: #2a3c5c;
+  color: #e2e8f0;
+}
+
+[data-theme="dark"] .sk-print-margins-reset:hover {
+  background: #1b2c4a;
+  border-color: #3b537d;
+}
+
+.sk-lib-preset-folders-btn {
+  width: 100%;
+  margin-top: 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 6px 8px;
+  text-align: center;
+  border-style: dashed;
+}
+
+[data-theme="dark"] .sk-lib-preset-folders-btn {
+  border-color: #2a3c5c;
+  color: #cbd5e1;
+}
+
+
 
 
 

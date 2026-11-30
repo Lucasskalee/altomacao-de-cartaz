@@ -54,8 +54,11 @@ import {
   checkPosterResolution,
   getFormatDimensionsMm,
   getFormatLabel,
+  hasCustomPrintMargins,
   removeDynamicPrintStyles,
 } from '../../features/formatos/service';
+import type { PrintMarginsMm } from '../../features/formatos/types';
+import { PrintMarginsControls } from '../common/PrintMarginsControls';
 
 type Props = {
   queue: ConductorQueueItem[];
@@ -71,6 +74,9 @@ type Props = {
       formatConfig?: PosterFormatConfig;
     }
   ) => Promise<void> | void;
+  printMarginsMm?: PrintMarginsMm;
+  onChangePrintMargin?: (side: keyof PrintMarginsMm, value: number) => void;
+  onResetPrintMargins?: () => void;
 };
 
 function compactPath(fullPath: string): string {
@@ -83,10 +89,20 @@ function compactPath(fullPath: string): string {
   return `${isUNC ? '\\\\' : ''}…\\${parent}\\${last}`;
 }
 
-export function PrintConductor({ queue, setQueue, libraryData, run, onPrintBatch }: Props) {
+export function PrintConductor({
+  queue,
+  setQueue,
+  libraryData,
+  run,
+  onPrintBatch,
+  printMarginsMm,
+  onChangePrintMargin,
+  onResetPrintMargins,
+}: Props) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<'list' | 'grid'>('list');
   const [showSidePreview, setShowSidePreview] = useState(true);
+  const [showMarginsBar, setShowMarginsBar] = useState(false);
   const [showLibraryModal, setShowLibraryModal] = useState(false);
   const [librarySearch, setLibrarySearch] = useState('');
   const [selectedLibraryPaths, setSelectedLibraryPaths] = useState<Set<string>>(new Set());
@@ -987,6 +1003,17 @@ export function PrintConductor({ queue, setQueue, libraryData, run, onPrintBatch
               >
                 🔍 Filtros {hasActiveFilters(filterState) ? '●' : ''}
               </button>
+
+              {printMarginsMm && onChangePrintMargin && onResetPrintMargins && (
+                <button
+                  type="button"
+                  className={`conductor-action-btn ${hasCustomPrintMargins(printMarginsMm) || showMarginsBar ? 'active' : ''}`}
+                  onClick={() => setShowMarginsBar(prev => !prev)}
+                  title="Ajustar manualmente as margens da impressora (superior, inferior, esquerda, direita) em milímetros"
+                >
+                  Margens A4 {hasCustomPrintMargins(printMarginsMm) ? '●' : ''}
+                </button>
+              )}
             </div>
 
             {/* Resumo Rápido */}
@@ -1041,6 +1068,17 @@ export function PrintConductor({ queue, setQueue, libraryData, run, onPrintBatch
               </button>
             </div>
           </div>
+
+          {/* Painel expansível de margens finas da impressora A4 */}
+          {showMarginsBar && printMarginsMm && onChangePrintMargin && onResetPrintMargins && (
+            <div className="sk-conductor-margins-bar">
+              <PrintMarginsControls
+                margins={printMarginsMm}
+                onChange={onChangePrintMargin}
+                onReset={onResetPrintMargins}
+              />
+            </div>
+          )}
 
           {/* Barra de Filtros e Organização dos Cartazes */}
           {showFilterBar && (
