@@ -4,7 +4,7 @@ import { PosterView, type Poster } from '../editor/PosterView';
 import { hasInvertedPsdPriceParts, repairInvertedPsdArtwork } from '../editor/importedRenderer';
 import { posterFromDocument } from '../../features/cartazes/presentation';
 import { serialize } from '../../features/cartazes/serialization';
-import { indexCartazes, type IndexedCartaz } from '../../features/cartazes/f7';
+import { findCartazesByF7, indexCartazes, type IndexedCartaz } from '../../features/cartazes/f7';
 import { chooseSave, remove as removeLibraryFile, saveDocument, saveExportDocument } from '../../features/cartazes/storage';
 import type { Cartaz, Library as LibraryData } from '../../features/cartazes/types';
 import type { ConfirmDialogRequest } from '../common/ConfirmModal';
@@ -21,6 +21,7 @@ import {
   type ExcelWorkbook,
 } from '../../features/ofertas/excel';
 import {
+  addManualItemToCampaign,
   applyExcelToCampaign,
   archiveCampaign,
   buildAlphabeticalExportFileName,
@@ -39,8 +40,10 @@ import {
   executePsdBatchLinking,
   formatCampaignDateToValidity,
   getDefaultSelectionForSuggestion,
+  isEligibleForOfferAutoLink,
   linkSavedPosterToCampaignItem,
   listCampaigns,
+  previewExcelMergeStats,
   psdFileNameToCartazFileName,
   removeCampaignItem,
   renameCampaign,
@@ -58,6 +61,7 @@ import {
 import type {
   CampaignItem,
   CampaignMatchView,
+  ExcelImportMode,
   OfferCampaign,
   PrintStatus,
   PsdBatchLinkResult,
@@ -341,6 +345,15 @@ export function OfferFolders({
   const [sheetIdx, setSheetIdx] = useState(0);
   const [headerRow, setHeaderRow] = useState(0);
   const [mapping, setMapping] = useState<ColumnMapping>({ f7Col: 0, descriptionCol: 1, priceCol: 2 });
+  const [excelImportMode, setExcelImportMode] = useState<ExcelImportMode>('merge');
+
+  // Manual item addition form state inside active campaign
+  const [addingManualItem, setAddingManualItem] = useState(false);
+  const [manualF7, setManualF7] = useState('');
+  const [manualDescription, setManualDescription] = useState('');
+  const [manualPrice, setManualPrice] = useState('');
+  const [manualFeedback, setManualFeedback] = useState<string | null>(null);
+  const manualF7InputRef = useRef<HTMLInputElement | null>(null);
 
   // PSD import modal state from "Sem cartaz" row
   const [psdOfferContext, setPsdOfferContext] = useState<PsdImportOfferContext | null>(null);
@@ -655,6 +668,7 @@ export function OfferFolders({
     setHeaderRow(autoHeader);
     const headers = firstSheet?.rows[autoHeader] ?? [];
     setMapping(suggestColumnMapping(headers));
+    setExcelImportMode(activeCampaign && activeCampaign.items.length > 0 ? 'merge' : 'replace');
   };
 
   const activeSheet = workbook?.sheets[sheetIdx] ?? null;
@@ -679,14 +693,94 @@ export function OfferFolders({
     return extractCampaignItemsFromSheet(activeSheet, headerRow, mapping);
   }, [activeSheet, headerRow, mapping]);
 
+  const excelMergePreview = useMemo(() => {
+    if (!activeCampaign || !extractionPreview || activeCampaign.items.length === 0) return null;
+    return previewExcelMergeStats(activeCampaign, extractionPreview);
+  }, [activeCampaign, extractionPreview]);
+
+  const manualF7Clean = manualF7.trim();
+  const manualF7LibraryMatches = useMemo(() => {
+    if (!manualF7Clean || !/^\d+$/.test(manualF7Clean)) return [];
+    return findCartazesByF7(manualF7Clean, libraryIndex).filter(m =>
+      isEligibleForOfferAutoLink(m, { includeBoxPosters: false })
+    );
+  }, [manualF7Clean, libraryIndex]);
+
+  const manualF7ExistingItem = useMemo(() => {
+    if (!activeCampaign || !manualF7Clean) return null;
+    return activeCampaign.items.find(item => item.f7 === manualF7Clean) ?? null;
+  }, [activeCampaign, manualF7Clean]);
+
+  const handleManualF7Change = (raw: string) => {
+    const digitsOnly = raw.replace(/\D/g, '').slice(0, 20);
+    setManualF7(digitsOnly);
+    setManualFeedback(null);
+    if (!digitsOnly) return;
+    const existing = activeCampaign?.items.find(item => item.f7 === digitsOnly);
+    if (existing) {
+      if (!manualDescription.trim()) setManualDescription(existing.description);
+      if (!manualPrice.trim()) setManualPrice(formatCentsBr(existing.scheduledPriceCents));
+      return;
+    }
+    const libMatch = findCartazesByF7(digitsOnly, libraryIndex).find(m =>
+      isEligibleForOfferAutoLink(m, { includeBoxPosters: false })
+    );
+    if (libMatch && !manualDescription.trim()) {
+      const suggestedDesc = [libMatch.document.product.name, libMatch.document.product.complement]
+        .filter(Boolean)
+        .join(' ')
+        .trim();
+      if (suggestedDesc) setManualDescription(suggestedDesc);
+    }
+  };
+
+  const handleAddManualItem = async () => {
+    if (!activeCampaign) return;
+    const parsedPriceCents = parseExcelPriceToCents(manualPrice);
+    if (parsedPriceCents === null || parsedPriceCents < 1) {
+      throw new Error('Informe um preço válido (ex.: 4,99).');
+    }
+    const result = addManualItemToCampaign(
+      activeCampaign,
+      {
+        f7: manualF7,
+        description: manualDescription,
+        priceCents: parsedPriceCents,
+      },
+      libraryIndex
+    );
+    await persistUpdate(result.campaign);
+    setManualFeedback(
+      result.action === 'updated'
+        ? `Produto F7 ${result.item.f7} atualizado (${money(result.item.scheduledPriceCents)}).`
+        : result.matchedPostersCount > 0
+          ? `Produto F7 ${result.item.f7} adicionado com ${result.matchedPostersCount} cartaz(es) da biblioteca.`
+          : `Produto F7 ${result.item.f7} adicionado (sem cartaz na biblioteca ainda).`
+    );
+    setManualF7('');
+    setManualDescription('');
+    setManualPrice('');
+    requestAnimationFrame(() => manualF7InputRef.current?.focus());
+  };
+
   const handleConfirmExcelImport = async () => {
     if (!activeCampaign || !workbook || !activeSheet || !extractionPreview) return;
-    const updated = applyExcelToCampaign(activeCampaign, extractionPreview, libraryIndex, {
-      fileName: workbook.fileName,
-      sheetName: activeSheet.name,
-      headerRowIndex: headerRow,
-      mapping,
-    });
+    const effectiveMode: ExcelImportMode = activeCampaign.items.length > 0 ? excelImportMode : 'replace';
+    const updated = applyExcelToCampaign(
+      activeCampaign,
+      extractionPreview,
+      libraryIndex,
+      {
+        fileName: workbook.fileName,
+        sheetName: activeSheet.name,
+        headerRowIndex: headerRow,
+        mapping,
+      },
+      {
+        includeBoxPosters: false,
+        importMode: effectiveMode,
+      }
+    );
     await persistUpdate(updated);
     setWorkbook(null);
   };
@@ -2180,6 +2274,8 @@ export function OfferFolders({
                 onClick={() => {
                   setActiveId(c.id);
                   setRenaming(false);
+                  setAddingManualItem(false);
+                  setManualFeedback(null);
                   setAwaitingPrintConfirm(null);
                 }}
               >
@@ -2222,7 +2318,28 @@ export function OfferFolders({
                   </small>
                 </div>
                 <div className="toolbar">
-                  <button onClick={() => run(handleOpenExcel)}>Importar Excel (.xlsx, .xls)</button>
+                  <button onClick={() => run(handleOpenExcel)}>
+                    {activeCampaign.items.length > 0
+                      ? 'Atualizar / Importar Excel'
+                      : 'Importar Excel (.xlsx, .xls)'}
+                  </button>
+                  <button
+                    type="button"
+                    className={`subtle sk-offer-add-manual-btn ${addingManualItem ? 'is-open' : ''}`}
+                    title="Adicionar um ou mais produtos manualmente à pasta sem precisar reimportar a planilha"
+                    onClick={() => {
+                      setAddingManualItem(prev => {
+                        const next = !prev;
+                        if (next) {
+                          setManualFeedback(null);
+                          requestAnimationFrame(() => manualF7InputRef.current?.focus());
+                        }
+                        return next;
+                      });
+                    }}
+                  >
+                    + Adicionar produto
+                  </button>
                   <button
                     className={psdFolder ? '' : 'subtle'}
                     onClick={() => {
@@ -2281,6 +2398,90 @@ export function OfferFolders({
                   </button>
                 </div>
               </div>
+
+              {addingManualItem && (
+                <form
+                  className="sk-offer-manual-form"
+                  onSubmit={e => {
+                    e.preventDefault();
+                    run(handleAddManualItem);
+                  }}
+                >
+                  <div className="sk-offer-manual-form-head">
+                    <strong>Adicionar produto manualmente na pasta</strong>
+                    <small>
+                      Digite o F7, descrição e preço. Você pode incluir vários produtos em sequência sem fechar.
+                    </small>
+                  </div>
+                  <div className="sk-offer-manual-form-grid">
+                    <label>
+                      Código F7
+                      <input
+                        ref={manualF7InputRef}
+                        required
+                        inputMode="numeric"
+                        placeholder="Ex.: 48113"
+                        value={manualF7}
+                        onChange={e => handleManualF7Change(e.target.value)}
+                      />
+                    </label>
+                    <label>
+                      Descrição do produto
+                      <input
+                        required
+                        maxLength={120}
+                        placeholder="Ex.: LEITE INTEGRAL LIDER 1L"
+                        value={manualDescription}
+                        onChange={e => setManualDescription(e.target.value)}
+                      />
+                    </label>
+                    <label>
+                      Preço da oferta (R$)
+                      <input
+                        required
+                        inputMode="decimal"
+                        placeholder="Ex.: 4,99"
+                        value={manualPrice}
+                        onChange={e => setManualPrice(e.target.value)}
+                      />
+                    </label>
+                    <div className="toolbar" style={{ alignItems: 'end' }}>
+                      <button type="submit">
+                        {manualF7ExistingItem ? 'Atualizar produto' : '+ Adicionar à pasta'}
+                      </button>
+                      <button
+                        type="button"
+                        className="subtle"
+                        onClick={() => {
+                          setAddingManualItem(false);
+                          setManualFeedback(null);
+                        }}
+                      >
+                        Fechar
+                      </button>
+                    </div>
+                  </div>
+                  {(manualF7ExistingItem || manualF7LibraryMatches.length > 0 || manualFeedback) && (
+                    <div className="sk-offer-manual-form-status">
+                      {manualF7ExistingItem && (
+                        <span className="sk-offer-manual-hint is-warn">
+                          Este F7 já está na pasta ({manualF7ExistingItem.description} · {money(manualF7ExistingItem.scheduledPriceCents)}) — confirmar atualizará o preço e descrição.
+                        </span>
+                      )}
+                      {!manualF7ExistingItem && manualF7LibraryMatches.length > 0 && (
+                        <span className="sk-offer-manual-hint is-ok">
+                          ✓ {manualF7LibraryMatches.length} cartaz(es) normal(is) encontrado(s) na biblioteca ({manualF7LibraryMatches[0].document.product.name}) — será vinculado automaticamente.
+                        </span>
+                      )}
+                      {manualFeedback && (
+                        <span className="sk-offer-manual-hint is-success" role="status">
+                          {manualFeedback}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </form>
+              )}
 
               {renaming && (
                 <form
@@ -3565,6 +3766,36 @@ export function OfferFolders({
                                                     ))}
                                                   </div>
                                                 )}
+
+                                                {/* CARTAZES DE CAIXA DA BIBLIOTECA (VÍNCULO MANUAL OPCIONAL) */}
+                                                {v.availableBoxLibraryPosters.length > 0 && (
+                                                  <div className="sk-offer-unlinked-box sk-offer-box-manual-list">
+                                                    <div className="sk-offer-extra-box-title">
+                                                      <span>📦</span> Cartaz(es) de Caixa salvos na biblioteca (vínculo manual):
+                                                    </div>
+                                                    {v.availableBoxLibraryPosters.map(poster => (
+                                                      <div key={poster.path} className="sk-offer-unlinked-row">
+                                                        <span className="sk-offer-extra-file">
+                                                          Caixa: <strong>{poster.document.product.name} {poster.document.product.complement}</strong>{' '}
+                                                          <span className="sk-offer-drawer-psd">
+                                                            ({getPosterPaperFormat(poster.document, poster.path)})
+                                                          </span>
+                                                        </span>
+                                                        <button
+                                                          type="button"
+                                                          className="subtle"
+                                                          style={{ padding: '3px 8px', fontSize: 11.5, color: '#2563eb', fontWeight: 600 }}
+                                                          onClick={e => {
+                                                            e.stopPropagation();
+                                                            run(() => handleLinkLibraryPoster(v.item.id, poster, false));
+                                                          }}
+                                                        >
+                                                          + Vincular Caixa
+                                                        </button>
+                                                      </div>
+                                                    ))}
+                                                  </div>
+                                                )}
                                               </div>
                                             </div>
                                           </div>
@@ -3603,6 +3834,26 @@ export function OfferFolders({
                                             }}
                                           >
                                             🗑️ Apagar cartaz
+                                          </button>
+                                        </div>
+                                      </div>
+                                    ))}
+                                    {v.matchedPosters.length === 0 && v.availableBoxLibraryPosters.map(poster => (
+                                      <div key={poster.path} className="offer-poster-row">
+                                        <strong>
+                                          📦 Cartaz de Caixa na biblioteca (manual): {poster.document.product.name}{' '}
+                                          {poster.document.product.complement}
+                                        </strong>
+                                        <small>
+                                          F7 {v.item.f7} · {getPosterPaperFormat(poster.document, poster.path)}
+                                        </small>
+                                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, marginTop: 6 }}>
+                                          <button
+                                            className="subtle"
+                                            style={{ padding: '5px 10px', fontSize: 12, color: '#2563eb', fontWeight: 600 }}
+                                            onClick={() => run(() => handleLinkLibraryPoster(v.item.id, poster, false))}
+                                          >
+                                            + Vincular Caixa manualmente
                                           </button>
                                         </div>
                                       </div>
@@ -4014,12 +4265,49 @@ export function OfferFolders({
               </table>
             </div>
 
-            <div className="toolbar" style={{ marginTop: 16 }}>
+            <div className="sk-offer-import-policy">
+              {activeCampaign && activeCampaign.items.length > 0 && (
+                <div className="sk-offer-import-mode-group" role="radiogroup" aria-label="Modo de importação do Excel">
+                  <label className={`sk-offer-box-toggle ${excelImportMode === 'merge' ? 'is-enabled' : ''}`}>
+                    <input
+                      type="radio"
+                      name="excelImportMode"
+                      checked={excelImportMode === 'merge'}
+                      onChange={() => setExcelImportMode('merge')}
+                    />
+                    <span>
+                      Atualizar e adicionar novos (manter lista atual)
+                      {excelMergePreview && (
+                        <strong style={{ marginLeft: 6 }}>
+                          +{excelMergePreview.addedCount} novo(s) · {excelMergePreview.updatedCount} atualizado(s) · {excelMergePreview.keptCount} mantido(s)
+                        </strong>
+                      )}
+                    </span>
+                  </label>
+                  <label className={`sk-offer-box-toggle ${excelImportMode === 'replace' ? 'is-enabled' : ''}`}>
+                    <input
+                      type="radio"
+                      name="excelImportMode"
+                      checked={excelImportMode === 'replace'}
+                      onChange={() => setExcelImportMode('replace')}
+                    />
+                    <span>Substituir lista inteira pela planilha</span>
+                  </label>
+                </div>
+              )}
+              <small className="sk-offer-import-policy-hint">
+                Cartazes de Vencimento e Caixa não entram automaticamente; caixas podem ser vinculadas ou criadas manualmente em cada produto.
+              </small>
+            </div>
+
+            <div className="toolbar" style={{ marginTop: 12 }}>
               <button
                 disabled={extractionPreview.validCount === 0}
                 onClick={() => run(handleConfirmExcelImport)}
               >
-                Confirmar importação ({extractionPreview.validCount} produto(s))
+                {activeCampaign && activeCampaign.items.length > 0 && excelImportMode === 'merge'
+                  ? `Atualizar pasta (${extractionPreview.validCount} item(ns) da planilha)`
+                  : `Confirmar importação (${extractionPreview.validCount} produto(s))`}
               </button>
               <button className="subtle" onClick={() => setWorkbook(null)}>
                 Cancelar

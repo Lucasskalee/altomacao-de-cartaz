@@ -270,7 +270,37 @@ export type ClampedPartAdjustment = {
   scale: number;
   scaleX?: number;
   scaleY?: number;
+  rotation?: number;
 };
+
+export function normalizeRotationDeg(raw?: number | null): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return 0;
+  let deg = ((raw % 360) + 360) % 360;
+  if (deg > 180) deg -= 360;
+  const rounded = Math.round(deg * 10) / 10;
+  return Object.is(rounded, -0) || Math.abs(rounded) < 0.05 ? 0 : rounded;
+}
+
+export function snapRotationAngle(
+  rawDeg: number,
+  options?: { snap15?: boolean; disableMagnetic?: boolean }
+): { angle: number; snappedToCardinal: boolean } {
+  const normalized = normalizeRotationDeg(rawDeg);
+  if (options?.snap15) {
+    const snapped = normalizeRotationDeg(Math.round(normalized / 15) * 15);
+    return { angle: snapped, snappedToCardinal: snapped % 90 === 0 };
+  }
+  if (!options?.disableMagnetic) {
+    for (const cardinal of [0, 90, -90, 180, -180]) {
+      const diff = Math.abs(normalizeRotationDeg(normalized - cardinal));
+      if (diff <= 2.5) {
+        const finalCardinal = cardinal === -180 ? 180 : cardinal;
+        return { angle: finalCardinal, snappedToCardinal: true };
+      }
+    }
+  }
+  return { angle: normalized, snappedToCardinal: false };
+}
 
 export function clampPartAdjustment(adj?: PartAdjustment | null): ClampedPartAdjustment {
   const dx = Math.max(-600, Math.min(600, Math.round(adj?.dx ?? 0)));
@@ -281,12 +311,14 @@ export function clampPartAdjustment(adj?: PartAdjustment | null): ClampedPartAdj
   const rawScaleY = typeof adj?.scaleY === 'number' && Number.isFinite(adj.scaleY) ? adj.scaleY : 1;
   const scaleX = Number(Math.max(0.3, Math.min(2.5, rawScaleX)).toFixed(2));
   const scaleY = Number(Math.max(0.3, Math.min(2.5, rawScaleY)).toFixed(2));
+  const rotation = normalizeRotationDeg(adj?.rotation);
   return {
     dx,
     dy,
     scale,
     ...(scaleX !== 1 ? { scaleX } : {}),
     ...(scaleY !== 1 ? { scaleY } : {}),
+    ...(rotation !== 0 ? { rotation } : {}),
   };
 }
 
@@ -477,10 +509,43 @@ export function getDestaqueLayoutTransform(
   };
 }
 
+export function artworkHasNativeVencimentoFooter(artwork?: ImportedArtwork | null): boolean {
+  if (!artwork) return false;
+  return (
+    artwork.priceParts.some(p => p.role === 'validity') ||
+    artwork.layers.some(
+      l => l.visible && /vencimento|pr[oó]ximo\s+ao\s+vencimento|n[aã]o\s+efetuamos\s+a\s+troca/i.test(l.text ?? l.name)
+    )
+  );
+}
+
+function getVencimentoAdaptedPriceTransform(artwork?: ImportedArtwork | null): PartLayoutTransform | null {
+  if (!artwork || artwork.posterModel !== 'vencimento') return null;
+  if (artworkHasNativeVencimentoFooter(artwork)) return null;
+  const priceGroupParts = [
+    ...artwork.priceParts.filter(p => p.role !== 'validity'),
+    ...(artwork.templateParts ?? []).filter(p => p.role === 'packaging'),
+  ];
+  if (priceGroupParts.length === 0) return null;
+  const minY = Math.min(...priceGroupParts.map(p => p.bounds.top));
+  const maxY = Math.max(...priceGroupParts.map(p => p.bounds.bottom));
+  const canvasH = artwork.canvas.height;
+  const footerLimitY = canvasH * 0.87;
+  if (maxY <= footerLimitY) return null;
+
+  const groupHeight = Math.max(1, maxY - minY);
+  const availH = Math.max(1, footerLimitY - minY);
+  const scale = Math.max(0.76, Math.min(0.96, availH / groupHeight));
+  const origCenterY = (minY + maxY) / 2;
+  const effectiveCenterY = minY + (groupHeight * scale) / 2;
+  const centerX = artwork.canvas.width / 2;
+  return { centerX, origCenterY, effectiveCenterY, scale };
+}
+
 /**
  * Retorna a transformação de layout aplicável a uma camada específica,
- * unificando o Modo Destaque (textos no topo + preço ampliado) e a adaptação
- * de preço do Modo Caixa Fechada.
+ * unificando o Modo Destaque (textos no topo + preço ampliado), a adaptação
+ * de preço do Modo Caixa Fechada e o rodapé dinâmico de Vencimento.
  */
 export function getPartLayoutTransform(
   part: Pick<ImportedPricePart, 'role'>,
@@ -496,7 +561,10 @@ export function getPartLayoutTransform(
     return null;
   }
   if (isPriceGroupRole(part.role)) {
-    return getCaixaAdaptedPriceTransform(artwork, hasBoxPrice);
+    return (
+      getCaixaAdaptedPriceTransform(artwork, hasBoxPrice) ??
+      getVencimentoAdaptedPriceTransform(artwork)
+    );
   }
   return null;
 }
@@ -505,17 +573,133 @@ export function getEffectivePartBounds(
   part: ImportedPricePart
 ): { left: number; top: number; right: number; bottom: number } {
   const b = part.bounds;
-  const { dx, dy } = clampPartAdjustment(part.adjustments);
+  const { dx, dy, rotation = 0 } = clampPartAdjustment(part.adjustments);
   const { sx, sy } = getEffectivePartScales(part.adjustments);
   const cx = (b.left + b.right) / 2 + dx;
   const cy = (b.top + b.bottom) / 2 + dy;
   const halfW = ((b.right - b.left) / 2) * sx;
   const halfH = ((b.bottom - b.top) / 2) * sy;
+  if (rotation !== 0) {
+    const rad = (rotation * Math.PI) / 180;
+    const absCos = Math.abs(Math.cos(rad));
+    const absSin = Math.abs(Math.sin(rad));
+    const rotHalfW = halfW * absCos + halfH * absSin;
+    const rotHalfH = halfW * absSin + halfH * absCos;
+    return {
+      left: cx - rotHalfW,
+      top: cy - rotHalfH,
+      right: cx + rotHalfW,
+      bottom: cy + rotHalfH,
+    };
+  }
   return {
     left: cx - halfW,
     top: cy - halfH,
     right: cx + halfW,
     bottom: cy + halfH,
+  };
+}
+
+export function getUnrotatedPartBoxInArtwork(
+  part: ImportedPricePart,
+  artwork?: ImportedArtwork | null,
+  hasBoxPrice?: boolean
+): { left: number; top: number; right: number; bottom: number; cx: number; cy: number; rotation: number } {
+  const b = part.bounds;
+  const { dx, dy, rotation = 0 } = clampPartAdjustment(part.adjustments);
+  const { sx, sy } = getEffectivePartScales(part.adjustments);
+  const baseCx = (b.left + b.right) / 2 + dx;
+  const baseCy = (b.top + b.bottom) / 2 + dy;
+  const halfW = ((b.right - b.left) / 2) * sx;
+  const halfH = ((b.bottom - b.top) / 2) * sy;
+  const layoutTransform = getPartLayoutTransform(part, artwork, hasBoxPrice);
+  if (!layoutTransform) {
+    return {
+      left: baseCx - halfW,
+      top: baseCy - halfH,
+      right: baseCx + halfW,
+      bottom: baseCy + halfH,
+      cx: baseCx,
+      cy: baseCy,
+      rotation,
+    };
+  }
+  const cx = layoutTransform.centerX + (baseCx - layoutTransform.centerX) * layoutTransform.scale;
+  const cy = layoutTransform.effectiveCenterY + (baseCy - layoutTransform.origCenterY) * layoutTransform.scale;
+  const sHalfW = halfW * layoutTransform.scale;
+  const sHalfH = halfH * layoutTransform.scale;
+  return {
+    left: cx - sHalfW,
+    top: cy - sHalfH,
+    right: cx + sHalfW,
+    bottom: cy + sHalfH,
+    cx,
+    cy,
+    rotation,
+  };
+}
+
+export function isPointInPartBounds(
+  pt: { x: number; y: number },
+  part: ImportedPricePart,
+  pad: number,
+  artwork?: ImportedArtwork | null,
+  hasBoxPrice?: boolean
+): boolean {
+  const box = getUnrotatedPartBoxInArtwork(part, artwork, hasBoxPrice);
+  let testX = pt.x;
+  let testY = pt.y;
+  if (box.rotation !== 0) {
+    const rad = (-box.rotation * Math.PI) / 180;
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    const rx = pt.x - box.cx;
+    const ry = pt.y - box.cy;
+    testX = box.cx + rx * cos - ry * sin;
+    testY = box.cy + rx * sin + ry * cos;
+  }
+  return (
+    testX >= box.left - pad &&
+    testX <= box.right + pad &&
+    testY >= box.top - pad &&
+    testY <= box.bottom + pad
+  );
+}
+
+export function getRotateHandleGeometry(
+  box: { left: number; top: number; right: number; bottom: number },
+  canvasWidth: number,
+  canvasHeight: number
+): {
+  stemStartX: number;
+  stemStartY: number;
+  knobX: number;
+  knobY: number;
+  knobRadius: number;
+  placement: 'bottom' | 'top';
+} {
+  const handleSize = Math.max(14, Math.round(canvasWidth * 0.018));
+  const stemLen = Math.max(28, Math.round(canvasWidth * 0.038));
+  const knobRadius = Math.max(11, Math.round(handleSize * 0.72));
+  const midX = (box.left + box.right) / 2;
+  const preferBottom = box.bottom + stemLen + knobRadius <= canvasHeight - 6;
+  if (preferBottom) {
+    return {
+      stemStartX: midX,
+      stemStartY: box.bottom,
+      knobX: midX,
+      knobY: box.bottom + stemLen,
+      knobRadius,
+      placement: 'bottom',
+    };
+  }
+  return {
+    stemStartX: midX,
+    stemStartY: box.top,
+    knobX: midX,
+    knobY: Math.max(knobRadius + 4, box.top - stemLen),
+    knobRadius,
+    placement: 'top',
   };
 }
 
@@ -625,6 +809,7 @@ export function computeGroupScaleAdjustments(
         scale: Number((init.scale * ratio).toFixed(2)),
         scaleX: init.scaleX,
         scaleY: init.scaleY,
+        rotation: init.rotation,
       }),
     };
   }
@@ -657,6 +842,7 @@ export function computeGroupScaleAdjustments(
       scale: Number((init.scale * appliedRatio).toFixed(2)),
       scaleX: init.scaleX,
       scaleY: init.scaleY,
+      rotation: init.rotation,
     });
   }
   return batch;
@@ -713,6 +899,63 @@ export function computeGroupAxisScaleAdjustments(
       scale: init.scale,
       scaleX: Number(((init.scaleX ?? 1) * appliedX).toFixed(2)),
       scaleY: Number(((init.scaleY ?? 1) * appliedY).toFixed(2)),
+      rotation: init.rotation,
+    });
+  }
+  return batch;
+}
+
+/**
+ * Rotaciona 1 ou várias camadas em `deltaDegrees` em torno de um pivô `(pivotX, pivotY)`.
+ * Em seleção múltipla, orbita o centro de cada camada em volta do pivô do grupo e soma o ângulo.
+ */
+export function computeGroupRotationAdjustments(
+  parts: ImportedPricePart[],
+  initialMap: Record<string, ClampedPartAdjustment>,
+  pivotX: number,
+  pivotY: number,
+  deltaDegrees: number
+): Record<string, PartAdjustment> {
+  if (parts.length === 0 || !Number.isFinite(deltaDegrees)) return {};
+
+  if (parts.length === 1) {
+    const part = parts[0];
+    const key = getPartKey(part);
+    const init = initialMap[key] ?? clampPartAdjustment(part.adjustments);
+    return {
+      [key]: clampPartAdjustment({
+        dx: init.dx,
+        dy: init.dy,
+        scale: init.scale,
+        scaleX: init.scaleX,
+        scaleY: init.scaleY,
+        rotation: normalizeRotationDeg((init.rotation ?? 0) + deltaDegrees),
+      }),
+    };
+  }
+
+  const rad = (deltaDegrees * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const batch: Record<string, PartAdjustment> = {};
+  for (const part of parts) {
+    const key = getPartKey(part);
+    const init = initialMap[key] ?? clampPartAdjustment(part.adjustments);
+    const baseCx = (part.bounds.left + part.bounds.right) / 2;
+    const baseCy = (part.bounds.top + part.bounds.bottom) / 2;
+    const origCx = baseCx + init.dx;
+    const origCy = baseCy + init.dy;
+    const relX = origCx - pivotX;
+    const relY = origCy - pivotY;
+    const nextCx = pivotX + relX * cos - relY * sin;
+    const nextCy = pivotY + relX * sin + relY * cos;
+    batch[key] = clampPartAdjustment({
+      dx: Math.round(nextCx - baseCx),
+      dy: Math.round(nextCy - baseCy),
+      scale: init.scale,
+      scaleX: init.scaleX,
+      scaleY: init.scaleY,
+      rotation: normalizeRotationDeg((init.rotation ?? 0) + deltaDegrees),
     });
   }
   return batch;
@@ -1253,6 +1496,8 @@ export async function drawImported(
       dynamicTexts.boxPackageType ?? 'caixa',
       dynamicTexts.boxPackageLabel
     );
+  } else if (artwork.posterModel === 'vencimento' && !artworkHasNativeVencimentoFooter(artwork)) {
+    drawVencimentoFooterSection(context, artwork, validityText);
   }
   if (dynamicTexts?.showGrid) {
     drawAlignmentGrid(context, artwork);
@@ -1358,21 +1603,76 @@ function drawAlignmentGrid(context: CanvasRenderingContext2D, artwork: ImportedA
   context.restore();
 }
 
+function drawRotateHandleKnob(
+  context: CanvasRenderingContext2D,
+  box: { left: number; top: number; right: number; bottom: number },
+  canvasWidth: number,
+  canvasHeight: number
+) {
+  const geom = getRotateHandleGeometry(box, canvasWidth, canvasHeight);
+  context.save();
+  context.strokeStyle = '#2563eb';
+  context.lineWidth = 2.5;
+  context.setLineDash([]);
+  context.beginPath();
+  context.moveTo(geom.stemStartX, geom.stemStartY);
+  context.lineTo(geom.knobX, geom.knobY);
+  context.stroke();
+
+  context.beginPath();
+  context.arc(geom.knobX, geom.knobY, geom.knobRadius, 0, Math.PI * 2);
+  context.fillStyle = '#ffffff';
+  context.fill();
+  context.strokeStyle = '#2563eb';
+  context.lineWidth = 2.5;
+  context.stroke();
+
+  // Curved rotation arrow icon inside the knob
+  const iconR = geom.knobRadius * 0.5;
+  context.beginPath();
+  context.arc(geom.knobX, geom.knobY, iconR, -Math.PI * 0.75, Math.PI * 0.65);
+  context.strokeStyle = '#2563eb';
+  context.lineWidth = Math.max(1.8, geom.knobRadius * 0.17);
+  context.lineCap = 'round';
+  context.stroke();
+
+  // Tiny arrowhead
+  const endAngle = Math.PI * 0.65;
+  const ax = geom.knobX + Math.cos(endAngle) * iconR;
+  const ay = geom.knobY + Math.sin(endAngle) * iconR;
+  const arrowSize = Math.max(3.5, geom.knobRadius * 0.34);
+  context.beginPath();
+  context.moveTo(ax, ay);
+  context.lineTo(ax + arrowSize * 0.85, ay - arrowSize * 0.25);
+  context.moveTo(ax, ay);
+  context.lineTo(ax - arrowSize * 0.1, ay - arrowSize * 0.9);
+  context.stroke();
+  context.restore();
+}
+
 function drawSelectedPartOverlay(
   context: CanvasRenderingContext2D,
   part: ImportedPricePart,
   artwork: ImportedArtwork,
   dynamicTexts?: DynamicPosterTexts
 ) {
-  const eff = getEffectivePartBoundsInArtwork(part, artwork, dynamicTexts?.hasBoxPrice);
+  const box = getUnrotatedPartBoxInArtwork(part, artwork, dynamicTexts?.hasBoxPrice);
+  const effAabb = getEffectivePartBoundsInArtwork(part, artwork, dynamicTexts?.hasBoxPrice);
   const pad = Math.max(4, artwork.canvas.width * 0.006);
-  const left = eff.left - pad;
-  const top = eff.top - pad;
-  const width = Math.max(16, eff.right - eff.left + pad * 2);
-  const height = Math.max(16, eff.bottom - eff.top + pad * 2);
+  const left = box.left - pad;
+  const top = box.top - pad;
+  const right = box.right + pad;
+  const bottom = box.bottom + pad;
+  const width = Math.max(16, right - left);
+  const height = Math.max(16, bottom - top);
   const handleSize = Math.max(14, Math.round(artwork.canvas.width * 0.018));
 
   context.save();
+  if (box.rotation !== 0) {
+    context.translate(box.cx, box.cy);
+    context.rotate((box.rotation * Math.PI) / 180);
+    context.translate(-box.cx, -box.cy);
+  }
 
   // Selection outline
   context.strokeStyle = '#2563eb';
@@ -1411,19 +1711,32 @@ function drawSelectedPartOverlay(
     context.strokeRect(cx - handleSize / 2, cy - handleSize / 2, handleSize, handleSize);
   }
 
-  // Label tag above selection
-  const label = PART_ROLE_LABELS[part.role] ?? part.role;
+  // Interactive rotation knob handle
+  drawRotateHandleKnob(
+    context,
+    { left, top, right, bottom },
+    artwork.canvas.width,
+    artwork.canvas.height
+  );
+
+  context.restore();
+
+  // Label tag above selection (kept upright for clean readability)
+  context.save();
+  const baseLabel = PART_ROLE_LABELS[part.role] ?? part.role;
+  const label = box.rotation !== 0 ? `${baseLabel} · ${box.rotation}°` : baseLabel;
   const tagFontPx = Math.max(16, Math.round(artwork.canvas.width * 0.02));
   context.font = `700 ${tagFontPx}px Arial, sans-serif`;
   const tagTextW = context.measureText(label).width;
   const tagH = tagFontPx + 10;
-  const tagY = Math.max(4, top - tagH - 4);
+  const tagX = Math.max(4, Math.min(effAabb.left - pad, artwork.canvas.width - tagTextW - 20));
+  const tagY = Math.max(4, effAabb.top - pad - tagH - 4);
   context.fillStyle = '#2563eb';
-  context.fillRect(left, tagY, tagTextW + 16, tagH);
+  context.fillRect(tagX, tagY, tagTextW + 16, tagH);
   context.fillStyle = '#ffffff';
   context.textBaseline = 'middle';
   context.textAlign = 'left';
-  context.fillText(label, left + 8, tagY + tagH / 2);
+  context.fillText(label, tagX + 8, tagY + tagH / 2);
 
   context.restore();
 }
@@ -1439,8 +1752,10 @@ function drawMultiSelectedPartsOverlay(
   const pad = Math.max(4, artwork.canvas.width * 0.006);
   const left = union.left - pad;
   const top = union.top - pad;
-  const width = Math.max(16, union.right - union.left + pad * 2);
-  const height = Math.max(16, union.bottom - union.top + pad * 2);
+  const right = union.right + pad;
+  const bottom = union.bottom + pad;
+  const width = Math.max(16, right - left);
+  const height = Math.max(16, bottom - top);
   const handleSize = Math.max(14, Math.round(artwork.canvas.width * 0.018));
 
   context.save();
@@ -1493,6 +1808,14 @@ function drawMultiSelectedPartsOverlay(
     context.lineWidth = 2.5;
     context.strokeRect(cx - handleSize / 2, cy - handleSize / 2, handleSize, handleSize);
   }
+
+  // Group rotation handle
+  drawRotateHandleKnob(
+    context,
+    { left, top, right, bottom },
+    artwork.canvas.width,
+    artwork.canvas.height
+  );
 
   // Group label pill
   const names = selectedParts.map(p => PART_ROLE_LABELS[p.role] ?? p.role);
@@ -1763,6 +2086,59 @@ function drawSurgicalGuides(
   context.restore();
 }
 
+function drawVencimentoFooterSection(
+  context: CanvasRenderingContext2D,
+  artwork: ImportedArtwork,
+  validityText?: string
+) {
+  const canvasW = artwork.canvas.width;
+  const canvasH = artwork.canvas.height;
+  const cleanDate = (validityText || '02/12')
+    .replace(/^(?:oferta\s+v[aá]lida\s+at[eé]|v[aá]lid[ao]\s+at[eé]|vencimento)\s*/i, '')
+    .trim() || '02/12';
+
+  const lineY = Math.round(canvasH * 0.888);
+  const lineLeft = Math.round(canvasW * 0.065);
+  const lineRight = Math.round(canvasW * 0.935);
+  const barThickness = Math.max(6, Math.round(canvasH * 0.0075));
+
+  context.save();
+  // Fundo branco limpo na faixa inferior para garantir legibilidade
+  context.fillStyle = '#ffffff';
+  context.fillRect(0, lineY - barThickness, canvasW, canvasH - (lineY - barThickness));
+
+  // Linha divisória horizontal oficial do rodapé de vencimento
+  context.fillStyle = '#000000';
+  context.fillRect(lineLeft, lineY, lineRight - lineLeft, barThickness);
+
+  // "VENCIMENTO DD/MM"
+  const titleFontSize = Math.max(16, Math.round(canvasH * 0.024));
+  const titleY = Math.round(canvasH * 0.922);
+  const leftX = lineLeft;
+  context.font = `900 ${titleFontSize}px "Arial Black", ArialMT, Arial, sans-serif`;
+  context.textAlign = 'left';
+  context.textBaseline = 'alphabetic';
+  context.fillStyle = '#000000';
+  const headingText = `VENCIMENTO ${cleanDate.toUpperCase()}`;
+  context.fillText(headingText, leftX, titleY);
+
+  // Sublinhado fino abaixo de VENCIMENTO DD/MM
+  const underlineW = Math.min(Math.round(canvasW * 0.44), Math.max(Math.round(canvasW * 0.36), context.measureText(headingText).width + 8));
+  const underlineY = Math.round(canvasH * 0.927);
+  context.fillRect(leftX, underlineY, underlineW, Math.max(3, Math.round(canvasH * 0.004)));
+
+  // Aviso obrigatório: ITEM PRÓXIMO AO VENCIMENTO + NÃO EFETUAMOS A TROCA
+  const warnFontSize = Math.max(13, Math.round(canvasH * 0.0205));
+  const subFontSize = Math.max(12, Math.round(canvasH * 0.0195));
+  const centerBlockX = leftX + underlineW / 2;
+  context.textAlign = 'center';
+  context.font = `700 ${warnFontSize}px ArialMT, Arial, sans-serif`;
+  context.fillText('ITEM PRÓXIMO AO VENCIMENTO', centerBlockX, Math.round(canvasH * 0.953));
+  context.font = `700 ${subFontSize}px ArialMT, Arial, sans-serif`;
+  context.fillText('NÃO EFETUAMOS A TROCA', centerBlockX, Math.round(canvasH * 0.976));
+  context.restore();
+}
+
 function drawBoxPriceSection(
   context: CanvasRenderingContext2D,
   artwork: ImportedArtwork,
@@ -1809,66 +2185,119 @@ function drawBoxPriceSection(
   context.fillText(`${boxQty} ${boxUnit.toUpperCase()}`, labelX, lineY + Math.round(canvasH * 0.125));
   context.restore();
 
+  // Herda cor, sombra projetada e eventual contorno fino do preço unitário principal
+  // para manter fidelidade total entre preço unitário e valores da caixa em qualquer DPI (prévia, PNG e impressão).
+  const unitWholePart = artwork.priceParts?.find(p => p.role === 'whole');
+  const unitRulePart = artwork.priceParts?.find(p => p.role === 'fractionRule');
+  const priceColor = unitWholePart?.color || '#d72502';
+  const ruleColor = unitRulePart?.color || priceColor;
+  const shadowColor = unitWholePart?.shadow?.color || '#000000';
+  const unitStrokeSize = unitWholePart?.stroke?.size ?? 0;
+  const unitStrokeColor = unitWholePart?.stroke?.color || '#000000';
+
+  // Sombra projetada em coordenadas da arte (escala perfeitamente na impressão 300 DPI sem depender de shadowOffset em pixels de tela)
+  const defaultShadowDist = Math.max(6, Math.round(canvasH * 0.0055));
+  const rawBaseDx =
+    unitWholePart?.shadow && (unitWholePart.shadow.dx !== 0 || unitWholePart.shadow.dy !== 0)
+      ? unitWholePart.shadow.dx * 0.72
+      : defaultShadowDist * 0.5;
+  const rawBaseDy =
+    unitWholePart?.shadow && (unitWholePart.shadow.dx !== 0 || unitWholePart.shadow.dy !== 0)
+      ? unitWholePart.shadow.dy * 0.72
+      : defaultShadowDist * 0.866;
+  const wholeShadowDx = Math.abs(rawBaseDx) >= 1 ? rawBaseDx : 4.5;
+  const wholeShadowDy = Math.abs(rawBaseDy) >= 1 ? rawBaseDy : 7.8;
+  const fracShadowDx = wholeShadowDx * 0.85;
+  const fracShadowDy = wholeShadowDy * 0.85;
+  const ruleShadowDx = wholeShadowDx * 0.68;
+  const ruleShadowDy = wholeShadowDy * 0.68;
+  const commaShadowDx = wholeShadowDx * 0.72;
+  const commaShadowDy = wholeShadowDy * 0.72;
+
+  const drawShadowedBoxText = (
+    text: string,
+    x: number,
+    y: number,
+    fontStr: string,
+    sDx: number,
+    sDy: number,
+    strokePx: number
+  ) => {
+    // Pass 1: Sombra projetada sólida fiel ao Photoshop
+    context.save();
+    context.font = fontStr;
+    context.textBaseline = 'alphabetic';
+    context.textAlign = 'left';
+    if (strokePx > 0) {
+      context.lineJoin = 'round';
+      context.miterLimit = 2;
+      context.lineWidth = strokePx * 2;
+      context.strokeStyle = shadowColor;
+      context.strokeText(text, x + sDx, y + sDy);
+    }
+    context.fillStyle = shadowColor;
+    context.fillText(text, x + sDx, y + sDy);
+    context.restore();
+
+    // Pass 2: Texto frontal com cor oficial e contorno opcional
+    context.save();
+    context.font = fontStr;
+    context.textBaseline = 'alphabetic';
+    context.textAlign = 'left';
+    if (strokePx > 0) {
+      context.lineJoin = 'round';
+      context.miterLimit = 2;
+      context.lineWidth = strokePx * 2;
+      context.strokeStyle = unitStrokeColor;
+      context.strokeText(text, x, y);
+    }
+    context.fillStyle = priceColor;
+    context.fillText(text, x, y);
+    context.restore();
+  };
+
   // Preço Inteiro da Caixa com sombra projetada e cor oficial do modelo (ex: 46 ou 83)
   const wholeFontSize = Math.round(canvasH * 0.145);
   const priceStartX = Math.round(canvasW * 0.44);
   const wholeBaselineY = lineY + Math.round(canvasH * 0.155);
+  const wholeFontStr = `700 ${wholeFontSize}px Zullia, sans-serif`;
+  const boxWholeStroke = unitStrokeSize > 0 ? Math.max(1, unitStrokeSize * 0.6) : 0;
 
-  context.save();
-  context.font = `700 ${wholeFontSize}px Zullia, sans-serif`;
-  context.textBaseline = 'alphabetic';
-  context.textAlign = 'left';
-  context.shadowColor = 'rgba(0, 0, 0, 0.45)';
-  context.shadowOffsetX = 3;
-  context.shadowOffsetY = 6;
-  context.shadowBlur = 3;
-  context.fillStyle = '#d72502';
-  context.fillText(whole, priceStartX, wholeBaselineY);
-  context.restore();
+  drawShadowedBoxText(whole, priceStartX, wholeBaselineY, wholeFontStr, wholeShadowDx, wholeShadowDy, boxWholeStroke);
 
   // Centavos da Caixa (ex: 68 ou 40)
   context.save();
-  context.font = `700 ${wholeFontSize}px Zullia, sans-serif`;
+  context.font = wholeFontStr;
   const wholeMetrics = context.measureText(whole);
   const fracX = priceStartX + wholeMetrics.width + Math.round(canvasW * 0.015);
   const fracFontSize = Math.round(canvasH * 0.075);
   const fracBaselineY = lineY + Math.round(canvasH * 0.0872);
+  const fracFontStr = `700 ${fracFontSize}px Zullia, sans-serif`;
+  const boxFracStroke = unitStrokeSize > 0 ? Math.max(1, unitStrokeSize * 0.45) : 0;
 
-  context.font = `700 ${fracFontSize}px Zullia, sans-serif`;
-  context.textBaseline = 'alphabetic';
-  context.textAlign = 'left';
-  context.shadowColor = 'rgba(0, 0, 0, 0.45)';
-  context.shadowOffsetX = 3;
-  context.shadowOffsetY = 6;
-  context.shadowBlur = 3;
-  context.fillStyle = '#d72502';
-  context.fillText(fraction, fracX, fracBaselineY);
+  drawShadowedBoxText(fraction, fracX, fracBaselineY, fracFontStr, fracShadowDx, fracShadowDy, boxFracStroke);
 
-  // Traço sublinhado dos centavos (Rectangle 3 cópia 2) - calibrado exatamente abaixo dos centavos
+  // Traço sublinhado dos centavos (Rectangle 3 cópia 2) com sombra projetada fiel
+  context.font = fracFontStr;
   const fracMetrics = context.measureText(fraction);
   const ruleW = Math.max(70, fracMetrics.width + 12);
   const ruleX = fracX - 4;
   const ruleTopY = lineY + Math.round(canvasH * 0.0960);
   const ruleHeight = Math.max(8, Math.round(canvasH * 0.009));
 
-  context.shadowColor = 'transparent';
-  context.fillStyle = '#000000';
+  context.fillStyle = shadowColor;
+  context.fillRect(ruleX + ruleShadowDx, ruleTopY + ruleShadowDy, ruleW, ruleHeight);
+  context.fillStyle = ruleColor;
   context.fillRect(ruleX, ruleTopY, ruleW, ruleHeight);
 
-  // Vírgula (,  cópia 3) - abaixo do traço sublinhado
+  // Vírgula (,  cópia 3) - abaixo do traço sublinhado, com sombra projetada fiel
   const commaFontSize = Math.round(canvasH * 0.055);
   const commaBaselineY = lineY + Math.round(canvasH * 0.1307);
   const commaX = ruleX + 8;
+  const commaFontStr = `700 ${commaFontSize}px Zullia, sans-serif`;
+  const boxCommaStroke = unitStrokeSize > 0 ? Math.max(1, unitStrokeSize * 0.35) : 0;
 
-  context.font = `700 ${commaFontSize}px Zullia, sans-serif`;
-  context.textBaseline = 'alphabetic';
-  context.textAlign = 'left';
-  context.shadowColor = 'rgba(0, 0, 0, 0.45)';
-  context.shadowOffsetX = 2;
-  context.shadowOffsetY = 4;
-  context.shadowBlur = 2;
-  context.fillStyle = '#d72502';
-  context.fillText(',', commaX, commaBaselineY);
+  drawShadowedBoxText(',', commaX, commaBaselineY, commaFontStr, commaShadowDx, commaShadowDy, boxCommaStroke);
 
   context.restore();
   context.restore();
@@ -1997,14 +2426,17 @@ function drawPart(
     context.translate(-layoutTransform.centerX, -layoutTransform.origCenterY);
   }
 
-  // Per-layer operator fine adjustments (move/resize/stretch directly in editor, persisted in .skcartaz)
+  // Per-layer operator fine adjustments (move/resize/stretch/rotate directly in editor, persisted in .skcartaz)
   if (part.adjustments) {
-    const { dx, dy } = clampPartAdjustment(part.adjustments);
+    const { dx, dy, rotation = 0 } = clampPartAdjustment(part.adjustments);
     const { sx, sy } = getEffectivePartScales(part.adjustments);
-    if (dx !== 0 || dy !== 0 || sx !== 1 || sy !== 1) {
+    if (dx !== 0 || dy !== 0 || sx !== 1 || sy !== 1 || rotation !== 0) {
       const cx = (b.left + b.right) / 2;
       const cy = (b.top + b.bottom) / 2;
       context.translate(cx + dx, cy + dy);
+      if (rotation !== 0) {
+        context.rotate((rotation * Math.PI) / 180);
+      }
       context.scale(sx, sy);
       context.translate(-cx, -cy);
     }

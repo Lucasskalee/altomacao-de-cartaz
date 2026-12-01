@@ -35,14 +35,14 @@ export async function fetchTemplateBuffer(model: PosterTemplateModel): Promise<A
 
 export async function getOfficialArtwork(model: PosterTemplateModel): Promise<ImportedArtwork> {
   const cached = artworkCache.get(model);
-  if (cached) return cached;
+  if (cached) return structuredClone(cached);
   const buffer = await fetchTemplateBuffer(model);
   const fileName = getTemplateFileName(model);
   const analysis = await analyzePsd(buffer, fileName, `/templates/${fileName}`);
   const artwork = buildArtwork(analysis, analysis.suggested, analysis.templateSuggested);
   artwork.posterModel = model;
   artworkCache.set(model, artwork);
-  return artwork;
+  return structuredClone(artwork);
 }
 
 export function clearTemplateCache(): void {
@@ -109,39 +109,59 @@ export function isOfficialTemplateArtwork(artwork?: ImportedArtwork | null): boo
   );
 }
 
-function artworkHasVencimentoLayer(artwork: ImportedArtwork): boolean {
-  return (
-    artwork.priceParts.some(p => p.role === 'validity') ||
-    artwork.layers.some(
-      l => l.visible && /vencimento|pr[oó]ximo\s+ao\s+vencimento|n[aã]o\s+efetuamos\s+a\s+troca/i.test(l.text ?? l.name)
-    )
-  );
+function preserveRoleAdjustments(
+  source: ImportedArtwork | undefined,
+  target: ImportedArtwork
+): ImportedArtwork {
+  if (!source) return target;
+  if (
+    source.canvas.width !== target.canvas.width ||
+    source.canvas.height !== target.canvas.height
+  ) {
+    return target;
+  }
+  const adjByRole = new Map<string, ImportedArtwork['priceParts'][number]['adjustments']>();
+  for (const part of [...source.priceParts, ...(source.templateParts ?? [])]) {
+    if (part.adjustments) {
+      adjByRole.set(part.role, { ...part.adjustments });
+    }
+  }
+  if (adjByRole.size === 0) return target;
+  return {
+    ...target,
+    priceParts: target.priceParts.map(part =>
+      adjByRole.has(part.role) ? { ...part, adjustments: adjByRole.get(part.role) } : part
+    ),
+    templateParts: target.templateParts?.map(part =>
+      adjByRole.has(part.role) ? { ...part, adjustments: adjByRole.get(part.role) } : part
+    ),
+  };
 }
 
 export async function switchPosterModel(
   currentDoc: Cartaz,
   targetModel: PosterTemplateModel
 ): Promise<Cartaz> {
+  const currentArtwork = currentDoc.layout.template === 'imported-psd' ? currentDoc.layout.artwork : undefined;
   const isCustomUserPsd =
     currentDoc.layout.template === 'imported-psd' &&
-    !isOfficialTemplateArtwork(currentDoc.layout.artwork);
+    !isOfficialTemplateArtwork(currentArtwork);
 
   let artwork: ImportedArtwork;
-  if (isCustomUserPsd && currentDoc.layout.template === 'imported-psd') {
-    // Se o cartaz for um PSD customizado importado pelo usuário, preservamos a arte original
-    // exceto ao migrar para Vencimento quando o PSD customizado não possui camada de validade/vencimento.
-    if (targetModel === 'vencimento' && !artworkHasVencimentoLayer(currentDoc.layout.artwork)) {
-      artwork = await getOfficialArtwork('vencimento');
-    } else {
-      artwork = { ...currentDoc.layout.artwork, posterModel: targetModel };
-    }
+  if (isCustomUserPsd && currentArtwork) {
+    // Preserva integralmente a arte PSD customizada do usuário (traços divisórios,
+    // fontes, enquadramento e ajustes manuais) ao alternar entre Oferta, Caixa,
+    // Vencimento e Destaque. Rodapés de Caixa e Vencimento são renderizados dinamicamente
+    // no canvas quando o PSD customizado não possui essas camadas nativas.
+    artwork = { ...currentArtwork, posterModel: targetModel };
   } else if (targetModel === 'caixa' || targetModel === 'destaque') {
     // Usa o modelo base de Oferta com posterModel='caixa' ou 'destaque' para renderização
     // ao vivo editável no canvas (e faixa de Caixa/Fardo quando ativada).
     const baseOffer = await getOfficialArtwork('oferta');
-    artwork = { ...baseOffer, posterModel: targetModel };
+    artwork = preserveRoleAdjustments(currentArtwork, { ...baseOffer, posterModel: targetModel });
   } else {
-    artwork = await getOfficialArtwork(targetModel);
+    const targetOfficial = await getOfficialArtwork(targetModel);
+    artwork = preserveRoleAdjustments(currentArtwork, targetOfficial);
   }
 
   const currentProd = currentDoc.product;

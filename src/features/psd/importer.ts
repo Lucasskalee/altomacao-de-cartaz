@@ -621,7 +621,7 @@ function composeStatic(analysis: PsdAnalysis, excluded: Set<string>): string {
     context.fillStyle = '#FFFFFF';
     context.fillRect(0, 0, canvas.width, canvas.height);
   }
-  drawLayers(context, analysis.psd.children ?? [], '', excluded, true);
+  drawLayers(context, analysis.psd.children ?? [], '', excluded, true, true);
   return canvas.toDataURL('image/png');
 }
 
@@ -636,7 +636,17 @@ function applyLayerDropShadow(context: CanvasRenderingContext2D, layer: Layer) {
   context.shadowOffsetX = -Math.cos(angle) * rawDist;
   context.shadowOffsetY = Math.sin(angle) * rawDist;
   context.shadowBlur = size;
-  context.shadowColor = colorHex(shadow.color as any, 'title');
+  const hex = colorHex(shadow.color as any, 'title');
+  const rawOpacity = typeof shadow.opacity === 'number' && Number.isFinite(shadow.opacity) ? shadow.opacity : 1;
+  const opacity = Math.max(0, Math.min(1, rawOpacity > 1 ? rawOpacity / 255 : rawOpacity));
+  if (opacity < 0.99 && /^#[0-9a-f]{6}$/i.test(hex)) {
+    const r = parseInt(hex.slice(1, 3), 16);
+    const g = parseInt(hex.slice(3, 5), 16);
+    const b = parseInt(hex.slice(5, 7), 16);
+    context.shadowColor = `rgba(${r}, ${g}, ${b}, ${Number(opacity.toFixed(3))})`;
+  } else {
+    context.shadowColor = hex;
+  }
 }
 
 function getEnabledStroke(layer: Layer): { size: number; color: string; position: string } | null {
@@ -797,13 +807,13 @@ function drawLayers(
     } else if (layer.canvas) {
       if (applyEffects) applyLayerDropShadow(context, layer);
       drawStrokedLayerCanvas(context, layer);
-    } else if (applyEffects && layer.vectorFill?.type === 'color') {
+    } else if (layer.vectorFill?.type === 'color') {
       const left = layer.left ?? 0;
       const top = layer.top ?? 0;
       const width = (layer.right ?? left) - left;
       const height = (layer.bottom ?? top) - top;
       if (width > 0 && height > 0) {
-        applyLayerDropShadow(context, layer);
+        if (applyEffects) applyLayerDropShadow(context, layer);
         context.fillStyle = colorHex(layer.vectorFill.color as any, 'title');
         context.fillRect?.(left, top, width, height);
       }

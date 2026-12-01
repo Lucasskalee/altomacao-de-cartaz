@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { PosterView, type Poster } from './components/editor/PosterView';
 import { EditorQuickSearch } from './components/editor/EditorQuickSearch';
+import { SaveHistoryPanel } from './components/editor/SaveHistoryPanel';
 import { SurgicalLayerEditor } from './components/editor/SurgicalLayerEditor';
 import { exportPng } from './components/editor/exportPng';
 import { Library } from './components/library/Library';
@@ -18,6 +19,7 @@ import { ScantechCreator } from './components/scantech/ScantechCreator';
 import {
   clampPartAdjustment,
   computeGroupAxisScaleAdjustments,
+  computeGroupRotationAdjustments,
   computeGroupScaleAdjustments,
   computeHorizontalCenterDx,
   getEditableParts,
@@ -26,6 +28,7 @@ import {
   hasInvertedPsdPriceParts,
   importedPriceWarning,
   isPriceGroupRole,
+  normalizeRotationDeg,
   PART_ROLE_LABELS,
   repairInvertedPsdArtwork,
   type ClampedPartAdjustment,
@@ -82,6 +85,13 @@ import {
   hasActiveModalDialog,
   isOpenReferencePsdShortcut,
 } from './features/cartazes/keyboard';
+import {
+  clearDocumentSaveVersions,
+  deleteSaveVersion,
+  listSaveVersions,
+  subscribeSaveHistory,
+  type SaveHistoryEntry,
+} from './features/cartazes/saveHistory';
 
 export { useMarqueeSelection };
 
@@ -332,6 +342,9 @@ export default function App() {
     formatLabel: string;
     copies: number;
   } | null>(null);
+  const [showSaveHistoryPanel, setShowSaveHistoryPanel] = useState(false);
+  const [saveVersions, setSaveVersions] = useState<SaveHistoryEntry[]>([]);
+  const [loadingSaveVersions, setLoadingSaveVersions] = useState(false);
 
   const workspaceMarqueeEnabled =
     (section === 'library' || section === 'offers') &&
@@ -556,7 +569,8 @@ export default function App() {
       adj.dy !== 0 ||
       adj.scale !== 1 ||
       (adj.scaleX ?? 1) !== 1 ||
-      (adj.scaleY ?? 1) !== 1
+      (adj.scaleY ?? 1) !== 1 ||
+      (adj.rotation ?? 0) !== 0
     );
   });
   const hasTextRole = (role: 'category' | 'title' | 'complement' | 'packaging') =>
@@ -811,6 +825,53 @@ export default function App() {
     priceWarning,
   ]);
 
+  const refreshSaveVersions = useCallback(async (docId: string, docPath: string | null) => {
+    setLoadingSaveVersions(true);
+    try {
+      const items = await listSaveVersions(docId, docPath);
+      setSaveVersions(items);
+    } catch {
+      setSaveVersions([]);
+    } finally {
+      setLoadingSaveVersions(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    const docId = editor.document.id;
+    const docPath = editor.path;
+    void refreshSaveVersions(docId, docPath);
+    return subscribeSaveHistory(() => {
+      void refreshSaveVersions(docId, docPath);
+    });
+  }, [editor.document.id, editor.path, refreshSaveVersions]);
+
+  const handleRestoreSaveVersion = useCallback(
+    async (entry: SaveHistoryEntry) => {
+      asyncSaverRef.current?.cancel();
+      await editor.restoreVersion(entry.document);
+      setSelectedPartKeys([]);
+      setBoxPriceDraft(null);
+      const timeLabel = new Date(entry.savedAt).toLocaleTimeString('pt-BR', {
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+      setMessage(
+        `Versão de ${timeLabel} restaurada no editor. O estado anterior foi guardado automaticamente no histórico.`
+      );
+    },
+    [editor]
+  );
+
+  const handleDeleteSaveVersion = useCallback(async (entryId: string) => {
+    await deleteSaveVersion(entryId);
+  }, []);
+
+  const handleClearSaveHistory = useCallback(async () => {
+    await clearDocumentSaveVersions(editor.document.id, editor.path);
+    setMessage('Histórico de salvamento deste cartaz limpo.');
+  }, [editor.document.id, editor.path]);
+
   const newDocument = async () => {
     asyncSaverRef.current?.reset();
     if (await editor.newDocument()) setSection('editor');
@@ -956,7 +1017,7 @@ export default function App() {
   // Global & Editor operator keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (confirmState || showCustomModal || showHistoryModal || Boolean(linkedArtworkEdit)) {
+      if (confirmState || showCustomModal || showHistoryModal || showSaveHistoryPanel || Boolean(linkedArtworkEdit)) {
         return;
       }
 
@@ -983,6 +1044,11 @@ export default function App() {
           e.preventDefault();
           quickSearchInputRef.current?.focus();
           quickSearchInputRef.current?.select();
+          return;
+        }
+        if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.key.toLowerCase() === 'h') {
+          e.preventDefault();
+          setShowSaveHistoryPanel(prev => !prev);
           return;
         }
         const saveShortcutAction = getEditorSaveShortcutAction(e, section);
@@ -1142,6 +1208,7 @@ export default function App() {
     showShortcutsModal,
     showCustomModal,
     showHistoryModal,
+    showSaveHistoryPanel,
     linkedArtworkEdit,
     editor,
     activeFormat,
@@ -1181,9 +1248,16 @@ export default function App() {
     const isCaixaMode = Boolean(d.product.hasBoxPrice);
     const hasExistingCaixaLayers = d.layout.template === 'imported-psd' &&
       d.layout.artwork.layers.some(l => /caixa\s*com/i.test(l.name || l.text || ''));
+    const hasExistingVencimentoLayers = d.layout.template === 'imported-psd' && (
+      d.layout.artwork.priceParts.some(p => p.role === 'validity') ||
+      d.layout.artwork.layers.some(l => l.visible && /vencimento|pr[oó]ximo\s+ao\s+vencimento|n[aã]o\s+efetuamos\s+a\s+troca/i.test(l.text ?? l.name))
+    );
 
     if (isCaixaMode && !hasExistingCaixaLayers && editor.posterModel !== 'destaque') {
       sourceBuffer = await fetchTemplateBuffer('caixa');
+      sourcePath = undefined;
+    } else if (editor.posterModel === 'vencimento' && !hasExistingVencimentoLayers) {
+      sourceBuffer = await fetchTemplateBuffer('vencimento');
       sourcePath = undefined;
     } else if (!sourcePath || sourcePath.startsWith('/templates/')) {
       sourceBuffer = await fetchTemplateBuffer(editor.posterModel);
@@ -1684,6 +1758,39 @@ export default function App() {
               })}
             >
               Duplicar
+            </button>
+            <button
+              type="button"
+              className={`editor-btn subtle sk-save-history-trigger sk-has-shortcut-tip ${
+                showSaveHistoryPanel ? 'is-active' : ''
+              }`}
+              onClick={() => setShowSaveHistoryPanel(prev => !prev)}
+              aria-expanded={showSaveHistoryPanel}
+              aria-haspopup="dialog"
+              title="Abrir histórico de salvamento deste cartaz para restaurar versões anteriores (Alt+H)"
+              data-shortcut-tip="Atalho: Alt+H"
+            >
+              <svg
+                width="14"
+                height="14"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+                <path d="M3 3v5h5" />
+                <path d="M12 7v5l4 2" />
+              </svg>
+              <span>Versões</span>
+              {saveVersions.length > 0 && (
+                <span className="sk-save-history-trigger-badge sk-tabular">
+                  {saveVersions.length}
+                </span>
+              )}
             </button>
           </div>
 
@@ -2612,6 +2719,40 @@ export default function App() {
                       />
                       <span className="sk-nudge-unit">%</span>
                     </label>
+                    <label className="sk-nudge-field" title="Rotação em graus (-180° a 180° — arraste a alça circular na seleção; segure Shift para passos de 15°)">
+                      <span>Rot</span>
+                      <input
+                        type="number"
+                        min={-180}
+                        max={180}
+                        step={1}
+                        className="editor-input sk-nudge-input sk-nudge-scale sk-tabular"
+                        value={Math.round(selectedPartAdj.rotation ?? 0)}
+                        onChange={e => {
+                          const raw = Number(e.target.value);
+                          const nextRot = normalizeRotationDeg(Number.isFinite(raw) ? raw : 0);
+                          if (activeTransformParts.length > 1) {
+                            const delta = nextRot - (selectedPartAdj.rotation ?? 0);
+                            const initialMap: Record<string, ClampedPartAdjustment> = {};
+                            for (const p of activeTransformParts) {
+                              initialMap[getPartKey(p)] = clampPartAdjustment(p.adjustments);
+                            }
+                            const union = getUnionPartBounds(activeTransformParts, poster.artwork, poster.hasBoxPrice);
+                            const pivotX = union ? (union.left + union.right) / 2 : 0;
+                            const pivotY = union ? (union.top + union.bottom) / 2 : 0;
+                            editor.updateMultiplePartAdjustments(
+                              computeGroupRotationAdjustments(activeTransformParts, initialMap, pivotX, pivotY, delta)
+                            );
+                          } else {
+                            editor.updatePartAdjustment(selectedPartKey, {
+                              ...selectedPartAdj,
+                              rotation: nextRot,
+                            });
+                          }
+                        }}
+                      />
+                      <span className="sk-nudge-unit">°</span>
+                    </label>
                     <button
                       type="button"
                       className="editor-btn subtle sk-canvas-tool-btn"
@@ -2661,7 +2802,7 @@ export default function App() {
                   </div>
                 ) : (
                   <div className="sk-canvas-hint">
-                    <span>Clique ou arraste para selecionar camadas · Com camada selecionada: alças laterais ou Shift + arrastar ajustam Largura (L) e Altura (A)</span>
+                    <span>Clique ou arraste para selecionar camadas · Alças laterais ajustam Largura (L) e Altura (A) · Alça circular (↻) rotaciona</span>
                     {hasAnyPartAdjustment && (
                       <button
                         type="button"
@@ -3021,6 +3162,24 @@ export default function App() {
       request={confirmState?.request ?? null}
       onConfirm={() => resolveConfirm(true)}
       onCancel={() => resolveConfirm(false)}
+    />
+
+    {/* Painel de Histórico de Salvamento do Documento Atual */}
+    <SaveHistoryPanel
+      isOpen={showSaveHistoryPanel}
+      onClose={() => setShowSaveHistoryPanel(false)}
+      versions={saveVersions}
+      loading={loadingSaveVersions}
+      currentDocument={editor.document}
+      activePath={editor.path}
+      dirty={editor.dirty}
+      isSaving={asyncSaveState.phase === 'saving'}
+      onRestoreVersion={handleRestoreSaveVersion}
+      onDeleteVersion={handleDeleteSaveVersion}
+      onClearHistory={handleClearSaveHistory}
+      onSaveCurrentNow={async () => {
+        await save(false, false);
+      }}
     />
 
     {/* Modal de Histórico de Impressão */}

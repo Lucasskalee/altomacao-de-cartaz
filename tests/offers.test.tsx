@@ -17,6 +17,7 @@ import {
   suggestColumnMapping,
 } from '../src/features/ofertas/excel';
 import {
+  addManualItemToCampaign,
   applyExcelToCampaign,
   archiveCampaign,
   buildCampaignMatchViews,
@@ -32,12 +33,17 @@ import {
   executePsdBatchLinking,
   extractMeaningfulDescriptionTokens,
   inspectScheduledPriceApplication,
+  isCaixaCartaz,
+  isEligibleForOfferAutoLink,
+  isVencimentoCartaz,
   linkSavedPosterToCampaignItem,
   listCampaigns,
   matchesExactF7InFilename,
+  previewExcelMergeStats,
   removeCampaignItem,
   renameCampaign,
   saveCampaign,
+  setCampaignIncludeBoxPosters,
   suggestFromExcelDescription,
   syncCampaignWithLibrary,
   unlinkPosterFromCampaignItem,
@@ -1466,3 +1472,288 @@ test('Pastas de Ofertas: adicionar múltiplos PSDs de tamanhos diferentes (A6, A
   assert.equal(campaign.items[0].posters.length, 4);
   assert.ok(!campaign.items[0].posters.some(p => p.cartazPath.includes('[A4]')));
 });
+
+test('Pastas de Ofertas: cartazes de Vencimento nunca entram automaticamente e cartazes de Caixa só entram quando permitidos', () => {
+  const ofertaDoc = createDocument();
+  ofertaDoc.product.name = 'LEITE LIDER';
+  ofertaDoc.product.productCode = '48113';
+  ofertaDoc.product.priceCents = 499;
+  ofertaDoc.product.posterModel = 'oferta';
+
+  const vencimentoModelDoc = createDocument();
+  vencimentoModelDoc.product.name = 'LEITE LIDER';
+  vencimentoModelDoc.product.productCode = '48113';
+  vencimentoModelDoc.product.priceCents = 299;
+  vencimentoModelDoc.product.posterModel = 'vencimento';
+
+  const vencimentoFolderDoc = createDocument();
+  vencimentoFolderDoc.product.name = 'LEITE LIDER';
+  vencimentoFolderDoc.product.productCode = '48113';
+  vencimentoFolderDoc.product.priceCents = 299;
+
+  const caixaDoc = createDocument();
+  caixaDoc.product.name = 'LEITE LIDER';
+  caixaDoc.product.productCode = '48113';
+  caixaDoc.product.priceCents = 499;
+  caixaDoc.product.hasBoxPrice = true;
+  caixaDoc.product.boxQuantity = 12;
+  caixaDoc.product.boxPriceCents = 5880;
+
+  const destaqueCaixaDoc = createDocument();
+  destaqueCaixaDoc.product.name = 'LEITE LIDER';
+  destaqueCaixaDoc.product.productCode = '48113';
+  destaqueCaixaDoc.product.priceCents = 499;
+  destaqueCaixaDoc.product.posterModel = 'destaque';
+  destaqueCaixaDoc.product.hasBoxPrice = true;
+  destaqueCaixaDoc.product.boxQuantity = 12;
+  destaqueCaixaDoc.product.boxPriceCents = 5880;
+
+  const onlySpecialVencimentoDoc = createDocument();
+  onlySpecialVencimentoDoc.product.name = 'IOGURTE';
+  onlySpecialVencimentoDoc.product.productCode = '99001';
+  onlySpecialVencimentoDoc.product.priceCents = 199;
+  onlySpecialVencimentoDoc.product.posterModel = 'vencimento';
+
+  const entries: Entry[] = [
+    { path: 'C:\\Skalee\\Cartaz Médio (A5)\\48113-leite.skcartaz', name: '48113-leite.skcartaz', folder: false, content: serialize(ofertaDoc) },
+    { path: 'C:\\Skalee\\48113-leite-venc.skcartaz', name: '48113-leite-venc.skcartaz', folder: false, content: serialize(vencimentoModelDoc) },
+    { path: 'C:\\Skalee\\Vencimentos\\48113-leite-pasta.skcartaz', name: '48113-leite-pasta.skcartaz', folder: false, content: serialize(vencimentoFolderDoc) },
+    { path: 'C:\\Skalee\\Cartaz A4\\48113-leite-caixa.skcartaz', name: '48113-leite-caixa.skcartaz', folder: false, content: serialize(caixaDoc) },
+    { path: 'C:\\Skalee\\Destaques\\48113-leite-destaque-caixa.skcartaz', name: '48113-leite-destaque-caixa.skcartaz', folder: false, content: serialize(destaqueCaixaDoc) },
+    { path: 'C:\\Skalee\\Vencimentos\\99001-iogurte.skcartaz', name: '99001-iogurte.skcartaz', folder: false, content: serialize(onlySpecialVencimentoDoc) },
+  ];
+
+  const library = indexCartazes(entries);
+
+  // Classificação individual
+  const byName = (sub: string) => library.find(c => c.path.includes(sub))!;
+  assert.equal(isVencimentoCartaz(byName('48113-leite.skcartaz')), false);
+  assert.equal(isCaixaCartaz(byName('48113-leite.skcartaz')), false);
+  assert.equal(isEligibleForOfferAutoLink(byName('48113-leite.skcartaz')), true);
+
+  assert.equal(isVencimentoCartaz(byName('48113-leite-venc.skcartaz')), true);
+  assert.equal(isEligibleForOfferAutoLink(byName('48113-leite-venc.skcartaz'), { includeBoxPosters: true }), false);
+
+  assert.equal(isVencimentoCartaz(byName('48113-leite-pasta.skcartaz')), true);
+  assert.equal(isEligibleForOfferAutoLink(byName('48113-leite-pasta.skcartaz'), { includeBoxPosters: true }), false);
+
+  assert.equal(isCaixaCartaz(byName('48113-leite-caixa.skcartaz')), true);
+  assert.equal(isEligibleForOfferAutoLink(byName('48113-leite-caixa.skcartaz'), { includeBoxPosters: false }), false);
+  assert.equal(isEligibleForOfferAutoLink(byName('48113-leite-caixa.skcartaz'), { includeBoxPosters: true }), true);
+
+  assert.equal(isCaixaCartaz(byName('48113-leite-destaque-caixa.skcartaz')), true);
+  assert.equal(isEligibleForOfferAutoLink(byName('48113-leite-destaque-caixa.skcartaz'), { includeBoxPosters: false }), false);
+  assert.equal(isEligibleForOfferAutoLink(byName('48113-leite-destaque-caixa.skcartaz'), { includeBoxPosters: true }), true);
+
+  // Por padrão, ao importar Excel na Pasta de Ofertas, somente o cartaz normal de oferta é vinculado
+  let campaign = createCampaign('Ofertas da Semana', '2026-11-30');
+  assert.equal(campaign.includeBoxPosters, false);
+
+  const extraction = {
+    items: [
+      { rowNumber: 2, f7Raw: '48113', f7: '48113', description: 'LEITE LIDER 1L', priceRaw: '4,49', priceCents: 449, issues: [] },
+      { rowNumber: 3, f7Raw: '99001', f7: '99001', description: 'IOGURTE 170G', priceRaw: '2,99', priceCents: 299, issues: [] },
+    ],
+    validCount: 2,
+    invalidCount: 0,
+    duplicateF7s: [],
+    conflictingF7s: [],
+  };
+
+  campaign = applyExcelToCampaign(campaign, extraction, library, {
+    fileName: 'ofertas.xlsx',
+    sheetName: 'Planilha1',
+    headerRowIndex: 0,
+    mapping: { f7Col: 0, descriptionCol: 1, priceCol: 2 },
+  });
+
+  const leiteItem = campaign.items.find(i => i.f7 === '48113')!;
+  const iogurteItem = campaign.items.find(i => i.f7 === '99001')!;
+  assert.deepEqual(leiteItem.posters.map(p => p.cartazPath), ['C:\\Skalee\\Cartaz Médio (A5)\\48113-leite.skcartaz']);
+  assert.equal(iogurteItem.posters.length, 0);
+
+  // Sincronização com biblioteca também respeita o bloqueio padrão
+  const syncedDefault = syncCampaignWithLibrary(campaign, library);
+  assert.equal(syncedDefault.items.find(i => i.f7 === '48113')!.posters.length, 1);
+  assert.equal(syncedDefault.items.find(i => i.f7 === '99001')!.posters.length, 0);
+
+  // Views não vazam Vencimento/Caixa para unlinkedLibraryPosters e marcam missingPoster corretamente
+  const viewsDefault = buildCampaignMatchViews(campaign, library);
+  const leiteView = viewsDefault.find(v => v.item.f7 === '48113')!;
+  const iogurteView = viewsDefault.find(v => v.item.f7 === '99001')!;
+  assert.equal(leiteView.unlinkedLibraryPosters.length, 0);
+  assert.equal(iogurteView.unlinkedLibraryPosters.length, 0);
+  assert.equal(iogurteView.missingPoster, true);
+
+  // Ao ativar "Permitir cartazes de Caixa", puxa cartazes de Caixa (mas nunca Vencimento)
+  const withBoxes = setCampaignIncludeBoxPosters(campaign, true, library);
+  assert.equal(withBoxes.includeBoxPosters, true);
+  const withBoxesPaths = withBoxes.items.find(i => i.f7 === '48113')!.posters.map(p => p.cartazPath);
+  assert.equal(withBoxesPaths.length, 3);
+  assert.ok(withBoxesPaths.some(p => p.includes('48113-leite.skcartaz')));
+  assert.ok(withBoxesPaths.some(p => p.includes('48113-leite-caixa.skcartaz')));
+  assert.ok(withBoxesPaths.some(p => p.includes('48113-leite-destaque-caixa.skcartaz')));
+  assert.ok(!withBoxesPaths.some(p => p.includes('venc') || p.includes('Vencimentos')));
+  assert.equal(withBoxes.items.find(i => i.f7 === '99001')!.posters.length, 0);
+
+  // Ao desativar "Permitir cartazes de Caixa", remove os de Caixa e mantém o cartaz normal
+  const withoutBoxesAgain = setCampaignIncludeBoxPosters(withBoxes, false, library);
+  assert.equal(withoutBoxesAgain.includeBoxPosters, false);
+  assert.deepEqual(
+    withoutBoxesAgain.items.find(i => i.f7 === '48113')!.posters.map(p => p.cartazPath),
+    ['C:\\Skalee\\Cartaz Médio (A5)\\48113-leite.skcartaz']
+  );
+
+  // Se o operador vincular manualmente um cartaz de Caixa em um item específico, ele permanece visível mesmo com includeBoxPosters=false
+  const manualBoxCampaign = linkSavedPosterToCampaignItem(
+    withoutBoxesAgain,
+    withoutBoxesAgain.items.find(i => i.f7 === '48113')!.id,
+    'C:\\Skalee\\Cartaz A4\\48113-leite-caixa.skcartaz',
+    caixaDoc,
+    false
+  );
+  const manualViews = buildCampaignMatchViews(manualBoxCampaign, library);
+  assert.equal(manualViews.find(v => v.item.f7 === '48113')!.matchedPosters.length, 2);
+  // Cartaz de caixa ainda não vinculado aparece em availableBoxLibraryPosters para vínculo manual
+  assert.equal(
+    manualViews.find(v => v.item.f7 === '48113')!.availableBoxLibraryPosters.some(p =>
+      p.path.includes('48113-leite-destaque-caixa.skcartaz')
+    ),
+    true
+  );
+  // Sem o cartaz manual de caixa vinculado, o caixa fica disponível apenas em availableBoxLibraryPosters
+  const defaultBoxList = viewsDefault.find(v => v.item.f7 === '48113')!.availableBoxLibraryPosters;
+  assert.equal(defaultBoxList.length, 2);
+  assert.ok(!defaultBoxList.some(p => p.path.includes('venc') || p.path.includes('Vencimentos')));
+});
+
+test('Pastas de Ofertas: adicionar produtos manualmente e atualizar planilha Excel em modo mesclar sem perder itens ou cartazes de caixa manuais', () => {
+  const oferta1 = createDocument();
+  oferta1.product.name = 'ARROZ TIO JOAO';
+  oferta1.product.productCode = '00100';
+  oferta1.product.priceCents = 2499;
+
+  const caixa1 = createDocument();
+  caixa1.product.name = 'ARROZ TIO JOAO';
+  caixa1.product.productCode = '00100';
+  caixa1.product.priceCents = 2499;
+  caixa1.product.hasBoxPrice = true;
+  caixa1.product.boxQuantity = 6;
+  caixa1.product.boxPriceCents = 14500;
+
+  const ofertaExtra = createDocument();
+  ofertaExtra.product.name = 'CAFE PILAO';
+  ofertaExtra.product.productCode = '00777';
+  ofertaExtra.product.priceCents = 1899;
+
+  const vencExtra = createDocument();
+  vencExtra.product.name = 'CAFE PILAO';
+  vencExtra.product.productCode = '00777';
+  vencExtra.product.priceCents = 1299;
+  vencExtra.product.posterModel = 'vencimento';
+
+  const library = indexCartazes([
+    { path: 'C:\\Skalee\\Cartaz A4\\00100-arroz.skcartaz', name: '00100-arroz.skcartaz', folder: false, content: serialize(oferta1) },
+    { path: 'C:\\Skalee\\Cartaz A4\\00100-arroz-caixa.skcartaz', name: '00100-arroz-caixa.skcartaz', folder: false, content: serialize(caixa1) },
+    { path: 'C:\\Skalee\\Cartaz Médio (A5)\\00777-cafe.skcartaz', name: '00777-cafe.skcartaz', folder: false, content: serialize(ofertaExtra) },
+    { path: 'C:\\Skalee\\Vencimentos\\00777-cafe-venc.skcartaz', name: '00777-cafe-venc.skcartaz', folder: false, content: serialize(vencExtra) },
+  ]);
+
+  let campaign = createCampaign('Ofertas Fim de Semana', '2026-11-30');
+
+  // 1. Importação inicial com 2 produtos
+  const initialExcel = {
+    items: [
+      { rowNumber: 2, f7Raw: '00100', f7: '00100', description: 'ARROZ TIO JOAO 5KG', priceRaw: '24,99', priceCents: 2499, issues: [] },
+      { rowNumber: 3, f7Raw: '00200', f7: '00200', description: 'FEIJAO CARIOCA 1KG', priceRaw: '7,49', priceCents: 749, issues: [] },
+    ],
+    validCount: 2,
+    invalidCount: 0,
+    duplicateF7s: [],
+    conflictingF7s: [],
+  };
+  const excelMeta = {
+    fileName: 'ofertas.xlsx',
+    sheetName: 'Planilha1',
+    headerRowIndex: 0,
+    mapping: { f7Col: 0, descriptionCol: 1, priceCol: 2 },
+  };
+  campaign = applyExcelToCampaign(campaign, initialExcel, library, excelMeta, { importMode: 'replace' });
+
+  // Operador vincula manualmente o cartaz de Caixa no ARROZ e marca o normal como impresso
+  const arrozId = campaign.items.find(i => i.f7 === '00100')!.id;
+  campaign = linkSavedPosterToCampaignItem(campaign, arrozId, 'C:\\Skalee\\Cartaz A4\\00100-arroz-caixa.skcartaz', caixa1, false);
+  campaign = confirmBatchPrinted(
+    campaign,
+    new Set([`${arrozId}::${'C:\\Skalee\\Cartaz A4\\00100-arroz.skcartaz'.toLowerCase()}`])
+  );
+
+  // 2. Planilha atualizada chega com preço novo do ARROZ + 5 produtos extras (sem o FEIJAO)
+  const updatedExcel = {
+    items: [
+      { rowNumber: 2, f7Raw: '00100', f7: '00100', description: 'ARROZ TIO JOAO 5KG NOVO', priceRaw: '22,99', priceCents: 2299, issues: [] },
+      { rowNumber: 3, f7Raw: '00301', f7: '00301', description: 'EXTRA 1', priceRaw: '3,99', priceCents: 399, issues: [] },
+      { rowNumber: 4, f7Raw: '00302', f7: '00302', description: 'EXTRA 2', priceRaw: '4,99', priceCents: 499, issues: [] },
+      { rowNumber: 5, f7Raw: '00303', f7: '00303', description: 'EXTRA 3', priceRaw: '5,99', priceCents: 599, issues: [] },
+      { rowNumber: 6, f7Raw: '00304', f7: '00304', description: 'EXTRA 4', priceRaw: '6,99', priceCents: 699, issues: [] },
+      { rowNumber: 7, f7Raw: '00305', f7: '00305', description: 'EXTRA 5', priceRaw: '7,99', priceCents: 799, issues: [] },
+    ],
+    validCount: 6,
+    invalidCount: 0,
+    duplicateF7s: [],
+    conflictingF7s: [],
+  };
+
+  assert.deepEqual(previewExcelMergeStats(campaign, updatedExcel), {
+    addedCount: 5,
+    updatedCount: 1,
+    keptCount: 1,
+  });
+
+  campaign = applyExcelToCampaign(campaign, updatedExcel, library, excelMeta, { importMode: 'merge' });
+  assert.equal(campaign.items.length, 7); // 2 iniciais + 5 novos
+
+  const mergedArroz = campaign.items.find(i => i.f7 === '00100')!;
+  assert.equal(mergedArroz.scheduledPriceCents, 2299);
+  assert.equal(mergedArroz.description, 'ARROZ TIO JOAO 5KG NOVO');
+  // Preservou tanto o cartaz normal (ainda impresso) quanto o cartaz de Caixa vinculado manualmente!
+  assert.equal(mergedArroz.posters.length, 2);
+  assert.equal(mergedArroz.posters.find(p => p.cartazPath.includes('00100-arroz.skcartaz'))!.status, 'impresso');
+  assert.ok(mergedArroz.posters.some(p => p.cartazPath.includes('00100-arroz-caixa.skcartaz')));
+  // Preservou FEIJAO que não estava na planilha parcial
+  assert.ok(campaign.items.some(i => i.f7 === '00200' && i.scheduledPriceCents === 749));
+
+  // 3. Adição manual de produto (preserva zeros à esquerda, vincula normal, ignora vencimento)
+  const manualAdd = addManualItemToCampaign(
+    campaign,
+    { f7: '00777', description: 'CAFE PILAO 500G', priceCents: 1799 },
+    library
+  );
+  assert.equal(manualAdd.action, 'added');
+  assert.equal(manualAdd.item.f7, '00777');
+  assert.equal(manualAdd.matchedPostersCount, 1);
+  assert.deepEqual(
+    manualAdd.item.posters.map(p => p.cartazPath),
+    ['C:\\Skalee\\Cartaz Médio (A5)\\00777-cafe.skcartaz']
+  );
+  campaign = manualAdd.campaign;
+  assert.equal(campaign.items.length, 8);
+
+  // 4. Re-adicionar mesmo F7 manualmente atualiza preço mantendo cartazes existentes
+  const manualUpdate = addManualItemToCampaign(
+    campaign,
+    { f7: '00100', description: 'ARROZ TIO JOAO 5KG PROMO', priceCents: 2199 },
+    library
+  );
+  assert.equal(manualUpdate.action, 'updated');
+  assert.equal(manualUpdate.campaign.items.length, 8);
+  assert.equal(manualUpdate.item.scheduledPriceCents, 2199);
+  assert.equal(manualUpdate.item.posters.length, 2);
+
+  // 5. Validações de entrada manual
+  assert.throws(() => addManualItemToCampaign(campaign, { f7: 'ABC', description: 'X', priceCents: 100 }, library));
+  assert.throws(() => addManualItemToCampaign(campaign, { f7: '123', description: '   ', priceCents: 100 }, library));
+  assert.throws(() => addManualItemToCampaign(campaign, { f7: '123', description: 'X', priceCents: 0 }, library));
+});
+
+

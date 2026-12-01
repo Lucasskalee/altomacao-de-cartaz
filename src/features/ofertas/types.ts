@@ -31,6 +31,7 @@ export type OfferCampaign = {
   name: string;
   campaignDate: string;
   archived: boolean;
+  includeBoxPosters?: boolean;
   sourceExcel?: {
     fileName: string;
     sheetName: string;
@@ -42,6 +43,8 @@ export type OfferCampaign = {
   createdAt: string;
   updatedAt: string;
 };
+
+export type ExcelImportMode = 'merge' | 'replace';
 
 export type CampaignMatchView = {
   item: CampaignItem;
@@ -55,6 +58,7 @@ export type CampaignMatchView = {
     priceMismatchReason: string | null;
   }[];
   unlinkedLibraryPosters: IndexedCartaz[];
+  availableBoxLibraryPosters: IndexedCartaz[];
   hasConflict: boolean;
   missingPoster: boolean;
 };

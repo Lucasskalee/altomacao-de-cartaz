@@ -3,6 +3,7 @@ import type { ImportedArtwork, PartAdjustment, PosterTemplateModel } from '../..
 import {
   clampPartAdjustment,
   computeGroupAxisScaleAdjustments,
+  computeGroupRotationAdjustments,
   computeGroupScaleAdjustments,
   computeGroupSnapAdjustment,
   computeSnapAdjustment,
@@ -13,9 +14,13 @@ import {
   getPartKey,
   getPartLayoutTransform,
   getPartsIntersectingRect,
+  getRotateHandleGeometry,
   getUnionPartBounds,
+  getUnrotatedPartBoxInArtwork,
+  isPointInPartBounds,
   isPriceGroupRole,
   normalizeArtworkRect,
+  snapRotationAngle,
   type ClampedPartAdjustment,
   type MarqueePreview,
   type SnapGuides,
@@ -365,6 +370,15 @@ function ImportedPosterView({
         moved: boolean;
       }
     | {
+        mode: 'rotate';
+        partKey: string;
+        centerX: number;
+        centerY: number;
+        startAngleRad: number;
+        origRotation: number;
+        groupInitial: Record<string, ClampedPartAdjustment>;
+      }
+    | {
         mode: 'marquee';
         startArtX: number;
         startArtY: number;
@@ -399,42 +413,84 @@ function ImportedPosterView({
     pt: { x: number; y: number },
     parts: ReturnType<typeof getEditableParts>,
     keys: string[],
-    canvasWidth: number
+    canvasWidth: number,
+    canvasHeight: number
   ): {
-    handle: 'nw' | 'ne' | 'sw' | 'se' | 'n' | 's' | 'w' | 'e';
-    cursor: 'nwse-resize' | 'nesw-resize' | 'ew-resize' | 'ns-resize';
+    handle: 'nw' | 'ne' | 'sw' | 'se' | 'n' | 's' | 'w' | 'e' | 'rotate';
+    cursor: 'nwse-resize' | 'nesw-resize' | 'ew-resize' | 'ns-resize' | 'grab';
     union: { left: number; top: number; right: number; bottom: number };
   } | null => {
     if (keys.length === 0) return null;
     const keySet = new Set(keys);
     const selectedParts = parts.filter(p => keySet.has(getPartKey(p)));
-    const union = getUnionPartBounds(selectedParts, poster.artwork, poster.hasBoxPrice);
-    if (!union) return null;
+    if (selectedParts.length === 0) return null;
+
     const pad = Math.max(4, canvasWidth * 0.006);
     const handleRadius = Math.max(22, canvasWidth * 0.026);
-    const left = union.left - pad;
-    const right = union.right + pad;
-    const top = union.top - pad;
-    const bottom = union.bottom + pad;
-    const midX = (left + right) / 2;
-    const midY = (top + bottom) / 2;
+
+    let testPt = pt;
+    let boxLeft: number;
+    let boxRight: number;
+    let boxTop: number;
+    let boxBottom: number;
+    let union: { left: number; top: number; right: number; bottom: number };
+
+    if (selectedParts.length === 1) {
+      const box = getUnrotatedPartBoxInArtwork(selectedParts[0], poster.artwork, poster.hasBoxPrice);
+      union = { left: box.left, top: box.top, right: box.right, bottom: box.bottom };
+      boxLeft = box.left - pad;
+      boxRight = box.right + pad;
+      boxTop = box.top - pad;
+      boxBottom = box.bottom + pad;
+      if (box.rotation !== 0) {
+        const rad = (-box.rotation * Math.PI) / 180;
+        const cos = Math.cos(rad);
+        const sin = Math.sin(rad);
+        const rx = pt.x - box.cx;
+        const ry = pt.y - box.cy;
+        testPt = {
+          x: box.cx + rx * cos - ry * sin,
+          y: box.cy + rx * sin + ry * cos,
+        };
+      }
+    } else {
+      const groupUnion = getUnionPartBounds(selectedParts, poster.artwork, poster.hasBoxPrice);
+      if (!groupUnion) return null;
+      union = groupUnion;
+      boxLeft = groupUnion.left - pad;
+      boxRight = groupUnion.right + pad;
+      boxTop = groupUnion.top - pad;
+      boxBottom = groupUnion.bottom + pad;
+    }
+
+    const rotateGeom = getRotateHandleGeometry(
+      { left: boxLeft, top: boxTop, right: boxRight, bottom: boxBottom },
+      canvasWidth,
+      canvasHeight
+    );
+    if (Math.hypot(testPt.x - rotateGeom.knobX, testPt.y - rotateGeom.knobY) <= Math.max(handleRadius, rotateGeom.knobRadius + 12)) {
+      return { handle: 'rotate', cursor: 'grab', union };
+    }
+
+    const midX = (boxLeft + boxRight) / 2;
+    const midY = (boxTop + boxBottom) / 2;
     const handles: Array<{
       handle: 'nw' | 'ne' | 'sw' | 'se' | 'n' | 's' | 'w' | 'e';
       x: number;
       y: number;
       cursor: 'nwse-resize' | 'nesw-resize' | 'ew-resize' | 'ns-resize';
     }> = [
-      { handle: 'nw', x: left, y: top, cursor: 'nwse-resize' },
-      { handle: 'ne', x: right, y: top, cursor: 'nesw-resize' },
-      { handle: 'sw', x: left, y: bottom, cursor: 'nesw-resize' },
-      { handle: 'se', x: right, y: bottom, cursor: 'nwse-resize' },
-      { handle: 'n', x: midX, y: top, cursor: 'ns-resize' },
-      { handle: 's', x: midX, y: bottom, cursor: 'ns-resize' },
-      { handle: 'w', x: left, y: midY, cursor: 'ew-resize' },
-      { handle: 'e', x: right, y: midY, cursor: 'ew-resize' },
+      { handle: 'nw', x: boxLeft, y: boxTop, cursor: 'nwse-resize' },
+      { handle: 'ne', x: boxRight, y: boxTop, cursor: 'nesw-resize' },
+      { handle: 'sw', x: boxLeft, y: boxBottom, cursor: 'nesw-resize' },
+      { handle: 'se', x: boxRight, y: boxBottom, cursor: 'nwse-resize' },
+      { handle: 'n', x: midX, y: boxTop, cursor: 'ns-resize' },
+      { handle: 's', x: midX, y: boxBottom, cursor: 'ns-resize' },
+      { handle: 'w', x: boxLeft, y: midY, cursor: 'ew-resize' },
+      { handle: 'e', x: boxRight, y: midY, cursor: 'ew-resize' },
     ];
     for (const h of handles) {
-      if (Math.hypot(pt.x - h.x, pt.y - h.y) <= handleRadius) {
+      if (Math.hypot(testPt.x - h.x, testPt.y - h.y) <= handleRadius) {
         return { handle: h.handle, cursor: h.cursor, union };
       }
     }
@@ -535,13 +591,14 @@ function ImportedPosterView({
       return;
     }
 
-    // 1. Check all 8 transform handles (4 corners + 4 middle edges for L/A independent scaling)
+    // 1. Check all transform handles (rotation knob + 4 corners + 4 middle edges for L/A independent scaling)
     if (activeSelectedKeys.length > 0) {
       const handleHit = getSelectionHandleHit(
         pt,
         parts,
         activeSelectedKeys,
-        poster.artwork.canvas.width
+        poster.artwork.canvas.width,
+        poster.artwork.canvas.height
       );
       if (handleHit) {
         const primaryKey = activeSelectedKeys[0];
@@ -554,7 +611,20 @@ function ImportedPosterView({
           const cx = (targetUnion.left + targetUnion.right) / 2;
           const cy = (targetUnion.top + targetUnion.bottom) / 2;
 
-          if (handleHit.handle === 'n' || handleHit.handle === 's' || handleHit.handle === 'w' || handleHit.handle === 'e') {
+          if (handleHit.handle === 'rotate') {
+            dragStateRef.current = {
+              mode: 'rotate',
+              partKey: primaryKey,
+              centerX: cx,
+              centerY: cy,
+              startAngleRad: Math.atan2(pt.y - cy, pt.x - cx),
+              origRotation: currentAdj.rotation ?? 0,
+              groupInitial: groupMap,
+            };
+            event.currentTarget.setPointerCapture(event.pointerId);
+            setDragCursor('grabbing');
+            return;
+          } else if (handleHit.handle === 'n' || handleHit.handle === 's' || handleHit.handle === 'w' || handleHit.handle === 'e') {
             const pivotX =
               handleHit.handle === 'e' ? targetUnion.left : handleHit.handle === 'w' ? targetUnion.right : cx;
             const pivotY =
@@ -600,11 +670,7 @@ function ImportedPosterView({
     const hits = parts
       .map(part => {
         const eff = getEffectivePartBoundsInArtwork(part, poster.artwork, poster.hasBoxPrice);
-        const hit =
-          pt.x >= eff.left - pad &&
-          pt.x <= eff.right + pad &&
-          pt.y >= eff.top - pad &&
-          pt.y <= eff.bottom + pad;
+        const hit = isPointInPartBounds(pt, part, pad, poster.artwork, poster.hasBoxPrice);
         const area = Math.max(1, (eff.right - eff.left) * (eff.bottom - eff.top));
         return { part, eff, hit, area };
       })
@@ -847,6 +913,36 @@ function ImportedPosterView({
         return;
       }
 
+      if (drag.mode === 'rotate') {
+        setActiveSnapGuides(null);
+        const groupKeys = new Set(Object.keys(drag.groupInitial));
+        const groupParts = parts.filter(p => groupKeys.has(getPartKey(p)));
+        const currentAngleRad = Math.atan2(pt.y - drag.centerY, pt.x - drag.centerX);
+        const rawDeltaDeg = ((currentAngleRad - drag.startAngleRad) * 180) / Math.PI;
+        const snapped = snapRotationAngle(drag.origRotation + rawDeltaDeg, {
+          snap15: event.shiftKey,
+          disableMagnetic: event.altKey,
+        });
+        const appliedDeltaDeg = snapped.angle - drag.origRotation;
+        const batch = computeGroupRotationAdjustments(
+          groupParts,
+          drag.groupInitial,
+          drag.centerX,
+          drag.centerY,
+          appliedDeltaDeg
+        );
+        applyBatchOrSingle(batch);
+        const angleLabel = Number.isInteger(snapped.angle)
+          ? `${snapped.angle}°`
+          : `${snapped.angle.toFixed(1).replace('.', ',')}°`;
+        setTransformReadout({
+          x: pt.x,
+          y: pt.y,
+          text: snapped.angle === 0 ? 'Rotação: 0° (alinhado)' : `Rotação: ${angleLabel}`,
+        });
+        return;
+      }
+
       if (drag.mode === 'axis-resize') {
         setActiveSnapGuides(null);
         const groupKeys = new Set(Object.keys(drag.groupInitial));
@@ -1013,7 +1109,8 @@ function ImportedPosterView({
         pt,
         parts,
         activeSelectedKeys,
-        poster.artwork.canvas.width
+        poster.artwork.canvas.width,
+        poster.artwork.canvas.height
       );
       if (handleHit) {
         if (dragCursor !== handleHit.cursor) setDragCursor(handleHit.cursor);
@@ -1021,15 +1118,9 @@ function ImportedPosterView({
       }
     }
     const pad = Math.max(8, poster.artwork.canvas.width * 0.01);
-    const overPart = parts.find(part => {
-      const eff = getEffectivePartBoundsInArtwork(part, poster.artwork, poster.hasBoxPrice);
-      return (
-        pt.x >= eff.left - pad &&
-        pt.x <= eff.right + pad &&
-        pt.y >= eff.top - pad &&
-        pt.y <= eff.bottom + pad
-      );
-    });
+    const overPart = parts.find(part =>
+      isPointInPartBounds(pt, part, pad, poster.artwork, poster.hasBoxPrice)
+    );
     let overGroupBox = false;
     if (!overPart && activeSelectedKeys.length > 1) {
       const keySet = new Set(activeSelectedKeys);
@@ -1430,6 +1521,8 @@ function ImportedPosterView({
     };
   }, [
     poster.artwork,
+    poster.artwork?.posterModel,
+    poster.posterModel,
     poster.price,
     poster.validityText,
     poster.category,

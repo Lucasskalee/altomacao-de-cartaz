@@ -20,6 +20,7 @@ import { hasUnmappedTextLayersInArtwork, prepareLinkedArtworkAutomatically } fro
 import { exportDerivedPsdDirect, extractLayerAdjustmentsFromArtwork } from '../features/scantech/directExport';
 import { createOfficialDocument, fetchTemplateBuffer, getPosterModel, switchPosterModel } from '../features/psd/templateService';
 import { renderCartazPreviewDataUrl } from '../components/library/PosterThumbnail';
+import { recordSaveVersion } from '../features/cartazes/saveHistory';
 
 export type UseCartazOptions = {
   confirmAction?: (request: ConfirmDialogRequest) => Promise<boolean>;
@@ -75,6 +76,59 @@ export function applyProductFieldChange(
 }
 
 /**
+ * Gera o nome sugerido para "Salvar" / "Salvar Como" começando pela descrição do produto
+ * (Categoria + Nome Principal + Complemento) em ordem alfabética, deixando o código F7 por último.
+ * Exemplo: "cerveja-antarctica-original-lata-269ml-48113.psd".
+ */
+export function buildSuggestedSaveFileName(d: Cartaz): string {
+  const f7 = (d.product.productCode ?? '').trim();
+  const category = (d.product.category ?? '').trim();
+  const name = (d.product.name ?? '').trim();
+  const complement = (d.product.complement ?? '').trim();
+
+  const normForCompare = (s: string) =>
+    s
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim();
+
+  const parts: string[] = [];
+  const normCategory = normForCompare(category);
+  const normName = normForCompare(name);
+  const normComplement = normForCompare(complement);
+
+  const genericCategories = new Set(['mercearia', 'destaque', 'bebidas', 'ofertas', 'oferta']);
+  if (
+    category &&
+    !genericCategories.has(normCategory) &&
+    (!normName || !normName.startsWith(normCategory))
+  ) {
+    parts.push(category);
+  }
+  if (name) {
+    parts.push(name);
+  }
+  if (complement && normComplement && !normName.includes(normComplement)) {
+    parts.push(complement);
+  }
+
+  let descBase = fileName(parts.join(' ') || 'cartaz').replace(/\.skcartaz$/i, '');
+  if (f7) {
+    const cleanF7 = fileName(f7).replace(/\.skcartaz$/i, '');
+    if (cleanF7) {
+      descBase =
+        descBase
+          .replace(new RegExp(`^${cleanF7}-+`, 'i'), '')
+          .replace(new RegExp(`-+${cleanF7}$`, 'i'), '') || 'cartaz';
+      return `${descBase}-${cleanF7}.psd`;
+    }
+  }
+  return `${descBase}.psd`;
+}
+
+/**
  * Pure helper applying or resetting a direct canvas adjustment (dx, dy, scale)
  * on a specific ImportedPricePart (`role:layerId`) or resetting all layers (`'*'`).
  */
@@ -92,7 +146,8 @@ export function applyPartAdjustmentToDocument(
       normalizedAdj.dy === 0 &&
       normalizedAdj.scale === 1 &&
       (normalizedAdj.scaleX ?? 1) === 1 &&
-      (normalizedAdj.scaleY ?? 1) === 1);
+      (normalizedAdj.scaleY ?? 1) === 1 &&
+      (normalizedAdj.rotation ?? 0) === 0);
 
   const mapParts = (parts?: ImportedPricePart[]) => {
     if (!parts) return parts;
@@ -477,6 +532,7 @@ export function useCartaz(options?: UseCartazOptions) {
         }
       }
       load(document, selected, prepareTexts && prepared);
+      void recordSaveVersion(document, selected, 'opened').catch(() => {});
       return { prepared, preparationError };
     },
     stageDocument(d: Cartaz, expectedPath: string | null) {
@@ -518,11 +574,8 @@ export function useCartaz(options?: UseCartazOptions) {
         }
       }
 
-      const baseName = d.product.productCode
-        ? `${d.product.productCode} - ${d.product.name}${d.product.complement ? ' ' + d.product.complement : ''}`
-        : `${d.product.name}${d.product.complement ? ' ' + d.product.complement : ''}`;
-      const cleanBase = fileName(baseName).replace(/\.skcartaz$/i, '');
-      const suggestedPsdName = `${cleanBase}.psd`;
+      const suggestedPsdName = buildSuggestedSaveFileName(d);
+      const cleanBase = suggestedPsdName.replace(/\.psd$/i, '');
 
       // Web Preview / Demo fallback so debounced async save and progress UI work seamlessly without freezing
       if (!isTauri()) {
@@ -559,6 +612,11 @@ export function useCartaz(options?: UseCartazOptions) {
             }));
             setDirty(false);
           }
+        }
+        try {
+          await recordSaveVersion(d, selected, as ? 'save-as' : isAutoSave ? 'autosave' : 'manual');
+        } catch {
+          // Histórico de salvamento nunca bloqueia a gravação
         }
         report(100, 'Salvo localmente');
         return { path: selected, document: d };
@@ -731,8 +789,34 @@ export function useCartaz(options?: UseCartazOptions) {
         }
       }
 
+      try {
+        await recordSaveVersion(d, selected, as ? 'save-as' : isAutoSave ? 'autosave' : 'manual');
+      } catch {
+        // Histórico de salvamento nunca bloqueia a gravação
+      }
+
       report(100, 'Salvo no computador');
       return { path: selected, document: d };
+    },
+    async restoreVersion(snapshotDoc: Cartaz) {
+      let currentDocSnapshot: Cartaz = documentRef.current;
+      try {
+        currentDocSnapshot = current();
+      } catch {
+        // Mantém o último documento válido se o campo de preço estiver incompleto durante a digitação
+      }
+      try {
+        await recordSaveVersion(currentDocSnapshot, pathRef.current, 'pre-restore');
+      } catch {
+        // Nunca bloqueia a restauração caso o armazenamento de histórico falhe
+      }
+      const cloned: Cartaz =
+        typeof structuredClone === 'function'
+          ? structuredClone(snapshotDoc)
+          : (JSON.parse(JSON.stringify(snapshotDoc)) as Cartaz);
+      cloned.id = documentRef.current.id;
+      load(cloned, pathRef.current, true);
+      return true;
     },
     async duplicate() { if (await confirmDiscard()) { load(duplicate(current()), null, true); return true; } return false; },
     relocate(old: string, next: string) { if (path === old || path?.startsWith(old + '\\') || path?.startsWith(old + '/')) setPath(next + path.slice(old.length)); },

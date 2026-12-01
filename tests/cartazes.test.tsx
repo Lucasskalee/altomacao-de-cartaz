@@ -2431,9 +2431,780 @@ test('EditorQuickSearch: busca instantânea na biblioteca por F7, acentos, múlt
   assert.ok(html.includes('Ctrl+K'), 'Barra de busca rápida deve indicar o atalho Ctrl+K');
 });
 
+test('switchPosterModel: alternar por Destaque, Vencimento e Caixa e voltar para Oferta preserva integralmente o PSD customizado (traço preto e ajustes)', async () => {
+  const { switchPosterModel } = await import('../src/features/psd/templateService');
+  const { artworkHasNativeVencimentoFooter, getPartLayoutTransform } = await import(
+    '../src/components/editor/importedRenderer'
+  );
 
+  const customDividerBg = 'data:image/png;base64,CUSTOM_DIVIDER_LINE_PNG_DATA';
+  const customArtwork: ImportedArtwork = {
+    kind: 'imported-psd',
+    compatibility: 'ready',
+    source: {
+      fileName: '6055-achocolatado-3-coracoes.psd',
+      sha256: 'c'.repeat(64),
+      sourcePath: 'C:\\Skalee\\6055-achocolatado-3-coracoes.psd',
+    },
+    canvas: { width: 886, height: 1240, resolutionPpi: 150, fit: 'contain' },
+    staticBackground: customDividerBg,
+    originalPreview: customDividerBg,
+    priceParts: [
+      { role: 'whole', layerId: 'p0', bounds: { left: 100, top: 650, right: 480, bottom: 1120 }, color: '#c74624' },
+      { role: 'fraction', layerId: 'p1', bounds: { left: 500, top: 660, right: 760, bottom: 920 }, color: '#c74624' },
+    ],
+    templateParts: [
+      { role: 'category', layerId: 't0', bounds: { left: 100, top: 260, right: 780, bottom: 340 }, color: '#000000' },
+      {
+        role: 'title',
+        layerId: 't1',
+        bounds: { left: 120, top: 360, right: 760, bottom: 440 },
+        color: '#000000',
+        adjustments: { dx: 19, dy: 0, scale: 0.68 },
+      },
+      { role: 'complement', layerId: 't2', bounds: { left: 200, top: 480, right: 680, bottom: 540 }, color: '#000000' },
+    ],
+    layers: [
+      { id: 'bg', name: 'Rounded Rectangle 1', type: 'vector', visible: true, depth: 0, bounds: { left: 60, top: 452, right: 820, bottom: 468 } },
+    ],
+    warnings: [],
+    isReferenceTemplate: true,
+    posterModel: 'oferta',
+  };
 
+  let doc: Cartaz = {
+    ...createDocument(),
+    product: {
+      name: '3 CORAÇÕES',
+      complement: 'PACOTE',
+      category: 'ACHOCOLATADO EM PÓ',
+      unit: '700G',
+      priceCents: 1695,
+      productCode: '6055',
+      posterModel: 'oferta',
+    },
+    layout: {
+      template: 'imported-psd',
+      paper: 'A6',
+      orientation: 'portrait',
+      artwork: customArtwork,
+    },
+  };
 
+  // Ciclo completo: Oferta -> Destaque -> Vencimento -> Caixa -> Oferta
+  doc = await switchPosterModel(doc, 'destaque');
+  assert.equal(doc.layout.template, 'imported-psd');
+  assert.equal(doc.layout.artwork.posterModel, 'destaque');
+  assert.equal(doc.layout.artwork.staticBackground, customDividerBg);
 
+  doc = await switchPosterModel(doc, 'vencimento');
+  assert.equal(doc.layout.template, 'imported-psd');
+  assert.equal(doc.layout.artwork.posterModel, 'vencimento');
+  assert.equal(doc.layout.artwork.source.fileName, '6055-achocolatado-3-coracoes.psd');
+  assert.equal(doc.layout.artwork.staticBackground, customDividerBg);
+  assert.equal(artworkHasNativeVencimentoFooter(doc.layout.artwork), false);
+  const vencTransform = getPartLayoutTransform({ role: 'whole' }, doc.layout.artwork, false);
+  assert.ok(vencTransform && vencTransform.scale < 1, 'Preço deve ser adaptado acima do rodapé dinâmico de Vencimento');
+
+  doc = await switchPosterModel(doc, 'caixa');
+  assert.equal(doc.layout.template, 'imported-psd');
+  assert.equal(doc.layout.artwork.posterModel, 'caixa');
+  assert.equal(doc.layout.artwork.staticBackground, customDividerBg);
+
+  doc = await switchPosterModel(doc, 'oferta');
+  assert.equal(doc.layout.template, 'imported-psd');
+  assert.equal(doc.layout.artwork.posterModel, 'oferta');
+  assert.equal(doc.layout.artwork.source.fileName, '6055-achocolatado-3-coracoes.psd');
+  assert.equal(doc.layout.artwork.staticBackground, customDividerBg);
+  assert.deepEqual(
+    doc.layout.artwork.templateParts?.find(p => p.role === 'title')?.adjustments,
+    { dx: 19, dy: 0, scale: 0.68 }
+  );
+});
+
+test('Histórico de salvamento: registra versões por documento, suprime duplicatas, deduplica assets PSD, limita a 25 e calcula diffs', async () => {
+  const {
+    clearDocumentSaveVersions,
+    deleteSaveVersion,
+    diffSaveVersionSummary,
+    getInMemoryAssetCountForTests,
+    listSaveVersions,
+    recordSaveVersion,
+    resetSaveHistoryForTests,
+  } = await import('../src/features/cartazes/saveHistory');
+
+  resetSaveHistoryForTests();
+
+  const heavyBg = 'data:image/png;base64,' + 'Z'.repeat(8192);
+  const docA: Cartaz = {
+    ...createDocument(),
+    id: 'doc-history-a',
+    product: {
+      name: 'CAFÉ PILÃO',
+      complement: 'TRADICIONAL',
+      unit: '500G',
+      priceCents: 1899,
+      productCode: '4401',
+      posterModel: 'oferta',
+    },
+    layout: {
+      template: 'imported-psd',
+      paper: 'A6',
+      orientation: 'portrait',
+      artwork: {
+        ...importedArtwork(),
+        staticBackground: heavyBg,
+        originalPreview: heavyBg,
+      },
+    },
+  };
+
+  const docB: Cartaz = {
+    ...createDocument(),
+    id: 'doc-history-b',
+    product: {
+      name: 'AÇÚCAR UNIÃO',
+      complement: 'REFINADO',
+      unit: '1KG',
+      priceCents: 499,
+      productCode: '4402',
+    },
+  };
+
+  const pathA = 'C:\\Skalee\\Cartazes\\cafe-pilao.skcartaz';
+  const pathAWinPrefix = '\\\\?\\c:/Skalee/Cartazes/cafe-pilao.skcartaz';
+  const pathB = 'C:\\Skalee\\Cartazes\\acucar-uniao.skcartaz';
+
+  // 1) Registro inicial sem caminho e posterior promoção com caminho
+  const v1 = await recordSaveVersion(docA, null, 'manual');
+  assert.ok(v1);
+  // Mesmo conteúdo agora com caminho apenas vincula o caminho sem duplicar
+  const dupWithPath = await recordSaveVersion(docA, pathA, 'manual');
+  assert.equal(dupWithPath, null);
+
+  // 2) Nova versão com preço e modelo alterados
+  const docAEdited: Cartaz = {
+    ...docA,
+    product: { ...docA.product, priceCents: 1590, posterModel: 'destaque' },
+    layout:
+      docA.layout.template === 'imported-psd'
+        ? {
+            ...docA.layout,
+            artwork: { ...docA.layout.artwork, posterModel: 'destaque' },
+          }
+        : docA.layout,
+  };
+  await new Promise(resolve => setTimeout(resolve, 5));
+  const v2 = await recordSaveVersion(docAEdited, pathA, 'autosave');
+  assert.ok(v2);
+
+  // 3) Outro documento não mistura com docA
+  await recordSaveVersion(docB, pathB, 'manual');
+
+  // 4) Consulta usando caminho com prefixo \\?\ e barras invertidas normaliza corretamente
+  const versionsA = await listSaveVersions('different-reopened-id', pathAWinPrefix);
+  assert.equal(versionsA.length, 2);
+  assert.equal(versionsA[0].summary.priceCents, 1590);
+  assert.equal(versionsA[0].reason, 'autosave');
+  assert.equal(versionsA[1].summary.priceCents, 1899);
+  assert.equal(versionsA[1].reason, 'manual');
+
+  // 5) Asset pesado deduplicado (1 único blob para 2 versões + staticBackground/originalPreview idênticos)
+  assert.equal(getInMemoryAssetCountForTests(), 1);
+  assert.equal(
+    versionsA[1].document.layout.template === 'imported-psd'
+      ? versionsA[1].document.layout.artwork.staticBackground
+      : '',
+    heavyBg,
+    'Hidratação deve restaurar staticBackground integralmente'
+  );
+
+  // 6) Diff entre versão antiga (v1) e documento atual (docAEdited)
+  const diffs = diffSaveVersionSummary(versionsA[1], docAEdited);
+  assert.ok(diffs.some(d => d.includes('18,99')), `Esperava diff de preço, recebeu: ${diffs.join(', ')}`);
+  assert.ok(diffs.some(d => d.includes('Oferta')), `Esperava diff de modelo, recebeu: ${diffs.join(', ')}`);
+  assert.deepEqual(diffSaveVersionSummary(versionsA[0], docAEdited), []);
+
+  // 7) Excluir uma versão individual e limpar todo o histórico do documento
+  await deleteSaveVersion(versionsA[0].id);
+  const afterSingleDelete = await listSaveVersions(docA.id, pathA);
+  assert.equal(afterSingleDelete.length, 1);
+
+  await clearDocumentSaveVersions(docA.id, pathA);
+  assert.equal((await listSaveVersions(docA.id, pathA)).length, 0);
+  assert.equal(getInMemoryAssetCountForTests(), 0, 'Limpeza deve coletar assets órfãos');
+  // Doc B continua intacto
+  assert.equal((await listSaveVersions(docB.id, pathB)).length, 1);
+
+  // 8) Limite máximo de 25 versões por documento
+  for (let i = 1; i <= 28; i++) {
+    const nextDoc: Cartaz = {
+      ...docB,
+      product: { ...docB.product, priceCents: 100 + i },
+    };
+    await recordSaveVersion(nextDoc, pathB, 'manual');
+  }
+  const capped = await listSaveVersions(docB.id, pathB);
+  assert.equal(capped.length, 25);
+
+  resetSaveHistoryForTests();
+});
+
+test('SaveHistoryPanel renderiza lista de versões, diffs e ações de restauração sem sair do editor', async () => {
+  const { SaveHistoryPanel } = await import('../src/components/editor/SaveHistoryPanel');
+  const { recordSaveVersion, resetSaveHistoryForTests, listSaveVersions } = await import(
+    '../src/features/cartazes/saveHistory'
+  );
+
+  resetSaveHistoryForTests();
+
+  const docV1: Cartaz = {
+    ...createDocument(),
+    id: 'panel-doc-1',
+    product: {
+      name: 'LEITE INTEGRAL',
+      complement: '1 LITRO',
+      unit: 'UN',
+      priceCents: 449,
+      productCode: '1209',
+    },
+  };
+  const docV2: Cartaz = {
+    ...docV1,
+    product: {
+      ...docV1.product,
+      priceCents: 399,
+    },
+  };
+
+  await recordSaveVersion(docV1, 'C:\\Cartazes\\leite.skcartaz', 'opened');
+  await new Promise(resolve => setTimeout(resolve, 5));
+  await recordSaveVersion(docV2, 'C:\\Cartazes\\leite.skcartaz', 'manual');
+  const versions = await listSaveVersions(docV2.id, 'C:\\Cartazes\\leite.skcartaz');
+
+  const html = renderToStaticMarkup(
+    <SaveHistoryPanel
+      isOpen={true}
+      onClose={() => {}}
+      versions={versions}
+      currentDocument={docV2}
+      activePath="C:\\Cartazes\\leite.skcartaz"
+      dirty={false}
+      onRestoreVersion={() => {}}
+      onDeleteVersion={() => {}}
+      onClearHistory={() => {}}
+      onSaveCurrentNow={() => {}}
+    />
+  );
+
+  assert.match(html, /Histórico de Salvamento/);
+  assert.match(html, /leite\.skcartaz/);
+  assert.match(html, /Salvo manualmente/);
+  assert.match(html, /Ao abrir/);
+  assert.match(html, /Já está no editor/);
+  assert.match(html, /Restaurar esta versão/);
+  assert.match(html, /Preço era R\$ 4,49/);
+
+  resetSaveHistoryForTests();
+});
+
+test('Rotação de camadas: normalização, snap 15°/magnético, bounds rotacionados, hit-test e alça circular', async () => {
+  const {
+    normalizeRotationDeg,
+    snapRotationAngle,
+    clampPartAdjustment,
+    getEffectivePartBounds,
+    isPointInPartBounds,
+    getRotateHandleGeometry,
+    computeGroupRotationAdjustments,
+    computeGroupScaleAdjustments,
+    computeGroupAxisScaleAdjustments,
+  } = await import('../src/components/editor/importedRenderer');
+
+  // Normalização no intervalo (-180, 180] e omissão quando 0
+  assert.equal(normalizeRotationDeg(0), 0);
+  assert.equal(normalizeRotationDeg(-0), 0);
+  assert.equal(normalizeRotationDeg(370), 10);
+  assert.equal(normalizeRotationDeg(-190), 170);
+  assert.equal(normalizeRotationDeg(180), 180);
+  assert.equal(normalizeRotationDeg(-180), 180);
+  assert.equal(normalizeRotationDeg(45.26), 45.3);
+
+  assert.equal('rotation' in clampPartAdjustment({ dx: 0, dy: 0, scale: 1, rotation: 0 }), false);
+  assert.equal(clampPartAdjustment({ dx: 0, dy: 0, scale: 1, rotation: -15 }).rotation, -15);
+  assert.equal(clampPartAdjustment({ dx: 0, dy: 0, scale: 1, rotation: 375 }).rotation, 15);
+
+  // Snap com Shift (15°) e imã em 0° / ±90° / 180° (desativável com Alt)
+  assert.deepEqual(snapRotationAngle(14, { snap15: true }), { angle: 15, snappedToCardinal: false });
+  assert.deepEqual(snapRotationAngle(-88, { snap15: true }), { angle: -90, snappedToCardinal: true });
+  assert.deepEqual(snapRotationAngle(1.8), { angle: 0, snappedToCardinal: true });
+  assert.deepEqual(snapRotationAngle(88.2), { angle: 90, snappedToCardinal: true });
+  assert.deepEqual(snapRotationAngle(1.8, { disableMagnetic: true }), { angle: 1.8, snappedToCardinal: false });
+
+  // Bounds AABB rotacionados (retângulo 200x100 girado 90° vira 100x200 ao redor do centro 500, 500)
+  const rectPart = {
+    role: 'title' as const,
+    layerId: 'layer-title',
+    bounds: { left: 400, top: 450, right: 600, bottom: 550 },
+    color: '#000000',
+    adjustments: { dx: 0, dy: 0, scale: 1, rotation: 90 },
+  };
+  const rotatedBounds = getEffectivePartBounds(rectPart);
+  assert.ok(Math.abs(rotatedBounds.left - 450) <= 1, `left esperado ~450, recebeu ${rotatedBounds.left}`);
+  assert.ok(Math.abs(rotatedBounds.right - 550) <= 1, `right esperado ~550, recebeu ${rotatedBounds.right}`);
+  assert.ok(Math.abs(rotatedBounds.top - 400) <= 1, `top esperado ~400, recebeu ${rotatedBounds.top}`);
+  assert.ok(Math.abs(rotatedBounds.bottom - 600) <= 1, `bottom esperado ~600, recebeu ${rotatedBounds.bottom}`);
+
+  // Hit-test no sistema rotacionado: ponto (500, 415) está DENTRO após girar 90°, enquanto (415, 500) fica FORA
+  assert.equal(isPointInPartBounds({ x: 500, y: 415 }, rectPart, 0), true);
+  assert.equal(isPointInPartBounds({ x: 415, y: 500 }, rectPart, 0), false);
+
+  // Alça circular de rotação prefere base e inverte para o topo quando encosta na borda inferior
+  const geomNormal = getRotateHandleGeometry({ left: 300, top: 300, right: 700, bottom: 500 }, 1000, 1400);
+  assert.equal(geomNormal.placement, 'bottom');
+  assert.ok(geomNormal.knobY > 500);
+  const geomNearBottom = getRotateHandleGeometry({ left: 300, top: 1180, right: 700, bottom: 1385 }, 1000, 1400);
+  assert.equal(geomNearBottom.placement, 'top');
+  assert.ok(geomNearBottom.knobY < 1180);
+
+  // Rotação individual e em grupo (órbita em torno do pivô) + preservação da rotação ao redimensionar grupo
+  const p1 = {
+    role: 'whole' as const,
+    layerId: 'p1',
+    bounds: { left: 100, top: 450, right: 200, bottom: 550 }, // centro (150, 500)
+    color: '#000000',
+    adjustments: { dx: 0, dy: 0, scale: 1, rotation: 0 },
+  };
+  const p2 = {
+    role: 'fraction' as const,
+    layerId: 'p2',
+    bounds: { left: 300, top: 450, right: 400, bottom: 550 }, // centro (350, 500)
+    color: '#000000',
+    adjustments: { dx: 0, dy: 0, scale: 1, rotation: 10 },
+  };
+  const singleRot = computeGroupRotationAdjustments([p1], { 'whole:p1': clampPartAdjustment(p1.adjustments) }, 150, 500, -30);
+  assert.equal(singleRot['whole:p1']?.rotation, -30);
+  assert.equal(singleRot['whole:p1']?.dx, 0);
+  assert.equal(singleRot['whole:p1']?.dy, 0);
+
+  // Grupo girado +90° ao redor do pivô (250, 500): (150, 500) -> (250, 400), (350, 500) -> (250, 600)
+  const initMap = {
+    'whole:p1': clampPartAdjustment(p1.adjustments),
+    'fraction:p2': clampPartAdjustment(p2.adjustments),
+  };
+  const groupRot = computeGroupRotationAdjustments([p1, p2], initMap, 250, 500, 90);
+  assert.equal(groupRot['whole:p1']?.dx, 100);
+  assert.equal(groupRot['whole:p1']?.dy, -100);
+  assert.equal(groupRot['whole:p1']?.rotation, 90);
+  assert.equal(groupRot['fraction:p2']?.dx, -100);
+  assert.equal(groupRot['fraction:p2']?.dy, 100);
+  assert.equal(groupRot['fraction:p2']?.rotation, 100);
+
+  // Escala em grupo preserva a rotação existente
+  const scaledGroup = computeGroupScaleAdjustments(
+    [p1, p2],
+    {
+      'whole:p1': clampPartAdjustment(groupRot['whole:p1']),
+      'fraction:p2': clampPartAdjustment(groupRot['fraction:p2']),
+    },
+    250,
+    500,
+    1.2
+  );
+  assert.equal(scaledGroup['whole:p1']?.rotation, 90);
+  assert.equal(scaledGroup['fraction:p2']?.rotation, 100);
+
+  const axisScaledGroup = computeGroupAxisScaleAdjustments(
+    [p1, p2],
+    {
+      'whole:p1': clampPartAdjustment(groupRot['whole:p1']),
+      'fraction:p2': clampPartAdjustment(groupRot['fraction:p2']),
+    },
+    250,
+    500,
+    1.1,
+    0.9
+  );
+  assert.equal(axisScaledGroup['whole:p1']?.rotation, 90);
+  assert.equal(axisScaledGroup['fraction:p2']?.rotation, 100);
+});
+
+test('Rotação de camadas: persiste em applyPartAdjustmentToDocument, exportação direta de PSD (idempotente) e UI do editor', async () => {
+  const { applyPartAdjustmentToDocument } = await import('../src/hooks/useCartaz');
+  const { extractLayerAdjustmentsFromArtwork, applyPartAdjustmentToPsdLayer } = await import(
+    '../src/features/scantech/directExport'
+  );
+
+  // 1) Persistência no documento e remoção ao zerar
+  const doc = createDocument();
+  doc.layout = {
+    template: 'imported-psd',
+    paper: 'A6',
+    orientation: 'portrait',
+    artwork: importedArtwork(),
+  };
+  const wholePart = doc.layout.artwork.priceParts.find(p => p.role === 'whole')!;
+  const partKey = `${wholePart.role}:${wholePart.layerId}`;
+
+  const rotatedDoc = applyPartAdjustmentToDocument(doc, partKey, { dx: 0, dy: 0, scale: 1, rotation: -15 });
+  assert.equal(rotatedDoc.layout.template, 'imported-psd');
+  if (rotatedDoc.layout.template !== 'imported-psd') throw new Error('Esperava imported-psd');
+  const updatedWhole = rotatedDoc.layout.artwork.priceParts.find(p => p.role === 'whole')!;
+  assert.equal(updatedWhole.adjustments?.rotation, -15);
+
+  const resetDoc = applyPartAdjustmentToDocument(rotatedDoc, partKey, { dx: 0, dy: 0, scale: 1, rotation: 0 });
+  if (resetDoc.layout.template !== 'imported-psd') throw new Error('Esperava imported-psd');
+  assert.equal(resetDoc.layout.artwork.priceParts.find(p => p.role === 'whole')?.adjustments, undefined);
+
+  // 2) Extração e aplicação idempotente na matriz afim do PSD
+  const specs = extractLayerAdjustmentsFromArtwork(rotatedDoc.layout.artwork);
+  const wholeSpec = specs[wholePart.layerId!];
+  assert.ok(wholeSpec, 'Esperava spec de ajuste extraído para camada rotacionada');
+  assert.equal(wholeSpec.rotation, -15);
+
+  const origTransform: [number, number, number, number, number, number] = [2, 0, 0, 2, 300, 700];
+  const psdLayer: any = {
+    name: '2',
+    left: 200,
+    top: 600,
+    right: 400,
+    bottom: 800,
+    text: {
+      text: '2',
+      transform: [...origTransform],
+      style: { fontSize: 100 },
+    },
+  };
+  const specWithTransform = {
+    ...wholeSpec,
+    rotation: 90,
+    origBounds: { left: 200, top: 600, right: 400, bottom: 800 },
+    origTransform,
+  };
+
+  assert.equal(applyPartAdjustmentToPsdLayer(psdLayer, specWithTransform, false), true);
+  const firstPass = [...psdLayer.text.transform];
+  // 90° aplicado em [2, 0, 0, 2, 300, 700] -> [0, 2, -2, 0, 300, 700]
+  assert.ok(Math.abs(firstPass[0] - 0) < 0.001);
+  assert.ok(Math.abs(firstPass[1] - 2) < 0.001);
+  assert.ok(Math.abs(firstPass[2] - -2) < 0.001);
+  assert.ok(Math.abs(firstPass[3] - 0) < 0.001);
+  assert.ok(Math.abs(firstPass[4] - 300) < 0.001);
+  assert.ok(Math.abs(firstPass[5] - 700) < 0.001);
+
+  // Idempotência: chamar novamente com o mesmo spec mantém exatamente a mesma matriz
+  applyPartAdjustmentToPsdLayer(psdLayer, specWithTransform, false);
+  for (let i = 0; i < 6; i++) {
+    assert.ok(Math.abs(psdLayer.text.transform[i] - firstPass[i]) < 0.001);
+  }
+
+  // 3) Presença do controle numérico Rot (°) no App.tsx e modo rotate no PosterView.tsx
+  const appSrc = readFileSync('src/App.tsx', 'utf8');
+  const posterViewSrc = readFileSync('src/components/editor/PosterView.tsx', 'utf8');
+  assert.match(appSrc, /<span>Rot<\/span>/);
+  assert.match(appSrc, /computeGroupRotationAdjustments/);
+  assert.match(posterViewSrc, /mode:\s*'rotate'/);
+  assert.match(posterViewSrc, /getRotateHandleGeometry/);
+});
+
+test('Valores com caixa: composeStatic aplica dropShadow nas camadas nativas da caixa e drawBoxPriceSection desenha sombra sólida em coordenadas da arte', async () => {
+  // 1) Verifica que composeStatic (em buildArtwork) aplica dropShadow ao renderizar camadas nativas de preço da caixa
+  const shadowCalls: Array<{
+    shadowColor: string;
+    shadowOffsetX: number;
+    shadowOffsetY: number;
+    shadowBlur: number;
+    kind: 'image' | 'rect' | 'text';
+  }> = [];
+
+  const origCreateElement = document.createElement.bind(document);
+  (document as any).createElement = () => {
+      const state = {
+        fillStyle: '#000000',
+        shadowColor: 'transparent',
+        shadowOffsetX: 0,
+        shadowOffsetY: 0,
+        shadowBlur: 0,
+        globalAlpha: 1,
+        globalCompositeOperation: 'source-over',
+      };
+      const stack: Array<typeof state> = [];
+      return {
+        width: 0,
+        height: 0,
+        getContext: () => ({
+          get fillStyle() { return state.fillStyle; },
+          set fillStyle(v: string) { state.fillStyle = v; },
+          get shadowColor() { return state.shadowColor; },
+          set shadowColor(v: string) { state.shadowColor = v; },
+          get shadowOffsetX() { return state.shadowOffsetX; },
+          set shadowOffsetX(v: number) { state.shadowOffsetX = v; },
+          get shadowOffsetY() { return state.shadowOffsetY; },
+          set shadowOffsetY(v: number) { state.shadowOffsetY = v; },
+          get shadowBlur() { return state.shadowBlur; },
+          set shadowBlur(v: number) { state.shadowBlur = v; },
+          get globalAlpha() { return state.globalAlpha; },
+          set globalAlpha(v: number) { state.globalAlpha = v; },
+          get globalCompositeOperation() { return state.globalCompositeOperation; },
+          set globalCompositeOperation(v: string) { state.globalCompositeOperation = v; },
+          save() { stack.push({ ...state }); },
+          restore() {
+            const prev = stack.pop();
+            if (prev) Object.assign(state, prev);
+          },
+          fillRect() {
+            if (state.shadowOffsetX !== 0 || state.shadowOffsetY !== 0) {
+              shadowCalls.push({
+                shadowColor: state.shadowColor,
+                shadowOffsetX: state.shadowOffsetX,
+                shadowOffsetY: state.shadowOffsetY,
+                shadowBlur: state.shadowBlur,
+                kind: 'rect',
+              });
+            }
+          },
+          drawImage() {
+            if (state.shadowOffsetX !== 0 || state.shadowOffsetY !== 0) {
+              shadowCalls.push({
+                shadowColor: state.shadowColor,
+                shadowOffsetX: state.shadowOffsetX,
+                shadowOffsetY: state.shadowOffsetY,
+                shadowBlur: state.shadowBlur,
+                kind: 'image',
+              });
+            }
+          },
+          transform() {},
+          strokeText() {},
+          fillText() {
+            if (state.shadowOffsetX !== 0 || state.shadowOffsetY !== 0) {
+              shadowCalls.push({
+                shadowColor: state.shadowColor,
+                shadowOffsetX: state.shadowOffsetX,
+                shadowOffsetY: state.shadowOffsetY,
+                shadowBlur: state.shadowBlur,
+                kind: 'text',
+              });
+            }
+          },
+        }),
+        toDataURL: () => pixel,
+      };
+  };
+
+  try {
+    const unitWholeLayer: any = {
+      name: '3',
+      left: 150,
+      top: 500,
+      right: 450,
+      bottom: 900,
+      text: { text: '3', style: { font: { name: 'Zullia' }, fontSize: 180, fillColor: { r: 215, g: 37, b: 2 } } },
+    };
+    const unitFracLayer: any = {
+      name: '49',
+      left: 500,
+      top: 520,
+      right: 780,
+      bottom: 720,
+      text: { text: '49', style: { font: { name: 'Zullia' }, fontSize: 90, fillColor: { r: 215, g: 37, b: 2 } } },
+    };
+    const boxWholeLayer: any = {
+      name: '52',
+      left: 520,
+      top: 1050,
+      right: 680,
+      bottom: 1200,
+      canvas: { width: 160, height: 150 },
+      effects: {
+        dropShadow: [
+          { enabled: true, angle: 120, distance: { value: 9, units: 'Pixels' }, size: { value: 2, units: 'Pixels' }, opacity: 1, color: { r: 0, g: 0, b: 0 } },
+        ],
+      },
+      text: { text: '52', style: { font: { name: 'Zullia' }, fontSize: 70, fillColor: { r: 215, g: 37, b: 2 } } },
+    };
+    const boxBarLayer: any = {
+      name: 'Rectangle 3 cópia 2',
+      left: 700,
+      top: 1130,
+      right: 810,
+      bottom: 1142,
+      vectorFill: { type: 'color', color: { r: 215, g: 37, b: 2 } },
+      effects: {
+        dropShadow: [
+          { enabled: true, angle: 120, distance: { value: 6, units: 'Pixels' }, size: { value: 2, units: 'Pixels' }, opacity: 1, color: { r: 0, g: 0, b: 0 } },
+        ],
+      },
+    };
+    const analysis: PsdAnalysis = {
+      fileName: 'cerveja_caixa.psd',
+      hash: 'c'.repeat(64),
+      width: 900,
+      height: 1260,
+      resolutionPpi: 150,
+      originalPreview: pixel,
+      layers: [
+        { id: '0', name: '3', type: 'text', visible: true, depth: 0, text: '3', font: 'Zullia', bounds: { left: 150, top: 500, right: 450, bottom: 900 } },
+        { id: '1', name: '49', type: 'text', visible: true, depth: 0, text: '49', font: 'Zullia', bounds: { left: 500, top: 520, right: 780, bottom: 720 } },
+        { id: '2', name: '52', type: 'text', visible: true, depth: 0, text: '52', font: 'Zullia', bounds: { left: 520, top: 1050, right: 680, bottom: 1200 } },
+        { id: '3', name: 'Rectangle 3 cópia 2', type: 'vector', visible: true, depth: 0, bounds: { left: 700, top: 1130, right: 810, bottom: 1142 } },
+      ],
+      suggested: { whole: '0', fraction: '1' },
+      metadata: { name: 'CERVEJA', complement: '', unit: 'UN', price: '3,49', validityText: '' },
+      warnings: [],
+      psd: { width: 900, height: 1260, children: [unitWholeLayer, unitFracLayer, boxWholeLayer, boxBarLayer] } as any,
+      runtime: new Map([
+        ['0', unitWholeLayer],
+        ['1', unitFracLayer],
+        ['2', boxWholeLayer],
+        ['3', boxBarLayer],
+      ]),
+    };
+
+    buildArtwork(analysis, { whole: '0', fraction: '1' }, {});
+    const imageShadow = shadowCalls.find(c => c.kind === 'image');
+    const rectShadow = shadowCalls.find(c => c.kind === 'rect');
+    assert.ok(imageShadow, 'Camada nativa de valor da caixa (52) deve receber dropShadow em composeStatic');
+    assert.equal(imageShadow.shadowColor, '#000000');
+    assert.ok(imageShadow.shadowOffsetX > 3 && imageShadow.shadowOffsetY > 6);
+    assert.ok(rectShadow, 'Traço vermelho da caixa (Rectangle 3 cópia 2) deve receber dropShadow em composeStatic');
+    assert.equal(rectShadow.shadowColor, '#000000');
+  } finally {
+    (document as any).createElement = origCreateElement;
+  }
+
+  // 2) Verifica que drawBoxPriceSection (caixa dinâmica em drawImported) desenha Pass 1 sombra sólida (#000000) + Pass 2 frente
+  const fillTextCalls: Array<{ text: string; x: number; y: number; fillStyle: string }> = [];
+  const fillRectCalls: Array<{ x: number; y: number; w: number; h: number; fillStyle: string }> = [];
+  const origImage = (globalThis as any).Image;
+  (globalThis as any).Image = class FakeImage {
+    onload: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    set src(_v: string) {
+      queueMicrotask(() => this.onload?.());
+    }
+  };
+  try {
+    const state = { fillStyle: '#000000' };
+    const stack: Array<typeof state> = [];
+    const mockCanvas: any = {
+      width: 900,
+      height: 1260,
+      classList: { add() {} },
+      getContext: () => ({
+        get fillStyle() { return state.fillStyle; },
+        set fillStyle(v: string) { state.fillStyle = v; },
+        save() { stack.push({ ...state }); },
+        restore() {
+          const prev = stack.pop();
+          if (prev) Object.assign(state, prev);
+        },
+        translate() {},
+        scale() {},
+        transform() {},
+        rotate() {},
+        drawImage() {},
+        strokeText() {},
+        measureText(t: string) { return { width: t.length * 42 }; },
+        fillRect(x: number, y: number, w: number, h: number) {
+          fillRectCalls.push({ x, y, w, h, fillStyle: state.fillStyle });
+        },
+        fillText(text: string, x: number, y: number) {
+          fillTextCalls.push({ text, x, y, fillStyle: state.fillStyle });
+        },
+      }),
+    };
+
+    const art = importedArtwork();
+    await drawImported(mockCanvas, art, '3,49', 900, 1260, '', {
+      hasBoxPrice: true,
+      boxQuantity: 15,
+      boxUnitLabel: 'UND.',
+      boxPrice: '52,35',
+    });
+
+    const boxWholeDraws = fillTextCalls.filter(c => c.text === '52');
+    assert.equal(boxWholeDraws.length, 2, 'Inteiro da caixa (52) deve ter Pass 1 sombra + Pass 2 preenchimento');
+    assert.equal(boxWholeDraws[0].fillStyle, '#000000');
+    assert.ok(boxWholeDraws[0].x > boxWholeDraws[1].x && boxWholeDraws[0].y > boxWholeDraws[1].y);
+
+    const boxFracDraws = fillTextCalls.filter(c => c.text === '35');
+    assert.equal(boxFracDraws.length, 2, 'Centavos da caixa (35) deve ter Pass 1 sombra + Pass 2 preenchimento');
+    assert.equal(boxFracDraws[0].fillStyle, '#000000');
+    assert.ok(boxFracDraws[0].x > boxFracDraws[1].x && boxFracDraws[0].y > boxFracDraws[1].y);
+
+    // Traço sublinhado dos centavos da caixa: Pass 1 sombra (#000000) deslocada + Pass 2 barra colorida
+    const shadowRuleIdx = fillRectCalls.findIndex((r, idx) => {
+      const next = fillRectCalls[idx + 1];
+      return (
+        next &&
+        r.fillStyle === '#000000' &&
+        next.fillStyle !== '#000000' &&
+        Math.abs(r.w - next.w) < 0.01 &&
+        Math.abs(r.h - next.h) < 0.01 &&
+        r.x > next.x &&
+        r.y > next.y
+      );
+    });
+    assert.ok(shadowRuleIdx >= 0, 'Traço sublinhado dos centavos da caixa deve ter sombra sólida deslocada');
+  } finally {
+    (globalThis as any).Image = origImage;
+  }
+});
+
+test('Salvar Como: sugere nome começando pela descrição do produto/PSD e deixa o F7 por último', async () => {
+  const { buildSuggestedSaveFileName } = await import('../src/hooks/useCartaz');
+
+  // 1) Categoria específica + Nome + Complemento + F7 -> descrição na frente, F7 por último
+  const docCerveja = createDocument();
+  docCerveja.product = {
+    category: 'CERVEJA',
+    name: 'ANTARCTICA',
+    complement: 'ORIGINAL / LATA - 269ML',
+    unit: 'UN',
+    priceCents: 349,
+    productCode: '48113',
+  };
+  assert.equal(
+    buildSuggestedSaveFileName(docCerveja),
+    'cerveja-antarctica-original-lata-269ml-48113.psd'
+  );
+
+  // 2) Não duplica categoria quando o nome já começa com ela
+  const docDupCat = createDocument();
+  docDupCat.product = {
+    category: 'CERVEJA',
+    name: 'CERVEJA PETRA',
+    complement: 'PURO MALTE',
+    unit: 'UN',
+    priceCents: 269,
+    productCode: '15020',
+  };
+  assert.equal(buildSuggestedSaveFileName(docDupCat), 'cerveja-petra-puro-malte-15020.psd');
+
+  // 3) Ignora categoria genérica padrão de template e mantém F7 no final
+  const docGenerica = createDocument();
+  docGenerica.product = {
+    category: 'MERCEARIA',
+    name: 'ARROZ TIO JOÃO',
+    complement: 'TIPO 1 5KG',
+    unit: 'PCT',
+    priceCents: 1990,
+    productCode: '0038340',
+  };
+  assert.equal(buildSuggestedSaveFileName(docGenerica), 'arroz-tio-joao-tipo-1-5kg-0038340.psd');
+
+  // 4) Sem F7 gera apenas a descrição limpa do produto
+  const docSemF7 = createDocument();
+  docSemF7.product = {
+    category: 'LINGUIÇA',
+    name: 'SADIA SUINA',
+    complement: '',
+    unit: 'KG',
+    priceCents: 1599,
+    productCode: null,
+  };
+  assert.equal(buildSuggestedSaveFileName(docSemF7), 'linguica-sadia-suina.psd');
+});
 
 

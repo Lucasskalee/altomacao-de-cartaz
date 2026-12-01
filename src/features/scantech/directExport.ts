@@ -1020,13 +1020,22 @@ export type PsdLayerAdjustmentSpec = {
   scale: number;
   scaleX?: number;
   scaleY?: number;
+  rotation?: number;
   origBounds?: { left: number; top: number; right: number; bottom: number };
   origTransform?: [number, number, number, number, number, number];
 };
 
+function normalizePsdRotationDeg(raw?: number | null): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return 0;
+  let deg = ((raw % 360) + 360) % 360;
+  if (deg > 180) deg -= 360;
+  const rounded = Math.round(deg * 10) / 10;
+  return Object.is(rounded, -0) || Math.abs(rounded) < 0.05 ? 0 : rounded;
+}
+
 /**
- * Extracts non-identity per-layer visual adjustments (dx, dy, scale, scaleX, scaleY) from a Cartaz artwork
- * so PSD exports preserve every manual layer move/resize/stretch done in the editor.
+ * Extracts non-identity per-layer visual adjustments (dx, dy, scale, scaleX, scaleY, rotation) from a Cartaz artwork
+ * so PSD exports preserve every manual layer move/resize/stretch/rotation done in the editor.
  */
 export function extractLayerAdjustmentsFromArtwork(
   artwork?: ImportedArtwork | null
@@ -1050,12 +1059,14 @@ export function extractLayerAdjustmentsFromArtwork(
       : 1;
     const scaleX = Number(Math.max(0.3, Math.min(2.5, rawScaleX)).toFixed(2));
     const scaleY = Number(Math.max(0.3, Math.min(2.5, rawScaleY)).toFixed(2));
+    const rotation = normalizePsdRotationDeg(part.adjustments.rotation);
     if (
       dx === 0 &&
       dy === 0 &&
       Math.abs(scale - 1) < 0.001 &&
       Math.abs(scaleX - 1) < 0.001 &&
-      Math.abs(scaleY - 1) < 0.001
+      Math.abs(scaleY - 1) < 0.001 &&
+      rotation === 0
     ) {
       continue;
     }
@@ -1066,6 +1077,7 @@ export function extractLayerAdjustmentsFromArtwork(
       scale,
       ...(scaleX !== 1 ? { scaleX } : {}),
       ...(scaleY !== 1 ? { scaleY } : {}),
+      ...(rotation !== 0 ? { rotation } : {}),
       origBounds: part.bounds ? { ...part.bounds } : undefined,
       origTransform:
         Array.isArray(part.transform) && part.transform.length === 6
@@ -1077,7 +1089,7 @@ export function extractLayerAdjustmentsFromArtwork(
 }
 
 /**
- * Applies a user's manual layer adjustment (dx, dy, scale) to a Photoshop layer
+ * Applies a user's manual layer adjustment (dx, dy, scale, scaleX, scaleY, rotation) to a Photoshop layer
  * (text transform, fontSize fallback, bounds, and vectorMask knots) idempotently.
  */
 export function applyPartAdjustmentToPsdLayer(
@@ -1094,14 +1106,20 @@ export function applyPartAdjustmentToPsdLayer(
   const scaleY = Number(Math.max(0.3, Math.min(2.5, rawScaleY)).toFixed(2));
   const totalScaleX = Number(Math.max(0.25, Math.min(3.0, scale * scaleX)).toFixed(3));
   const totalScaleY = Number(Math.max(0.25, Math.min(3.0, scale * scaleY)).toFixed(3));
+  const rotation = normalizePsdRotationDeg(adj.rotation);
   if (
     dx === 0 &&
     dy === 0 &&
     Math.abs(totalScaleX - 1) < 0.001 &&
-    Math.abs(totalScaleY - 1) < 0.001
+    Math.abs(totalScaleY - 1) < 0.001 &&
+    rotation === 0
   ) {
     return false;
   }
+
+  const rad = (rotation * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
 
   const hasBounds =
     typeof layer.left === 'number' &&
@@ -1132,46 +1150,71 @@ export function applyPartAdjustmentToPsdLayer(
 
   if (layer.text?.transform && layer.text.transform.length === 6) {
     const [a, b, c, d, tx, ty] = layer.text.transform;
-    if (adj.origTransform && adj.origTransform.length === 6) {
-      const origScaleX = Math.hypot(adj.origTransform[0], adj.origTransform[1]);
-      const curScaleX = Math.hypot(a, b);
-      const origScaleY = Math.hypot(adj.origTransform[2], adj.origTransform[3]);
-      const curScaleY = Math.hypot(c, d);
-      if (origScaleX > 0.0001 && curScaleX > 0.0001) {
-        effectiveScaleX = (origScaleX * totalScaleX) / curScaleX;
+    if (rotation !== 0 && adj.origTransform && adj.origTransform.length === 6 && !isAutoAdjustedWhole) {
+      const [a0, b0, c0, d0, tx0, ty0] = adj.origTransform;
+      const nextA = cos * totalScaleX * a0 - sin * totalScaleY * b0;
+      const nextB = sin * totalScaleX * a0 + cos * totalScaleY * b0;
+      const nextC = cos * totalScaleX * c0 - sin * totalScaleY * d0;
+      const nextD = sin * totalScaleX * c0 + cos * totalScaleY * d0;
+      const ux = (tx0 - origCx) * totalScaleX;
+      const uy = (ty0 - origCy) * totalScaleY;
+      const nextTx = origCx + dx + ux * cos - uy * sin;
+      const nextTy = origCy + dy + ux * sin + uy * cos;
+      layer.text.transform = [nextA, nextB, nextC, nextD, nextTx, nextTy];
+    } else {
+      if (adj.origTransform && adj.origTransform.length === 6) {
+        const origScaleX = Math.hypot(adj.origTransform[0], adj.origTransform[1]);
+        const curScaleX = Math.hypot(a, b);
+        const origScaleY = Math.hypot(adj.origTransform[2], adj.origTransform[3]);
+        const curScaleY = Math.hypot(c, d);
+        if (origScaleX > 0.0001 && curScaleX > 0.0001) {
+          effectiveScaleX = (origScaleX * totalScaleX) / curScaleX;
+        }
+        if (origScaleY > 0.0001 && curScaleY > 0.0001) {
+          effectiveScaleY = (origScaleY * totalScaleY) / curScaleY;
+        }
+        if (!isAutoAdjustedWhole) {
+          const targetTx = origCx + (adj.origTransform[4] - origCx) * totalScaleX + dx;
+          const targetTy = origCy + (adj.origTransform[5] - origCy) * totalScaleY + dy;
+          deltaDx = targetTx - tx;
+          deltaDy = targetTy - ty;
+          pivotX = tx;
+          pivotY = ty;
+        } else {
+          const curCx = hasBounds ? (layer.left! + layer.right!) / 2 : tx;
+          const curCy = hasBounds ? (layer.top! + layer.bottom!) / 2 : ty;
+          pivotX = curCx;
+          pivotY = curCy;
+          const expectedTy = origCy + (adj.origTransform[5] - origCy) * totalScaleY + dy;
+          deltaDy = expectedTy - ty;
+        }
+      } else if (hasBounds) {
+        pivotX = (layer.left! + layer.right!) / 2;
+        pivotY = (layer.top! + layer.bottom!) / 2;
       }
-      if (origScaleY > 0.0001 && curScaleY > 0.0001) {
-        effectiveScaleY = (origScaleY * totalScaleY) / curScaleY;
-      }
-      if (!isAutoAdjustedWhole) {
-        const targetTx = origCx + (adj.origTransform[4] - origCx) * totalScaleX + dx;
-        const targetTy = origCy + (adj.origTransform[5] - origCy) * totalScaleY + dy;
-        deltaDx = targetTx - tx;
-        deltaDy = targetTy - ty;
-        pivotX = tx;
-        pivotY = ty;
-      } else {
-        const curCx = hasBounds ? (layer.left! + layer.right!) / 2 : tx;
-        const curCy = hasBounds ? (layer.top! + layer.bottom!) / 2 : ty;
-        pivotX = curCx;
-        pivotY = curCy;
-        const expectedTy = origCy + (adj.origTransform[5] - origCy) * totalScaleY + dy;
-        deltaDy = expectedTy - ty;
-      }
-    } else if (hasBounds) {
-      pivotX = (layer.left! + layer.right!) / 2;
-      pivotY = (layer.top! + layer.bottom!) / 2;
-    }
 
-    const nextA = a * effectiveScaleX;
-    const nextB = b * effectiveScaleX;
-    const nextC = c * effectiveScaleY;
-    const nextD = d * effectiveScaleY;
-    const nextTx = isAutoAdjustedWhole
-      ? pivotX + (tx - pivotX) * effectiveScaleX + deltaDx
-      : tx + deltaDx;
-    const nextTy = ty + deltaDy;
-    layer.text.transform = [nextA, nextB, nextC, nextD, nextTx, nextTy];
+      const scaledA = a * effectiveScaleX;
+      const scaledB = b * effectiveScaleX;
+      const scaledC = c * effectiveScaleY;
+      const scaledD = d * effectiveScaleY;
+      const nextA = rotation !== 0 ? cos * scaledA - sin * scaledB : scaledA;
+      const nextB = rotation !== 0 ? sin * scaledA + cos * scaledB : scaledB;
+      const nextC = rotation !== 0 ? cos * scaledC - sin * scaledD : scaledC;
+      const nextD = rotation !== 0 ? sin * scaledC + cos * scaledD : scaledD;
+      const baseNextTx = isAutoAdjustedWhole
+        ? pivotX + (tx - pivotX) * effectiveScaleX + deltaDx
+        : tx + deltaDx;
+      const baseNextTy = ty + deltaDy;
+      let nextTx = baseNextTx;
+      let nextTy = baseNextTy;
+      if (rotation !== 0) {
+        const rx = baseNextTx - (pivotX + deltaDx);
+        const ry = baseNextTy - (pivotY + deltaDy);
+        nextTx = pivotX + deltaDx + rx * cos - ry * sin;
+        nextTy = pivotY + deltaDy + rx * sin + ry * cos;
+      }
+      layer.text.transform = [nextA, nextB, nextC, nextD, nextTx, nextTy];
+    }
   } else if (layer.text?.style?.fontSize) {
     const nextSize = Math.max(4, Math.round(layer.text.style.fontSize * effectiveScaleY));
     layer.text.style.fontSize = nextSize;
@@ -1204,12 +1247,16 @@ export function applyPartAdjustmentToPsdLayer(
   if (hasBounds) {
     const curCx = (layer.left! + layer.right!) / 2;
     const curCy = (layer.top! + layer.bottom!) / 2;
-    const targetHalfW = origBounds && !isAutoAdjustedWhole
+    const rawHalfW = origBounds && !isAutoAdjustedWhole
       ? ((origBounds.right - origBounds.left) / 2) * totalScaleX
       : ((layer.right! - layer.left!) / 2) * effectiveScaleX;
-    const targetHalfH = origBounds
+    const rawHalfH = origBounds
       ? ((origBounds.bottom - origBounds.top) / 2) * totalScaleY
       : ((layer.bottom! - layer.top!) / 2) * effectiveScaleY;
+    const absCos = Math.abs(cos);
+    const absSin = Math.abs(sin);
+    const targetHalfW = rotation !== 0 ? rawHalfW * absCos + rawHalfH * absSin : rawHalfW;
+    const targetHalfH = rotation !== 0 ? rawHalfW * absSin + rawHalfH * absCos : rawHalfH;
     const nextCx = origBounds && !isAutoAdjustedWhole ? origCx + dx : curCx + deltaDx;
     const nextCy = origBounds ? origCy + dy : curCy + deltaDy;
     layer.left = Math.round(nextCx - targetHalfW);
@@ -1872,6 +1919,19 @@ function scaleAndCenterPriceLayer(
           cloned.text.transform[3] *= scaleY;
           cloned.text.transform[4] *= scaleX;
           cloned.text.transform[5] *= scaleY;
+        }
+
+        // Escala proporcionalmente distância e tamanho da sombra projetada das camadas da caixa
+        const avgBoxScale = (scaleX + scaleY) / 2;
+        if (cloned.effects?.dropShadow && Math.abs(avgBoxScale - 1) > 0.02) {
+          for (const ds of cloned.effects.dropShadow) {
+            if (ds.distance && typeof ds.distance.value === 'number') {
+              ds.distance.value = Math.max(1, Math.round(ds.distance.value * avgBoxScale));
+            }
+            if (ds.size && typeof ds.size.value === 'number') {
+              ds.size.value = Math.max(0, Math.round(ds.size.value * avgBoxScale));
+            }
+          }
         }
 
         // Escala knots do vectorMask para o canvas destino

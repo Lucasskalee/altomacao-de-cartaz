@@ -5,6 +5,7 @@ import { formatCentsBr, posterFromDocument } from '../cartazes/presentation';
 import { priceToCents } from '../cartazes/validation';
 import { sanitizePrice, type Poster } from '../../components/editor/PosterView';
 import { hasInvertedPsdPriceParts, importedPriceWarning } from '../../components/editor/importedRenderer';
+import { getPosterModel } from '../psd/templateService';
 import type { ScannedPsdEntry } from '../scantech/types';
 import type { ColumnMapping, ExcelExtractionResult } from './excel';
 import type {
@@ -12,6 +13,7 @@ import type {
   CampaignItemPsdSuggestion,
   CampaignMatchView,
   CampaignPosterState,
+  ExcelImportMode,
   OfferCampaign,
   PrintStatus,
   PsdBatchConfirmationItem,
@@ -66,7 +68,46 @@ function uniquePosterStates(posters: CampaignPosterState[]): CampaignPosterState
   });
 }
 
-export function createCampaign(name: string, campaignDate: string): OfferCampaign {
+const VENCIMENTO_FOLDER_RE = /(?:^|[\\/])vencimentos?(?:[\\/]|$)/i;
+
+/**
+ * Identifica se um cartaz da biblioteca é de Vencimento (por modelo/camadas ou pasta Vencimentos).
+ * Cartazes de Vencimento nunca entram automaticamente em Pastas de Ofertas.
+ */
+export function isVencimentoCartaz(item: IndexedCartaz): boolean {
+  if (VENCIMENTO_FOLDER_RE.test(item.path)) return true;
+  return getPosterModel(item.document) === 'vencimento';
+}
+
+/**
+ * Identifica se um cartaz da biblioteca é de Caixa Fechada / Fardo.
+ * Cartazes de Caixa só entram automaticamente em Pastas de Ofertas quando o operador permitir.
+ */
+export function isCaixaCartaz(item: IndexedCartaz): boolean {
+  if (isVencimentoCartaz(item)) return false;
+  return getPosterModel(item.document) === 'caixa' || Boolean(item.document.product.hasBoxPrice);
+}
+
+/**
+ * Determina se um cartaz da biblioteca pode ser vinculado automaticamente a uma Pasta de Ofertas.
+ * - Vencimento: nunca entra automaticamente.
+ * - Caixa: só entra quando `includeBoxPosters` estiver explicitamente ativado.
+ * - Demais modelos (Oferta / Destaque unitário): elegíveis por padrão.
+ */
+export function isEligibleForOfferAutoLink(
+  item: IndexedCartaz,
+  options?: { includeBoxPosters?: boolean }
+): boolean {
+  if (isVencimentoCartaz(item)) return false;
+  if (isCaixaCartaz(item)) return Boolean(options?.includeBoxPosters);
+  return true;
+}
+
+export function createCampaign(
+  name: string,
+  campaignDate: string,
+  options?: { includeBoxPosters?: boolean }
+): OfferCampaign {
   const cleanName = name.trim();
   const cleanDate = campaignDate.trim();
   if (!cleanName) throw new Error('Informe o nome da pasta de ofertas.');
@@ -78,6 +119,7 @@ export function createCampaign(name: string, campaignDate: string): OfferCampaig
     name: cleanName.slice(0, 80),
     campaignDate: cleanDate,
     archived: false,
+    includeBoxPosters: Boolean(options?.includeBoxPosters),
     sourceExcel: null,
     items: [],
     createdAt: now,
@@ -126,36 +168,88 @@ export function duplicateCampaign(campaign: OfferCampaign, customName?: string):
   return copy;
 }
 
+export function previewExcelMergeStats(
+  campaign: OfferCampaign,
+  extraction: ExcelExtractionResult
+): { addedCount: number; updatedCount: number; keptCount: number } {
+  const existingF7s = new Set(campaign.items.map(i => i.f7));
+  const incomingF7s = new Set<string>();
+  let addedCount = 0;
+  let updatedCount = 0;
+
+  for (const row of extraction.items) {
+    if (!row.f7 || row.priceCents === null || row.issues.length > 0) continue;
+    if (incomingF7s.has(row.f7)) continue;
+    incomingF7s.add(row.f7);
+    if (existingF7s.has(row.f7)) {
+      updatedCount++;
+    } else {
+      addedCount++;
+    }
+  }
+
+  let keptCount = 0;
+  for (const existing of existingF7s) {
+    if (!incomingF7s.has(existing)) keptCount++;
+  }
+
+  return { addedCount, updatedCount, keptCount };
+}
+
+function mergeItemPosters(
+  existingPosters: CampaignPosterState[] | undefined,
+  eligibleMatches: IndexedCartaz[]
+): CampaignPosterState[] {
+  const next = uniquePosterStates(existingPosters ? existingPosters.map(p => ({ ...p })) : []);
+  for (const match of eligibleMatches) {
+    const exists = next.some(p => normalizedPath(p.cartazPath) === normalizedPath(match.path));
+    if (!exists) {
+      next.push({
+        cartazId: match.document.id,
+        cartazPath: match.path,
+        selected: true,
+        copies: 1,
+        status: 'preparado',
+        printedAt: null,
+      });
+    }
+  }
+  return next;
+}
+
 export function applyExcelToCampaign(
   campaign: OfferCampaign,
   extraction: ExcelExtractionResult,
   library: IndexedCartaz[],
-  sourceMeta: { fileName: string; sheetName: string; headerRowIndex: number; mapping: ColumnMapping }
+  sourceMeta: { fileName: string; sheetName: string; headerRowIndex: number; mapping: ColumnMapping },
+  options?: { includeBoxPosters?: boolean; importMode?: ExcelImportMode }
 ): OfferCampaign {
   const validRows = extraction.items.filter(item => item.f7 && item.priceCents !== null && item.issues.length === 0);
   if (validRows.length === 0) {
     throw new Error('Nenhum item válido sem conflitos encontrado para importar na pasta de ofertas.');
   }
-  const seenByF7 = new Map<string, CampaignItem>();
+  const includeBoxPosters = options?.includeBoxPosters ?? Boolean(campaign.includeBoxPosters);
+  const importMode: ExcelImportMode = options?.importMode ?? 'replace';
+
+  const existingByF7 = new Map<string, CampaignItem>();
+  for (const existing of campaign.items) {
+    existingByF7.set(existing.f7, existing);
+  }
+
+  const incomingByF7 = new Map<string, CampaignItem>();
+  let nextRowNumber = campaign.items.reduce((max, item) => Math.max(max, item.rowNumber), 0);
+
   for (const row of validRows) {
     const f7 = row.f7!;
-    if (seenByF7.has(f7)) continue;
-    const matches = findCartazesByF7(f7, library);
-    const existingItem = campaign.items.find(existing => existing.f7 === f7);
-    const posters: CampaignPosterState[] = matches.map(match => {
-      const prev = existingItem?.posters.find(p => normalizedPath(p.cartazPath) === normalizedPath(match.path));
-      return {
-        cartazId: match.document.id,
-        cartazPath: match.path,
-        selected: prev ? prev.selected : true,
-        copies: prev ? prev.copies : 1,
-        status: prev ? prev.status : 'preparado',
-        printedAt: prev?.printedAt ?? null,
-      };
-    });
-    seenByF7.set(f7, {
+    if (incomingByF7.has(f7)) continue;
+    const matches = findCartazesByF7(f7, library).filter(match =>
+      isEligibleForOfferAutoLink(match, { includeBoxPosters })
+    );
+    const existingItem = existingByF7.get(f7);
+    const posters = mergeItemPosters(existingItem?.posters, matches);
+    incomingByF7.set(f7, {
       id: existingItem?.id ?? crypto.randomUUID(),
-      rowNumber: row.rowNumber,
+      rowNumber: importMode === 'merge' ? (existingItem?.rowNumber ?? ++nextRowNumber) : row.rowNumber,
       f7,
       description: row.description.slice(0, 120),
       scheduledPriceCents: row.priceCents!,
@@ -164,22 +258,119 @@ export function applyExcelToCampaign(
       posters,
     });
   }
+
+  let finalItems: CampaignItem[];
+  if (importMode === 'merge') {
+    const merged: CampaignItem[] = [];
+    for (const existing of campaign.items) {
+      const updated = incomingByF7.get(existing.f7);
+      merged.push(updated ?? existing);
+    }
+    for (const [f7, incoming] of incomingByF7.entries()) {
+      if (!existingByF7.has(f7)) {
+        merged.push(incoming);
+      }
+    }
+    finalItems = merged;
+  } else {
+    finalItems = [...incomingByF7.values()];
+  }
+
   const now = new Date().toISOString();
   return {
     ...campaign,
+    includeBoxPosters,
     sourceExcel: {
       ...sourceMeta,
       importedAt: now,
     },
-    items: [...seenByF7.values()],
+    items: finalItems,
     updatedAt: now,
   };
 }
 
+export function addManualItemToCampaign(
+  campaign: OfferCampaign,
+  input: { f7: string; description: string; priceCents: number },
+  library: IndexedCartaz[]
+): {
+  campaign: OfferCampaign;
+  item: CampaignItem;
+  action: 'added' | 'updated';
+  matchedPostersCount: number;
+} {
+  const cleanF7 = input.f7.trim();
+  if (!cleanF7 || !/^\d+$/.test(cleanF7)) {
+    throw new Error('Informe um código F7 válido (somente números, zeros à esquerda são preservados).');
+  }
+  const cleanDescription = input.description.trim().slice(0, 120);
+  if (!cleanDescription) {
+    throw new Error('Informe a descrição do produto.');
+  }
+  const priceCents = Math.round(input.priceCents);
+  if (!Number.isFinite(priceCents) || priceCents < 1 || priceCents > 99_999_999) {
+    throw new Error('Informe um preço válido maior que zero.');
+  }
+
+  const includeBoxPosters = Boolean(campaign.includeBoxPosters);
+  const eligibleMatches = findCartazesByF7(cleanF7, library).filter(match =>
+    isEligibleForOfferAutoLink(match, { includeBoxPosters })
+  );
+
+  const existingIndex = campaign.items.findIndex(item => item.f7 === cleanF7);
+  const now = new Date().toISOString();
+
+  if (existingIndex >= 0) {
+    const existingItem = campaign.items[existingIndex];
+    const updatedItem: CampaignItem = {
+      ...existingItem,
+      description: cleanDescription,
+      scheduledPriceCents: priceCents,
+      conflicting: false,
+      issues: [],
+      posters: mergeItemPosters(existingItem.posters, eligibleMatches),
+    };
+    const nextItems = [...campaign.items];
+    nextItems[existingIndex] = updatedItem;
+    return {
+      campaign: { ...campaign, items: nextItems, updatedAt: now },
+      item: updatedItem,
+      action: 'updated',
+      matchedPostersCount: updatedItem.posters.length,
+    };
+  }
+
+  const nextRowNumber = campaign.items.reduce((max, item) => Math.max(max, item.rowNumber), 0) + 1;
+  const createdItem: CampaignItem = {
+    id: crypto.randomUUID(),
+    rowNumber: nextRowNumber,
+    f7: cleanF7,
+    description: cleanDescription,
+    scheduledPriceCents: priceCents,
+    conflicting: false,
+    issues: [],
+    posters: mergeItemPosters(undefined, eligibleMatches),
+  };
+
+  return {
+    campaign: {
+      ...campaign,
+      items: [...campaign.items, createdItem],
+      updatedAt: now,
+    },
+    item: createdItem,
+    action: 'added',
+    matchedPostersCount: createdItem.posters.length,
+  };
+}
+
 export function syncCampaignWithLibrary(campaign: OfferCampaign, library: IndexedCartaz[]): OfferCampaign {
+  const includeBoxPosters = Boolean(campaign.includeBoxPosters);
   let changed = false;
   const items = campaign.items.map(item => {
-    const matches = findCartazesByF7(item.f7, library);
+    const matches = findCartazesByF7(item.f7, library).filter(match =>
+      isEligibleForOfferAutoLink(match, { includeBoxPosters })
+    );
     const nextPosters = uniquePosterStates(item.posters);
     let itemChanged = nextPosters.length !== item.posters.length;
     if (itemChanged) changed = true;
@@ -201,6 +392,51 @@ export function syncCampaignWithLibrary(campaign: OfferCampaign, library: Indexe
     return itemChanged ? { ...item, posters: nextPosters } : item;
   });
   return changed ? { ...campaign, items, updatedAt: new Date().toISOString() } : campaign;
+}
+
+/**
+ * Ativa ou desativa a permissão de vincular cartazes de Caixa na Pasta de Ofertas.
+ * - Ao ativar: sincroniza imediatamente a biblioteca para puxar cartazes de Caixa com o mesmo F7.
+ * - Ao desativar: remove cartazes de Caixa vinculados à campanha, preservando cartazes normais.
+ */
+export function setCampaignIncludeBoxPosters(
+  campaign: OfferCampaign,
+  includeBoxPosters: boolean,
+  library: IndexedCartaz[]
+): OfferCampaign {
+  const now = new Date().toISOString();
+  const base: OfferCampaign = {
+    ...campaign,
+    includeBoxPosters,
+    updatedAt: now,
+  };
+
+  if (includeBoxPosters) {
+    const synced = syncCampaignWithLibrary(base, library);
+    return { ...synced, includeBoxPosters: true, updatedAt: now };
+  }
+
+  const byPath = new Map<string, IndexedCartaz>();
+  const byId = new Map<string, IndexedCartaz>();
+  for (const entry of library) {
+    byPath.set(normalizedPath(entry.path), entry);
+    byId.set(entry.document.id, entry);
+  }
+
+  const items = base.items.map(item => {
+    const filtered = item.posters.filter(poster => {
+      const lib = byPath.get(normalizedPath(poster.cartazPath)) ?? byId.get(poster.cartazId);
+      if (!lib) return true;
+      return !isCaixaCartaz(lib);
+    });
+    return filtered.length === item.posters.length ? item : { ...item, posters: filtered };
+  });
+
+  return {
+    ...base,
+    items,
+    updatedAt: now,
+  };
 }
 
 export function suggestFromExcelDescription(description: string): {
@@ -580,14 +816,18 @@ export function inspectScheduledPriceApplication(
 }
 
 export function buildCampaignMatchViews(campaign: OfferCampaign, library: IndexedCartaz[]): CampaignMatchView[] {
+  const includeBoxPosters = Boolean(campaign.includeBoxPosters);
   const byPath = new Map<string, IndexedCartaz>();
   for (const item of library) {
     byPath.set(normalizedPath(item.path), item);
   }
   return campaign.items.map(item => {
     const matchingCartazes = findCartazesByF7(item.f7, library);
+    const eligibleCartazes = matchingCartazes.filter(match =>
+      isEligibleForOfferAutoLink(match, { includeBoxPosters })
+    );
     const seenLibraryContent = new Set<string>();
-    const allF7Matches = matchingCartazes.filter(match => {
+    const allEligibleF7Matches = eligibleCartazes.filter(match => {
       const key = cartazContentKey(match.document);
       if (seenLibraryContent.has(key)) return false;
       seenLibraryContent.add(key);
@@ -598,14 +838,13 @@ export function buildCampaignMatchViews(campaign: OfferCampaign, library: Indexe
     const linkedContent = new Set<string>();
     const matchedPosters = posters.flatMap(state => {
       let lib = byPath.get(normalizedPath(state.cartazPath)) ?? matchingCartazes.find(m => m.document.id === state.cartazId) ?? null;
-      if (!lib && matchingCartazes.length > 0) {
-        // Auto-cura de vínculos: se o arquivo .psd ou caminho original não foi encontrado como .skcartaz no byPath,
-        // mas a biblioteca possui um cartaz com o mesmo F7 do item ou mesmo nome:
+      if (!lib && eligibleCartazes.length > 0) {
+        // Auto-cura de vínculos: somente entre cartazes elegíveis para a pasta de ofertas
         const cleanBase = state.cartazPath.split(/[\\/]/).pop()?.replace(/\.(?:psd|skcartaz)$/i, '').toLowerCase();
-        lib = matchingCartazes.find(m => {
+        lib = eligibleCartazes.find(m => {
           const mBase = m.path.split(/[\\/]/).pop()?.replace(/\.(?:psd|skcartaz)$/i, '').toLowerCase();
           return mBase === cleanBase || (cleanBase && mBase?.includes(cleanBase)) || (mBase && cleanBase?.includes(mBase));
-        }) ?? (matchingCartazes.length === 1 ? matchingCartazes[0] : null);
+        }) ?? (eligibleCartazes.length === 1 ? eligibleCartazes[0] : null);
       }
       if (lib) {
         const key = cartazContentKey(lib.document);
@@ -628,13 +867,23 @@ export function buildCampaignMatchViews(campaign: OfferCampaign, library: Indexe
         priceMismatchReason: inspection ? inspection.priceMismatchReason : null,
       }];
     });
-    const unlinkedLibraryPosters = allF7Matches.filter(
+    const unlinkedLibraryPosters = allEligibleF7Matches.filter(
       m => !linkedPaths.has(normalizedPath(m.path)) && !linkedContent.has(cartazContentKey(m.document))
     );
+    const seenBoxContent = new Set<string>();
+    const availableBoxLibraryPosters = matchingCartazes.filter(match => {
+      if (!isCaixaCartaz(match)) return false;
+      if (linkedPaths.has(normalizedPath(match.path))) return false;
+      const key = cartazContentKey(match.document);
+      if (linkedContent.has(key) || seenBoxContent.has(key)) return false;
+      seenBoxContent.add(key);
+      return true;
+    });
     return {
       item,
       matchedPosters,
       unlinkedLibraryPosters,
+      availableBoxLibraryPosters,
       hasConflict: item.conflicting,
       missingPoster: matchedPosters.every(m => !m.libraryCartaz) && unlinkedLibraryPosters.length === 0,
     };

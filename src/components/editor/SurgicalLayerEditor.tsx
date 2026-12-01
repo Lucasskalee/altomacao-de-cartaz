@@ -350,7 +350,7 @@ export function SurgicalLayerEditor({
                 <input
                   type="text"
                   inputMode="decimal"
-                  className="sk-surgical-input"
+                  className="sk-surgical-input sk-surgical-price-input"
                   style={{ fontVariantNumeric: 'tabular-nums' }}
                   value={effectivePrice}
                   onChange={e => {
@@ -496,7 +496,7 @@ export function SurgicalLayerEditor({
                     <input
                       type="text"
                       inputMode="decimal"
-                      className="sk-surgical-input"
+                      className="sk-surgical-input sk-surgical-price-input"
                       style={{ padding: '8px', fontVariantNumeric: 'tabular-nums' }}
                       value={boxPriceDisplay}
                       onChange={e => {
