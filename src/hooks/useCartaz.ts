@@ -10,8 +10,13 @@ import { priceToCents, fileName } from '../features/cartazes/validation';
 import * as storage from '../features/cartazes/storage';
 import { digitsOnly } from '../features/cartazes/f7';
 import {
+  buildDynamicBoxParts,
+  buildDynamicProductImagePart,
   clampPartAdjustment,
   getPartKey,
+  hasNativeBoxParts,
+  isVirtualBoxLayerId,
+  isVirtualProductImageLayerId,
   repairInvertedPsdArtwork,
 } from '../components/editor/importedRenderer';
 import { readPsdByPath, selectPsd } from '../features/psd/service';
@@ -21,9 +26,18 @@ import { exportDerivedPsdDirect, extractLayerAdjustmentsFromArtwork } from '../f
 import { createOfficialDocument, fetchTemplateBuffer, getPosterModel, switchPosterModel } from '../features/psd/templateService';
 import { renderCartazPreviewDataUrl } from '../components/library/PosterThumbnail';
 import { recordSaveVersion } from '../features/cartazes/saveHistory';
+import {
+  extractLinkedPsdFileName,
+  isOfficialStarterPsdName,
+  isSamePsdPath,
+  replacePathFileName,
+  type PsdConflictRequest,
+  type PsdConflictResolution,
+} from '../features/psd/exportFileName';
 
 export type UseCartazOptions = {
   confirmAction?: (request: ConfirmDialogRequest) => Promise<boolean>;
+  resolvePsdConflict?: (request: PsdConflictRequest) => Promise<PsdConflictResolution>;
 };
 
 export type SaveCartazOptions = {
@@ -76,11 +90,21 @@ export function applyProductFieldChange(
 }
 
 /**
- * Gera o nome sugerido para "Salvar" / "Salvar Como" começando pela descrição do produto
- * (Categoria + Nome Principal + Complemento) em ordem alfabética, deixando o código F7 por último.
- * Exemplo: "cerveja-antarctica-original-lata-269ml-48113.psd".
+ * Gera o nome sugerido para "Salvar" / "Salvar Como".
+ * Quando o cartaz veio de um PSD real da loja, mantém o nome EXATO do arquivo PSD original.
+ * Para modelos oficiais em branco ou cartazes clássicos, usa a descrição do produto com o F7 por último.
  */
 export function buildSuggestedSaveFileName(d: Cartaz): string {
+  if (d.layout.template === 'imported-psd') {
+    const linkedPsdName = extractLinkedPsdFileName({
+      sourceFileName: d.layout.artwork?.source?.fileName,
+      sourcePath: d.layout.artwork?.source?.sourcePath,
+    });
+    if (linkedPsdName) {
+      return linkedPsdName;
+    }
+  }
+
   const f7 = (d.product.productCode ?? '').trim();
   const category = (d.product.category ?? '').trim();
   const name = (d.product.name ?? '').trim();
@@ -128,8 +152,12 @@ export function buildSuggestedSaveFileName(d: Cartaz): string {
   return `${descBase}.psd`;
 }
 
+function hasNonTransformOverride(part: ImportedPricePart): boolean {
+  return Boolean(part.customColor || part.hidden || part.customText !== undefined);
+}
+
 /**
- * Pure helper applying or resetting a direct canvas adjustment (dx, dy, scale)
+ * Pure helper applying or resetting a direct canvas adjustment (dx, dy, scale, scaleX, scaleY, rotation)
  * on a specific ImportedPricePart (`role:layerId`) or resetting all layers (`'*'`).
  */
 export function applyPartAdjustmentToDocument(
@@ -157,6 +185,10 @@ export function applyPartAdjustmentToDocument(
       changed = true;
       if (isIdentity) {
         const { adjustments: _removed, ...rest } = part;
+        if (resetAll) {
+          const { customColor: _c, hidden: _h, ...cleanRest } = rest;
+          return cleanRest;
+        }
         return rest;
       }
       return { ...part, adjustments: normalizedAdj };
@@ -167,9 +199,119 @@ export function applyPartAdjustmentToDocument(
   const nextPriceParts = mapParts(doc.layout.artwork.priceParts) ?? doc.layout.artwork.priceParts;
   const nextTemplateParts = mapParts(doc.layout.artwork.templateParts);
 
+  let nextBoxParts = doc.layout.artwork.boxParts;
+  let nextExtraParts = doc.layout.artwork.extraParts;
+
+  if (resetAll) {
+    if (nextBoxParts && nextBoxParts.length > 0) {
+      let boxChanged = false;
+      const cleaned: ImportedPricePart[] = [];
+      for (const part of nextBoxParts) {
+        if (isVirtualBoxLayerId(part.layerId)) {
+          boxChanged = true;
+          continue;
+        }
+        if (part.adjustments || part.customColor || part.hidden) {
+          const { adjustments: _removed, customColor: _c, hidden: _h, ...rest } = part;
+          cleaned.push(rest);
+          boxChanged = true;
+        } else {
+          cleaned.push(part);
+        }
+      }
+      if (boxChanged) {
+        nextBoxParts = cleaned.length > 0 ? cleaned : undefined;
+      }
+    }
+    if (nextExtraParts && nextExtraParts.length > 0) {
+      let extraChanged = false;
+      const cleaned: ImportedPricePart[] = [];
+      for (const part of nextExtraParts) {
+        if (isVirtualProductImageLayerId(part.layerId)) {
+          extraChanged = true;
+          continue;
+        }
+        if (part.adjustments || part.customColor || part.hidden) {
+          const { adjustments: _removed, customColor: _c, hidden: _h, ...rest } = part;
+          cleaned.push(rest);
+          extraChanged = true;
+        } else {
+          cleaned.push(part);
+        }
+      }
+      if (extraChanged) {
+        nextExtraParts = cleaned.length > 0 ? cleaned : undefined;
+      }
+    }
+  } else {
+    const existingBoxIdx = nextBoxParts?.findIndex(part => getPartKey(part) === partKey) ?? -1;
+    const existingExtraIdx = nextExtraParts?.findIndex(part => getPartKey(part) === partKey) ?? -1;
+
+    if (existingBoxIdx >= 0 && nextBoxParts) {
+      const targetPart = nextBoxParts[existingBoxIdx];
+      if (isIdentity && isVirtualBoxLayerId(targetPart.layerId) && !hasNonTransformOverride(targetPart)) {
+        const filtered = nextBoxParts.filter((_, idx) => idx !== existingBoxIdx);
+        nextBoxParts = filtered.length > 0 ? filtered : undefined;
+      } else {
+        const updated = [...nextBoxParts];
+        if (isIdentity) {
+          const { adjustments: _removed, ...rest } = targetPart;
+          updated[existingBoxIdx] = rest;
+        } else {
+          updated[existingBoxIdx] = { ...targetPart, adjustments: normalizedAdj };
+        }
+        nextBoxParts = updated;
+      }
+    } else if (existingExtraIdx >= 0 && nextExtraParts) {
+      const targetPart = nextExtraParts[existingExtraIdx];
+      if (isIdentity && isVirtualProductImageLayerId(targetPart.layerId) && !hasNonTransformOverride(targetPart)) {
+        const filtered = nextExtraParts.filter((_, idx) => idx !== existingExtraIdx);
+        nextExtraParts = filtered.length > 0 ? filtered : undefined;
+      } else {
+        const updated = [...nextExtraParts];
+        if (isIdentity) {
+          const { adjustments: _removed, ...rest } = targetPart;
+          updated[existingExtraIdx] = rest;
+        } else {
+          updated[existingExtraIdx] = { ...targetPart, adjustments: normalizedAdj };
+        }
+        nextExtraParts = updated;
+      }
+    } else if (
+      nextPriceParts === doc.layout.artwork.priceParts &&
+      nextTemplateParts === doc.layout.artwork.templateParts
+    ) {
+      const sepIdx = partKey.indexOf(':');
+      const targetLayerId = sepIdx >= 0 ? partKey.slice(sepIdx + 1) : '';
+      if (isVirtualBoxLayerId(targetLayerId) && !isIdentity) {
+        const boxQty = Number(doc.product.boxQuantity) || 12;
+        const boxCents = doc.product.boxPriceCents ?? doc.product.priceCents * boxQty;
+        const dynamicParts = buildDynamicBoxParts(doc.layout.artwork, {
+          hasBoxPrice: true,
+          boxPrice: formatCentsBr(boxCents),
+          boxQuantity: boxQty,
+          boxUnitLabel: doc.product.boxUnitLabel || 'UND.',
+          boxPackageType: doc.product.boxPackageType,
+          boxPackageLabel: doc.product.boxPackageLabel,
+        });
+        const matched = dynamicParts.find(part => getPartKey(part) === partKey);
+        if (matched) {
+          nextBoxParts = [...(nextBoxParts ?? []), { ...matched, adjustments: normalizedAdj }];
+        }
+      } else if (isVirtualProductImageLayerId(targetLayerId) && !isIdentity && doc.product.productImage?.dataUrl) {
+        const prodPart = buildDynamicProductImagePart(doc.layout.artwork, doc.product.productImage);
+        if (prodPart && getPartKey(prodPart) === partKey) {
+          nextExtraParts = [...(nextExtraParts ?? []), { ...prodPart, adjustments: normalizedAdj }];
+        }
+      }
+    }
+  }
+
   if (
     nextPriceParts === doc.layout.artwork.priceParts &&
-    nextTemplateParts === doc.layout.artwork.templateParts
+    nextTemplateParts === doc.layout.artwork.templateParts &&
+    nextBoxParts === doc.layout.artwork.boxParts &&
+    nextExtraParts === doc.layout.artwork.extraParts
   ) {
     return doc;
   }
@@ -182,8 +324,184 @@ export function applyPartAdjustmentToDocument(
         ...doc.layout.artwork,
         priceParts: nextPriceParts,
         templateParts: nextTemplateParts,
+        ...(nextBoxParts !== undefined ? { boxParts: nextBoxParts } : { boxParts: undefined }),
+        ...(nextExtraParts !== undefined ? { extraParts: nextExtraParts } : { extraParts: undefined }),
       },
     },
+  };
+}
+
+export type PartPropertyPatch = {
+  customText?: string | null;
+  customColor?: string | null;
+  hidden?: boolean;
+};
+
+/**
+ * Pure helper updating non-geometric properties (customText, customColor, hidden)
+ * on any editable part across priceParts, templateParts, boxParts, or extraParts
+ * (materializing virtual box / productImage parts automatically when needed).
+ */
+export function applyPartPropertyUpdateToDocument(
+  doc: Cartaz,
+  partKey: string,
+  patch: PartPropertyPatch
+): Cartaz {
+  if (doc.layout.template !== 'imported-psd') return doc;
+
+  const applyPatchToPart = (part: ImportedPricePart): ImportedPricePart => {
+    const next: ImportedPricePart = { ...part };
+    if (patch.customText !== undefined) {
+      if (patch.customText === null) {
+        delete next.customText;
+      } else {
+        next.customText = patch.customText;
+      }
+    }
+    if (patch.customColor !== undefined) {
+      if (patch.customColor === null || !patch.customColor.trim()) {
+        delete next.customColor;
+      } else {
+        next.customColor = patch.customColor.trim();
+      }
+    }
+    if (patch.hidden !== undefined) {
+      if (patch.hidden) {
+        next.hidden = true;
+      } else {
+        delete next.hidden;
+      }
+    }
+    return next;
+  };
+
+  let matched = false;
+  const mapParts = (parts?: ImportedPricePart[]) => {
+    if (!parts) return parts;
+    let changed = false;
+    const next = parts.map(part => {
+      if (getPartKey(part) !== partKey) return part;
+      matched = true;
+      changed = true;
+      return applyPatchToPart(part);
+    });
+    return changed ? next : parts;
+  };
+
+  const nextPriceParts = mapParts(doc.layout.artwork.priceParts) ?? doc.layout.artwork.priceParts;
+  const nextTemplateParts = mapParts(doc.layout.artwork.templateParts);
+  let nextBoxParts = doc.layout.artwork.boxParts;
+  let nextExtraParts = doc.layout.artwork.extraParts;
+
+  if (!matched && nextBoxParts) {
+    const idx = nextBoxParts.findIndex(p => getPartKey(p) === partKey);
+    if (idx >= 0) {
+      matched = true;
+      const updated = applyPatchToPart(nextBoxParts[idx]);
+      if (isVirtualBoxLayerId(updated.layerId) && !updated.adjustments && !hasNonTransformOverride(updated)) {
+        const filtered = nextBoxParts.filter((_, i) => i !== idx);
+        nextBoxParts = filtered.length > 0 ? filtered : undefined;
+      } else {
+        const copy = [...nextBoxParts];
+        copy[idx] = updated;
+        nextBoxParts = copy;
+      }
+    }
+  }
+
+  if (!matched && nextExtraParts) {
+    const idx = nextExtraParts.findIndex(p => getPartKey(p) === partKey);
+    if (idx >= 0) {
+      matched = true;
+      const updated = applyPatchToPart(nextExtraParts[idx]);
+      if (isVirtualProductImageLayerId(updated.layerId) && !updated.adjustments && !hasNonTransformOverride(updated)) {
+        const filtered = nextExtraParts.filter((_, i) => i !== idx);
+        nextExtraParts = filtered.length > 0 ? filtered : undefined;
+      } else {
+        const copy = [...nextExtraParts];
+        copy[idx] = updated;
+        nextExtraParts = copy;
+      }
+    }
+  }
+
+  if (!matched) {
+    const sepIdx = partKey.indexOf(':');
+    const targetLayerId = sepIdx >= 0 ? partKey.slice(sepIdx + 1) : '';
+    if (isVirtualBoxLayerId(targetLayerId)) {
+      const boxQty = Number(doc.product.boxQuantity) || 12;
+      const boxCents = doc.product.boxPriceCents ?? doc.product.priceCents * boxQty;
+      const dynamicParts = buildDynamicBoxParts(doc.layout.artwork, {
+        hasBoxPrice: true,
+        boxPrice: formatCentsBr(boxCents),
+        boxQuantity: boxQty,
+        boxUnitLabel: doc.product.boxUnitLabel || 'UND.',
+        boxPackageType: doc.product.boxPackageType,
+        boxPackageLabel: doc.product.boxPackageLabel,
+      });
+      const dyn = dynamicParts.find(p => getPartKey(p) === partKey);
+      if (dyn) {
+        const updated = applyPatchToPart(dyn);
+        if (updated.adjustments || hasNonTransformOverride(updated)) {
+          nextBoxParts = [...(nextBoxParts ?? []), updated];
+          matched = true;
+        }
+      }
+    } else if (isVirtualProductImageLayerId(targetLayerId) && doc.product.productImage?.dataUrl) {
+      const prodPart = buildDynamicProductImagePart(doc.layout.artwork, doc.product.productImage);
+      if (prodPart && getPartKey(prodPart) === partKey) {
+        const updated = applyPatchToPart(prodPart);
+        if (updated.adjustments || hasNonTransformOverride(updated)) {
+          nextExtraParts = [...(nextExtraParts ?? []), updated];
+          matched = true;
+        }
+      }
+    }
+  }
+
+  if (!matched) return doc;
+
+  return {
+    ...doc,
+    layout: {
+      ...doc.layout,
+      artwork: {
+        ...doc.layout.artwork,
+        priceParts: nextPriceParts,
+        templateParts: nextTemplateParts,
+        ...(nextBoxParts !== undefined ? { boxParts: nextBoxParts } : { boxParts: undefined }),
+        ...(nextExtraParts !== undefined ? { extraParts: nextExtraParts } : { extraParts: undefined }),
+      },
+    },
+  };
+}
+
+function extractNativeBoxFieldsFromArtwork(artwork: Cartaz['layout'] extends infer L ? L extends { template: 'imported-psd'; artwork: infer A } ? A : never : never): Partial<Cartaz['product']> {
+  if (!hasNativeBoxParts(artwork) || !artwork.boxParts?.length) return {};
+  const labelText = artwork.boxParts.find(p => p.role === 'boxLabel')?.originalText?.trim() ?? '';
+  const qtyText = artwork.boxParts.find(p => p.role === 'boxQuantity')?.originalText?.trim() ?? '';
+  const wholeText = artwork.boxParts.find(p => p.role === 'boxWhole')?.originalText?.trim() ?? '';
+  const fracText = artwork.boxParts.find(p => p.role === 'boxFraction')?.originalText?.trim() ?? '';
+
+  const qtyMatch = qtyText.match(/^(\d+)\s*(.*)$/);
+  const boxQuantity = qtyMatch ? Math.max(1, parseInt(qtyMatch[1], 10)) : 12;
+  const boxUnitLabel = (qtyMatch?.[2] || 'UND.').trim().toUpperCase() || 'UND.';
+  let boxPriceCents: number | undefined;
+  if (wholeText) {
+    try {
+      boxPriceCents = priceToCents(`${wholeText},${(fracText || '00').padStart(2, '0').slice(0, 2)}`);
+    } catch {
+      boxPriceCents = undefined;
+    }
+  }
+  const isFardo = /fardo/i.test(labelText);
+  return {
+    hasBoxPrice: true,
+    boxQuantity,
+    boxUnitLabel,
+    ...(boxPriceCents !== undefined ? { boxPriceCents } : {}),
+    boxPackageType: isFardo ? 'fardo' : 'caixa',
+    ...(labelText ? { boxPackageLabel: labelText.toUpperCase() } : {}),
   };
 }
 
@@ -366,6 +684,10 @@ export function useCartaz(options?: UseCartazOptions) {
       setDocument(d => applyPartAdjustmentsBatchToDocument(d, updates));
       markDirty();
     },
+    updatePartProperty(partKey: string, patch: PartPropertyPatch) {
+      setDocument(d => applyPartPropertyUpdateToDocument(d, partKey, patch));
+      markDirty();
+    },
     resetPartAdjustments(partKey?: string) {
       setDocument(d => applyPartAdjustmentToDocument(d, partKey ?? '*', null));
       markDirty();
@@ -385,6 +707,7 @@ export function useCartaz(options?: UseCartazOptions) {
       const compText = artwork.templateParts?.find(p => p.role === 'complement')?.originalText ?? analysis.metadata.complement;
       const packText = artwork.templateParts?.find(p => p.role === 'packaging')?.originalText ?? analysis.metadata.unit;
       const valText = artwork.priceParts?.find(p => p.role === 'validity')?.originalText ?? analysis.metadata.validityText ?? '';
+      const boxFields = extractNativeBoxFieldsFromArtwork(artwork);
       const now = new Date().toISOString();
       const doc: Cartaz = {
         schemaVersion: 1,
@@ -397,6 +720,7 @@ export function useCartaz(options?: UseCartazOptions) {
           productCode: null,
           category: catText.toUpperCase(),
           validityText: valText,
+          ...boxFields,
         },
         layout: {
           template: 'imported-psd',
@@ -479,6 +803,7 @@ export function useCartaz(options?: UseCartazOptions) {
                 : upperPath.includes('EXTERNO') || upperPath.includes('2X2')
                 ? 'expositor-a3-2x2'
                 : 'A6';
+            const boxFields = extractNativeBoxFieldsFromArtwork(artwork);
             document = {
               schemaVersion: 1,
               id: crypto.randomUUID(),
@@ -490,6 +815,7 @@ export function useCartaz(options?: UseCartazOptions) {
                 productCode: null,
                 category: catText.toUpperCase(),
                 validityText: valText,
+                ...boxFields,
               },
               layout: {
                 template: 'imported-psd',
@@ -624,16 +950,54 @@ export function useCartaz(options?: UseCartazOptions) {
 
       const selected = as || !activePath ? await storage.chooseSave(suggestedPsdName) : activePath;
       if (!selected) return null;
-      if (as && selected === activePath) throw new Error('Salvar como exige outro nome para preservar o original.');
 
       const isPsd = selected.toLowerCase().endsWith('.psd');
-      const destPsdPath = isPsd ? selected : selected.replace(/\.skcartaz$/i, '') + '.psd';
-      const destSkPath = isPsd ? selected.replace(/\.psd$/i, '') + '.skcartaz' : selected;
+      let resolvedSelected = selected;
+      let destPsdPath = isPsd ? selected : selected.replace(/\.skcartaz$/i, '') + '.psd';
+      let destSkPath = isPsd ? selected.replace(/\.psd$/i, '') + '.skcartaz' : selected;
+      let allowSamePathExport = false;
 
-      // Confirmação acessível (apenas no salvamento manual) e backup automático ao sobrescrever
-      if (!as && selected === activePath) {
+      const srcPath = d.layout.template === 'imported-psd' ? d.layout.artwork?.source?.sourcePath : null;
+      const targetsSameStorePsd = Boolean(
+        !isAutoSave &&
+          d.layout.template === 'imported-psd' &&
+          srcPath &&
+          !isOfficialStarterPsdName(srcPath) &&
+          isSamePsdPath(destPsdPath, srcPath)
+      );
+
+      if (targetsSameStorePsd && options?.resolvePsdConflict && !saveOpts?.skipOverwriteConfirm) {
+        const currentTargetName = destPsdPath.split(/[\\/]/).pop() || suggestedPsdName;
+        const resolution = await options.resolvePsdConflict({
+          currentFileName: currentTargetName,
+          destinationPath: destPsdPath,
+          isSameAsSource: true,
+        });
+        if (resolution.action === 'cancel') return null;
+        if (resolution.action === 'replace') {
+          allowSamePathExport = true;
+        } else if (resolution.action === 'rename') {
+          destPsdPath = replacePathFileName(destPsdPath, resolution.newFileName);
+          destSkPath = destPsdPath.replace(/\.psd$/i, '') + '.skcartaz';
+          resolvedSelected = isPsd ? destPsdPath : destSkPath;
+          allowSamePathExport = false;
+        }
+      } else if (as && resolvedSelected === activePath) {
+        throw new Error('Salvar como exige outro nome para preservar o original.');
+      }
+
+      const isOverwritingActiveFile = !as && resolvedSelected === activePath;
+      if (!allowSamePathExport && isOverwritingActiveFile && targetsSameStorePsd) {
+        allowSamePathExport = true;
+      }
+
+      // Confirmação acessível (apenas no salvamento manual quando não houve modal de conflito PSD) e backup automático ao sobrescrever
+      if (isOverwritingActiveFile) {
         const docName = activePath.split(/[\\/]/).pop() || 'cartaz';
-        const skipConfirm = Boolean(saveOpts?.skipOverwriteConfirm) || isAutoSave;
+        const skipConfirm =
+          Boolean(saveOpts?.skipOverwriteConfirm) ||
+          isAutoSave ||
+          (targetsSameStorePsd && Boolean(options?.resolvePsdConflict));
         const confirmed = skipConfirm
           ? true
           : options?.confirmAction
@@ -666,12 +1030,10 @@ export function useCartaz(options?: UseCartazOptions) {
       // No salvamento automático (debounced), priorizamos gravação rápida do .skcartaz para zero travamento.
       // No salvamento manual (Salvar / Salvar Como), sincronizamos também o arquivo .psd derivado.
       if (!isAutoSave && d.layout.template === 'imported-psd') {
-        const srcPath = d.layout.artwork?.source?.sourcePath;
         const normSrc = (srcPath || '').replace(/\\/g, '/').toLowerCase();
         const normDst = destPsdPath.replace(/\\/g, '/').toLowerCase();
-        const isOverwriteSame = !as && selected === activePath;
 
-        if (normSrc !== normDst || isOverwriteSame || isPsd) {
+        if (normSrc !== normDst || allowSamePathExport || isPsd) {
           report(48, 'Atualizando camadas do arquivo PSD…');
           await yieldToMain();
 
@@ -707,7 +1069,7 @@ export function useCartaz(options?: UseCartazOptions) {
               sourcePsdPath: sourcePathToUse || undefined,
               sourcePsdBuffer: sourceBuffer,
               outputPsdPath: destPsdPath,
-              allowSamePath: isOverwriteSame,
+              allowSamePath: allowSamePathExport,
               category: (d.product as any).category,
               title: d.product.name,
               complement: d.product.complement,
@@ -735,6 +1097,13 @@ export function useCartaz(options?: UseCartazOptions) {
                 complementLayerId: compPart?.layerId,
                 packagingLayerId: packPart?.layerId,
                 validityLayerId: valPart?.layerId,
+                boxDividerLayerId: d.layout.artwork.boxParts?.find(p => p.role === 'boxDivider' && !isVirtualBoxLayerId(p.layerId))?.layerId,
+                boxLabelLayerId: d.layout.artwork.boxParts?.find(p => p.role === 'boxLabel' && !isVirtualBoxLayerId(p.layerId))?.layerId,
+                boxQtyLayerId: d.layout.artwork.boxParts?.find(p => p.role === 'boxQuantity' && !isVirtualBoxLayerId(p.layerId))?.layerId,
+                boxWholeLayerId: d.layout.artwork.boxParts?.find(p => p.role === 'boxWhole' && !isVirtualBoxLayerId(p.layerId))?.layerId,
+                boxFractionLayerId: d.layout.artwork.boxParts?.find(p => p.role === 'boxFraction' && !isVirtualBoxLayerId(p.layerId))?.layerId,
+                boxFractionRuleLayerId: d.layout.artwork.boxParts?.find(p => p.role === 'boxFractionRule' && !isVirtualBoxLayerId(p.layerId))?.layerId,
+                boxDecimalLayerId: d.layout.artwork.boxParts?.find(p => p.role === 'boxDecimal' && !isVirtualBoxLayerId(p.layerId))?.layerId,
               },
             });
             if (exp.ok) {
@@ -757,15 +1126,15 @@ export function useCartaz(options?: UseCartazOptions) {
 
       report(84, 'Gravando arquivo no disco…');
       await yieldToMain();
-      await storage.saveDocument(destSkPath, d, !as && selected === activePath);
+      await storage.saveDocument(destSkPath, d, isOverwritingActiveFile || allowSamePathExport);
 
       // Reconcilia estado sem sobrescrever edições digitadas enquanto o arquivo gravava
       const sameDocStillOpen = documentRef.current.id === snapshotDocId;
       if (as) {
-        load(d, selected, false);
+        load(d, resolvedSelected, false);
       } else if (sameDocStillOpen) {
-        pathRef.current = selected;
-        setPath(selected);
+        pathRef.current = resolvedSelected;
+        setPath(resolvedSelected);
         if (revisionRef.current === snapshotRevision) {
           setDocument(prev => {
             const nextLayout =
@@ -790,13 +1159,19 @@ export function useCartaz(options?: UseCartazOptions) {
       }
 
       try {
-        await recordSaveVersion(d, selected, as ? 'save-as' : isAutoSave ? 'autosave' : 'manual');
+        await recordSaveVersion(d, resolvedSelected, as ? 'save-as' : isAutoSave ? 'autosave' : 'manual');
       } catch {
         // Histórico de salvamento nunca bloqueia a gravação
       }
 
       report(100, 'Salvo no computador');
-      return { path: selected, document: d };
+      return { path: resolvedSelected, document: d };
+    },
+    async openSnapshot(snapshotDoc: Cartaz, filePath: string | null = null) {
+      if (!await confirmDiscard()) return false;
+      const cloned = deserialize(serialize(snapshotDoc));
+      load(cloned, filePath, !filePath);
+      return true;
     },
     async restoreVersion(snapshotDoc: Cartaz) {
       let currentDocSnapshot: Cartaz = documentRef.current;

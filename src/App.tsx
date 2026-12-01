@@ -23,13 +23,14 @@ import {
   computeGroupScaleAdjustments,
   computeHorizontalCenterDx,
   getEditableParts,
+  getLockedGroupParts,
+  getPartDisplayLabel,
   getPartKey,
   getUnionPartBounds,
   hasInvertedPsdPriceParts,
   importedPriceWarning,
-  isPriceGroupRole,
+  isVirtualBoxLayerId,
   normalizeRotationDeg,
-  PART_ROLE_LABELS,
   repairInvertedPsdArtwork,
   type ClampedPartAdjustment,
 } from './components/editor/importedRenderer';
@@ -41,7 +42,7 @@ import {
   mergeBatchEntriesIntoConductorQueue,
 } from './features/condutor/service';
 import type { ConductorQueueItem } from './features/condutor/types';
-import { createDocument, serialize } from './features/cartazes/serialization';
+import { createDocument, deserialize, serialize } from './features/cartazes/serialization';
 import {
   DEFAULT_PRINT_MARGINS_MM,
   type PaperSize,
@@ -61,7 +62,12 @@ import {
   savePrintMarginsMm,
 } from './features/formatos/service';
 import { PrintMarginsControls } from './components/common/PrintMarginsControls';
-import { addPrintHistoryEntries, updatePrintHistoryStatus } from './features/history/service';
+import {
+  addPrintHistoryEntries,
+  recordProductQueueEntry,
+  updatePrintHistoryStatus,
+} from './features/history/service';
+import type { ProductQueueHistoryEntry } from './features/history/types';
 import { PrintHistoryModal } from './components/history/PrintHistoryModal';
 import { expandExpositorToA3Posters } from './features/formatos/expositor';
 import { priceToCents } from './features/cartazes/validation';
@@ -71,6 +77,16 @@ import { fetchTemplateBuffer, isQuickEditNoAutoSaveModel } from './features/psd/
 import { chooseSave } from './features/cartazes/storage';
 import { openInPhotoshop } from './features/psd/service';
 import { ConfirmModal, type ConfirmDialogRequest } from './components/common/ConfirmModal';
+import { PsdConflictModal } from './components/common/PsdConflictModal';
+import {
+  extractLinkedPsdFileName,
+  isOfficialStarterPsdName,
+  isSamePsdPath,
+  replacePathFileName,
+  resolveExactPsdExportFileName,
+  type PsdConflictRequest,
+  type PsdConflictResolution,
+} from './features/psd/exportFileName';
 import { ShortcutsModal } from './components/common/ShortcutsModal';
 import {
   createDebouncedAsyncSaver,
@@ -284,10 +300,70 @@ export default function App() {
     });
   }, []);
 
-  const editor = useCartaz({ confirmAction });
+  const [psdConflictState, setPsdConflictState] = useState<{
+    request: PsdConflictRequest;
+    resolve: (value: PsdConflictResolution) => void;
+  } | null>(null);
+  const requestPsdConflict = useCallback((request: PsdConflictRequest) => {
+    return new Promise<PsdConflictResolution>(resolve => {
+      setPsdConflictState(prev => {
+        if (prev) prev.resolve({ action: 'cancel' });
+        return { request, resolve };
+      });
+    });
+  }, []);
+  const resolvePsdConflictModal = useCallback((resolution: PsdConflictResolution) => {
+    setPsdConflictState(prev => {
+      if (prev) prev.resolve(resolution);
+      return null;
+    });
+  }, []);
+
+  const editor = useCartaz({ confirmAction, resolvePsdConflict: requestPsdConflict });
   const editorGuard = { path: editor.path, dirty: editor.dirty };
   const guardRef = useRef(editorGuard);
   guardRef.current = editorGuard;
+
+  // Registra automaticamente na Fila de Produtos do Histórico sempre que qualquer cartaz for aberto, editado ou salvo
+  const lastQueuedDocKeyRef = useRef<string | null>(null);
+  const productQueueTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    if (editor.revision === 0) return;
+    const docKey = `${editor.document.id}::${editor.path || ''}`;
+    const isNewDocOrPath = lastQueuedDocKeyRef.current !== docKey;
+    const action = isNewDocOrPath ? 'opened' : !editor.dirty && editor.path ? 'saved' : 'edited';
+
+    if (productQueueTimerRef.current) {
+      clearTimeout(productQueueTimerRef.current);
+      productQueueTimerRef.current = null;
+    }
+
+    const commitEntry = () => {
+      lastQueuedDocKeyRef.current = docKey;
+      try {
+        recordProductQueueEntry({
+          document: editor.document,
+          activePath: editor.path,
+          action,
+        });
+      } catch {
+        // Histórico nunca bloqueia o editor
+      }
+    };
+
+    if (action === 'opened' || action === 'saved') {
+      commitEntry();
+    } else {
+      productQueueTimerRef.current = setTimeout(commitEntry, 500);
+    }
+
+    return () => {
+      if (productQueueTimerRef.current) {
+        clearTimeout(productQueueTimerRef.current);
+        productQueueTimerRef.current = null;
+      }
+    };
+  }, [editor.revision, editor.document, editor.path, editor.dirty]);
   const queryParams = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
   const isDemoMode = queryParams?.get('demo') === '1' || !isTauri();
   const [section, setSection] = useState(() => queryParams?.get('tab') || 'editor');
@@ -350,6 +426,7 @@ export default function App() {
     (section === 'library' || section === 'offers') &&
     !busy &&
     !confirmState &&
+    !psdConflictState &&
     !showCustomModal &&
     !showHistoryModal &&
     !showShortcutsModal &&
@@ -547,21 +624,25 @@ export default function App() {
       ? boxPriceDraft
       : formatCentsBr(editor.document.product.boxPriceCents ?? safeEditorUnitCents * editorBoxQty);
   const imported = editor.document.layout.template === 'imported-psd';
-  const editableParts = poster.artwork ? getEditableParts(poster.artwork) : [];
+  const editableParts = poster.artwork ? getEditableParts(poster.artwork, poster) : [];
   const selectedParts = selectedPartKeys.length > 0
     ? editableParts.filter(part => selectedPartKeys.includes(getPartKey(part)))
     : [];
   const selectedPart = selectedParts[0] ?? null;
   const selectedPartAdj = selectedPart ? clampPartAdjustment(selectedPart.adjustments) : null;
+  const lockedGroupParts =
+    selectedPart && lockPriceGroup ? getLockedGroupParts(editableParts, selectedPart.role) : [];
   const activeTransformParts =
     selectedParts.length > 1
       ? selectedParts
-      : selectedPart && lockPriceGroup && isPriceGroupRole(selectedPart.role)
-        ? editableParts.filter(part => isPriceGroupRole(part.role))
+      : lockedGroupParts.length > 1
+        ? lockedGroupParts
         : selectedPart
           ? [selectedPart]
           : [];
+  const inlinePartTextInputRef = useRef<HTMLInputElement | null>(null);
   const hasAnyPartAdjustment = editableParts.some(part => {
+    if (part.hidden || part.customColor || part.customText !== undefined) return true;
     if (!part.adjustments) return false;
     const adj = clampPartAdjustment(part.adjustments);
     return (
@@ -573,6 +654,146 @@ export default function App() {
       (adj.rotation ?? 0) !== 0
     );
   });
+
+  const isTextEditablePart = (part: (typeof editableParts)[number] | null): boolean => {
+    if (!part) return false;
+    return (
+      part.role === 'category' ||
+      part.role === 'title' ||
+      part.role === 'complement' ||
+      part.role === 'packaging' ||
+      part.role === 'validity' ||
+      part.role === 'boxLabel' ||
+      part.role === 'boxQuantity' ||
+      part.role === 'whole' ||
+      part.role === 'fraction' ||
+      part.role === 'boxWhole' ||
+      part.role === 'boxFraction' ||
+      part.role === 'extraText'
+    );
+  };
+
+  const getSelectedPartInlineText = (part: (typeof editableParts)[number]): string => {
+    switch (part.role) {
+      case 'category':
+        return editor.document.product.category ?? '';
+      case 'title':
+        return editor.document.product.name ?? '';
+      case 'complement':
+        return editor.document.product.complement ?? '';
+      case 'packaging':
+        return editor.document.product.unit ?? '';
+      case 'validity':
+        return editor.document.product.validityText ?? '';
+      case 'boxLabel':
+        return (
+          editor.document.product.boxPackageLabel ??
+          (editor.document.product.boxPackageType === 'fardo' ? 'FARDO COM' : 'CAIXA COM')
+        );
+      case 'boxQuantity':
+        return `${editor.document.product.boxQuantity ?? 12} ${(editor.document.product.boxUnitLabel ?? 'UND.').toUpperCase()}`.trim();
+      case 'whole':
+        return (editor.price.split(',')[0] ?? '').trim();
+      case 'fraction':
+        return (editor.price.split(',')[1] ?? '00').trim();
+      case 'boxWhole':
+        return (editorBoxPriceDisplay.split(',')[0] ?? '').trim();
+      case 'boxFraction':
+        return (editorBoxPriceDisplay.split(',')[1] ?? '00').trim();
+      case 'extraText':
+        return part.customText ?? part.originalText ?? '';
+      default:
+        return '';
+    }
+  };
+
+  const handleSelectedPartInlineTextChange = (part: (typeof editableParts)[number], rawValue: string) => {
+    const key = getPartKey(part);
+    switch (part.role) {
+      case 'category':
+        editor.change('category', rawValue);
+        return;
+      case 'title':
+        editor.change('name', rawValue);
+        return;
+      case 'complement':
+        editor.change('complement', rawValue);
+        return;
+      case 'packaging':
+        editor.change('unit', rawValue);
+        return;
+      case 'validity':
+        editor.change('validityText', rawValue);
+        return;
+      case 'boxLabel':
+        editor.change('boxPackageLabel', rawValue);
+        return;
+      case 'boxQuantity': {
+        const trimmed = rawValue.trim();
+        const match = trimmed.match(/^(\d+)\s*(.*)$/);
+        if (match) {
+          const qty = Math.max(1, parseInt(match[1], 10));
+          editor.change('boxQuantity', qty);
+          if (match[2].trim()) {
+            editor.change('boxUnitLabel', match[2].trim().toUpperCase());
+          }
+        } else if (trimmed) {
+          editor.change('boxUnitLabel', trimmed.toUpperCase());
+        }
+        return;
+      }
+      case 'whole': {
+        const digits = rawValue.replace(/\D/g, '').slice(0, 6);
+        const curFrac = (editor.price.split(',')[1] ?? '00').replace(/\D/g, '').padEnd(2, '0').slice(0, 2);
+        editor.change('price', `${digits || '0'},${curFrac}`);
+        return;
+      }
+      case 'fraction': {
+        const digits = rawValue.replace(/\D/g, '').slice(0, 2);
+        const curWhole = (editor.price.split(',')[0] ?? '0').replace(/\D/g, '') || '0';
+        editor.change('price', `${curWhole},${digits.padEnd(2, '0')}`);
+        return;
+      }
+      case 'boxWhole': {
+        const digits = rawValue.replace(/\D/g, '').slice(0, 6) || '0';
+        const curFrac = (editorBoxPriceDisplay.split(',')[1] ?? '00').replace(/\D/g, '').padEnd(2, '0').slice(0, 2);
+        const nextStr = `${digits},${curFrac}`;
+        setBoxPriceDraft(nextStr);
+        try {
+          editor.change('boxPriceCents', priceToCents(nextStr));
+        } catch {
+          // keep draft while editing
+        }
+        return;
+      }
+      case 'boxFraction': {
+        const digits = rawValue.replace(/\D/g, '').slice(0, 2);
+        const curWhole = (editorBoxPriceDisplay.split(',')[0] ?? '0').replace(/\D/g, '') || '0';
+        const nextStr = `${curWhole},${digits.padEnd(2, '0')}`;
+        setBoxPriceDraft(nextStr);
+        try {
+          editor.change('boxPriceCents', priceToCents(nextStr));
+        } catch {
+          // keep draft while editing
+        }
+        return;
+      }
+      case 'extraText':
+        editor.updatePartProperty(key, { customText: rawValue });
+        return;
+      default:
+        return;
+    }
+  };
+
+  const normalizeColorForPicker = (hex?: string | null): string => {
+    const clean = (hex || '#000000').trim();
+    if (/^#[0-9a-f]{6}$/i.test(clean)) return clean;
+    if (/^#[0-9a-f]{3}$/i.test(clean)) {
+      return `#${clean[1]}${clean[1]}${clean[2]}${clean[2]}${clean[3]}${clean[3]}`;
+    }
+    return '#000000';
+  };
   const hasTextRole = (role: 'category' | 'title' | 'complement' | 'packaging') =>
     Boolean(poster.artwork?.templateParts?.some(part => part.role === role));
   const invertedLayers = poster.artwork ? hasInvertedPsdPriceParts(poster.artwork) : false;
@@ -1017,7 +1238,14 @@ export default function App() {
   // Global & Editor operator keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (confirmState || showCustomModal || showHistoryModal || showSaveHistoryPanel || Boolean(linkedArtworkEdit)) {
+      if (
+        confirmState ||
+        psdConflictState ||
+        showCustomModal ||
+        showHistoryModal ||
+        showSaveHistoryPanel ||
+        Boolean(linkedArtworkEdit)
+      ) {
         return;
       }
 
@@ -1205,6 +1433,7 @@ export default function App() {
     batchEditSession,
     priceWarning,
     confirmState,
+    psdConflictState,
     showShortcutsModal,
     showCustomModal,
     showHistoryModal,
@@ -1218,12 +1447,27 @@ export default function App() {
   const handleExportOrOpenPsd = async (openPhotoshop = false) => {
     const p = validPoster();
     const d = editor.current();
-    const cleanName = (p.name || 'cartaz').replace(/[/\\?%*:|"<>]/g, '').trim() || 'cartaz';
-    const suggestedName = `${cleanName}.psd`;
+    const artwork = d.layout.template === 'imported-psd' ? d.layout.artwork : undefined;
+    const originalStorePsdPath =
+      artwork?.source?.sourcePath && !isOfficialStarterPsdName(artwork.source.sourcePath)
+        ? artwork.source.sourcePath
+        : null;
+    const linkedPsdName = extractLinkedPsdFileName({
+      sourceFileName: artwork?.source?.fileName,
+      sourcePath: artwork?.source?.sourcePath,
+    });
+    const suggestedName = resolveExactPsdExportFileName({
+      sourceFileName: artwork?.source?.fileName,
+      sourcePath: artwork?.source?.sourcePath,
+      fallbackDescription: p.name,
+    });
 
     let chosenPath: string | null = null;
+    let downloadName = suggestedName;
+    let allowSamePath = false;
+
     if (editor.path && !openPhotoshop) {
-      chosenPath = editor.path.replace(/\.skcartaz$/i, '.psd');
+      chosenPath = replacePathFileName(editor.path, suggestedName);
     }
 
     if (isTauri() && !chosenPath) {
@@ -1231,6 +1475,40 @@ export default function App() {
       if (!chosenPath) return;
       if (!chosenPath.toLowerCase().endsWith('.psd')) {
         chosenPath = chosenPath.replace(/\.[^.]+$/, '') + '.psd';
+      }
+    }
+
+    // Se o destino apontar para o mesmo arquivo PSD original da loja, pergunta ao operador se deseja substituir ou trocar o nome
+    if (chosenPath && originalStorePsdPath && isSamePsdPath(chosenPath, originalStorePsdPath)) {
+      const resolution = await requestPsdConflict({
+        currentFileName: chosenPath.split(/[\\/]/).pop() || suggestedName,
+        destinationPath: chosenPath,
+        isSameAsSource: true,
+      });
+      if (resolution.action === 'cancel') return;
+      if (resolution.action === 'replace') {
+        allowSamePath = true;
+      } else if (resolution.action === 'rename') {
+        chosenPath = replacePathFileName(chosenPath, resolution.newFileName);
+        downloadName = resolution.newFileName;
+        allowSamePath = false;
+      }
+    } else if (
+      !isTauri() &&
+      linkedPsdName &&
+      downloadName.toLowerCase() === linkedPsdName.toLowerCase()
+    ) {
+      const resolution = await requestPsdConflict({
+        currentFileName: downloadName,
+        destinationPath: originalStorePsdPath || downloadName,
+        isSameAsSource: true,
+      });
+      if (resolution.action === 'cancel') return;
+      if (resolution.action === 'replace') {
+        allowSamePath = true;
+      } else if (resolution.action === 'rename') {
+        downloadName = resolution.newFileName;
+        allowSamePath = false;
       }
     }
 
@@ -1264,7 +1542,6 @@ export default function App() {
       sourcePath = undefined;
     }
 
-    const artwork = d.layout.template === 'imported-psd' ? d.layout.artwork : undefined;
     const wholePart = artwork?.priceParts?.find(part => part.role === 'whole');
     const fractionPart = artwork?.priceParts?.find(part => part.role === 'fraction');
     const catPart = artwork?.templateParts?.find(part => part.role === 'category');
@@ -1276,8 +1553,8 @@ export default function App() {
     const expResult = await exportDerivedPsdDirect({
       sourcePsdPath: sourcePath || undefined,
       sourcePsdBuffer: sourceBuffer,
-      outputPsdPath: chosenPath || suggestedName,
-      allowSamePath: true,
+      outputPsdPath: chosenPath || downloadName,
+      allowSamePath,
       category: d.product.category,
       title: d.product.name,
       complement: d.product.complement,
@@ -1306,17 +1583,24 @@ export default function App() {
         complementLayerId: compPart?.layerId,
         packagingLayerId: packPart?.layerId,
         validityLayerId: valPart?.layerId,
+        boxDividerLayerId: artwork?.boxParts?.find(part => part.role === 'boxDivider' && !isVirtualBoxLayerId(part.layerId))?.layerId,
+        boxLabelLayerId: artwork?.boxParts?.find(part => part.role === 'boxLabel' && !isVirtualBoxLayerId(part.layerId))?.layerId,
+        boxQtyLayerId: artwork?.boxParts?.find(part => part.role === 'boxQuantity' && !isVirtualBoxLayerId(part.layerId))?.layerId,
+        boxWholeLayerId: artwork?.boxParts?.find(part => part.role === 'boxWhole' && !isVirtualBoxLayerId(part.layerId))?.layerId,
+        boxFractionLayerId: artwork?.boxParts?.find(part => part.role === 'boxFraction' && !isVirtualBoxLayerId(part.layerId))?.layerId,
+        boxFractionRuleLayerId: artwork?.boxParts?.find(part => part.role === 'boxFractionRule' && !isVirtualBoxLayerId(part.layerId))?.layerId,
+        boxDecimalLayerId: artwork?.boxParts?.find(part => part.role === 'boxDecimal' && !isVirtualBoxLayerId(part.layerId))?.layerId,
       },
     });
 
     if (expResult.ok) {
-      const finalPsdPath = chosenPath || suggestedName;
+      const finalPsdPath = chosenPath || downloadName;
       if (!isTauri() && expResult.bytes) {
         const blob = new Blob([expResult.bytes], { type: 'image/vnd.adobe.photoshop' });
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = suggestedName;
+        a.download = downloadName;
         a.click();
         URL.revokeObjectURL(url);
       }
@@ -1333,6 +1617,71 @@ export default function App() {
     } else {
       throw new Error(expResult.error || 'Falha ao exportar PSD editável.');
     }
+  };
+
+  const handleOpenProductQueueItem = async (entry: ProductQueueHistoryEntry) => {
+    setShowHistoryModal(false);
+    setShowSaveHistoryPanel(false);
+    await run(async () => {
+      let opened = false;
+      if (entry.sourcePath) {
+        const demoMatch = !isTauri()
+          ? data?.entries.find(e => !e.folder && e.path === entry.sourcePath && e.content)
+          : undefined;
+        try {
+          const preloaded = demoMatch?.content ? deserialize(demoMatch.content) : null;
+          if (isTauri() || preloaded) {
+            const res = await editor.open(entry.sourcePath, false, preloaded);
+            opened = Boolean(res);
+          }
+        } catch {
+          opened = false;
+        }
+      }
+      if (!opened && entry.snapshotJson) {
+        const snap = deserialize(entry.snapshotJson);
+        opened = await editor.openSnapshot(snap, entry.sourcePath ?? null);
+      }
+      if (opened) {
+        setBatchEditSession(null);
+        setSelectedPartKey(null);
+        setSection('editor');
+        setMessage(`Cartaz "${entry.productName}" reaberto a partir da Fila de Produtos.`);
+      } else {
+        setError(`Não foi possível reabrir "${entry.productName}". O arquivo original pode ter sido movido.`);
+      }
+    });
+  };
+
+  const handleAddProductQueueItemToConductor = (entry: ProductQueueHistoryEntry) => {
+    let targetDoc: Cartaz | null = null;
+    if (entry.snapshotJson) {
+      try {
+        targetDoc = deserialize(entry.snapshotJson);
+      } catch {
+        targetDoc = null;
+      }
+    }
+    if (!targetDoc && entry.sourcePath) {
+      const matched = data?.entries.find(e => !e.folder && e.path === entry.sourcePath && e.content);
+      if (matched?.content) {
+        try {
+          targetDoc = deserialize(matched.content);
+        } catch {
+          targetDoc = null;
+        }
+      }
+    }
+    if (!targetDoc) {
+      setError(`Não foi possível enviar "${entry.productName}" ao Condutor (dados indisponíveis).`);
+      return;
+    }
+    const targetPath = entry.sourcePath || `fila://${entry.id}`;
+    setConductorQueue(prev => {
+      if (findDuplicateInQueue(prev, targetPath)) return prev;
+      return [...prev, createQueueItemFromCartaz(targetDoc!, targetPath, entry.sourcePath ? 'library' : 'editor')];
+    });
+    setMessage(`Cartaz "${entry.productName}" enviado ao Condutor de Impressão.`);
   };
   return <div className="app">
     <header className="sk-header">
@@ -2522,7 +2871,7 @@ export default function App() {
                     className={`editor-btn subtle sk-canvas-tool-btn ${lockPriceGroup ? 'is-active' : ''}`}
                     onClick={() => setLockPriceGroup(prev => !prev)}
                     aria-pressed={lockPriceGroup}
-                    title="Mover e redimensionar Reais, Centavos, Vírgula, Traço e Unidade/Gramagem juntos em bloco"
+                    title="Mover, redimensionar e rotacionar em bloco o preço unitário (Reais, Centavos, Vírgula, Traço e Unidade) ou o preço da caixa"
                   >
                     Preço junto
                   </button>
@@ -2554,7 +2903,8 @@ export default function App() {
                           const key = getPartKey(part);
                           return (
                             <option key={key} value={key}>
-                              {PART_ROLE_LABELS[part.role] ?? part.role}
+                              {getPartDisplayLabel(part)}
+                              {part.hidden ? ' (oculto)' : ''}
                             </option>
                           );
                         })}
@@ -2799,16 +3149,67 @@ export default function App() {
                     >
                       Resetar
                     </button>
+
+                    {selectedParts.length === 1 && (
+                      <div className="sk-nudge-edit-row" aria-label="Edição direta do elemento selecionado">
+                        {isTextEditablePart(selectedPart) && (
+                          <label className="sk-nudge-field sk-nudge-text-field" title="Editar texto deste elemento diretamente no cartaz (ou duplo clique na arte)">
+                            <span>Texto</span>
+                            <input
+                              ref={inlinePartTextInputRef}
+                              type="text"
+                              className="editor-input sk-nudge-text-input"
+                              value={getSelectedPartInlineText(selectedPart)}
+                              onChange={e => handleSelectedPartInlineTextChange(selectedPart, e.target.value)}
+                              placeholder="Digite o texto do elemento…"
+                            />
+                          </label>
+                        )}
+                        {selectedPart.role !== 'extraGraphic' && (
+                          <label className="sk-nudge-field" title="Alterar cor deste elemento">
+                            <span>Cor</span>
+                            <input
+                              type="color"
+                              className="sk-nudge-color-input"
+                              value={normalizeColorForPicker(selectedPart.customColor || selectedPart.color)}
+                              onChange={e =>
+                                editor.updatePartProperty(selectedPartKey, { customColor: e.target.value })
+                              }
+                            />
+                            {selectedPart.customColor && (
+                              <button
+                                type="button"
+                                className="editor-btn subtle sk-canvas-tool-btn"
+                                onClick={() => editor.updatePartProperty(selectedPartKey, { customColor: null })}
+                                title="Restaurar cor original do elemento"
+                              >
+                                ↺
+                              </button>
+                            )}
+                          </label>
+                        )}
+                        <button
+                          type="button"
+                          className={`editor-btn subtle sk-canvas-tool-btn ${selectedPart.hidden ? 'is-active' : ''}`}
+                          onClick={() =>
+                            editor.updatePartProperty(selectedPartKey, { hidden: !selectedPart.hidden })
+                          }
+                          title={selectedPart.hidden ? 'Mostrar este elemento novamente na arte' : 'Ocultar este elemento na arte e no PSD'}
+                        >
+                          {selectedPart.hidden ? 'Mostrar' : 'Ocultar'}
+                        </button>
+                      </div>
+                    )}
                   </div>
                 ) : (
                   <div className="sk-canvas-hint">
-                    <span>Clique ou arraste para selecionar camadas · Alças laterais ajustam Largura (L) e Altura (A) · Alça circular (↻) rotaciona</span>
+                    <span>Clique ou arraste qualquer elemento para mover/girar · Duplo clique para editar texto · Alças ajustam L/A</span>
                     {hasAnyPartAdjustment && (
                       <button
                         type="button"
                         className="editor-btn subtle sk-canvas-tool-btn"
                         onClick={() => editor.resetPartAdjustments()}
-                        title="Restaurar posição e tamanho de todas as camadas ajustadas"
+                        title="Restaurar posição, tamanho, cor e visibilidade de todas as camadas ajustadas"
                       >
                         Resetar tudo
                       </button>
@@ -2829,6 +3230,19 @@ export default function App() {
                 marqueeMode={canvasMarqueeMode}
                 onSelectPart={imported ? setSelectedPartKey : undefined}
                 onSelectParts={imported ? setSelectedPartKeys : undefined}
+                onDoubleClickPart={
+                  imported
+                    ? partKey => {
+                        setSelectedPartKeys([partKey]);
+                        if (typeof window !== 'undefined') {
+                          window.requestAnimationFrame(() => {
+                            inlinePartTextInputRef.current?.focus();
+                            inlinePartTextInputRef.current?.select();
+                          });
+                        }
+                      }
+                    : undefined
+                }
                 onMarqueeComplete={() => setCanvasMarqueeMode(false)}
                 onUpdatePartAdjustment={imported ? editor.updatePartAdjustment : undefined}
                 onUpdateMultiplePartAdjustments={imported ? editor.updateMultiplePartAdjustments : undefined}
@@ -2926,6 +3340,7 @@ export default function App() {
         onRefreshLibrary={refresh}
         isActive={section === 'offers'}
         requestConfirmation={confirmAction}
+        requestPsdConflict={requestPsdConflict}
         selectedItemIds={offerSelectedItemIds}
         onSelectedItemIdsChange={setOfferSelectedItemIds}
         onStartBatchEdit={startBatchEdit}
@@ -2969,7 +3384,7 @@ export default function App() {
         onOpenConductor={() => setSection('conductor')}
       />
     </div>
-    <div hidden={section !== 'scantech'} className="library-container"><ScantechCreator libraryData={data} run={run} onPrintBatch={handlePrintBatch} onRefreshLibrary={refresh}/></div>
+    <div hidden={section !== 'scantech'} className="library-container"><ScantechCreator libraryData={data} run={run} onPrintBatch={handlePrintBatch} onRefreshLibrary={refresh} requestPsdConflict={requestPsdConflict}/></div>
     <div hidden={section !== 'conductor'} className="library-container">
       <PrintConductor
         queue={conductorQueue}
@@ -3164,7 +3579,13 @@ export default function App() {
       onCancel={() => resolveConfirm(false)}
     />
 
-    {/* Painel de Histórico de Salvamento do Documento Atual */}
+    {/* Modal de Conflito ao Exportar/Salvar PSD com o mesmo nome */}
+    <PsdConflictModal
+      request={psdConflictState?.request ?? null}
+      onResolve={resolvePsdConflictModal}
+    />
+
+    {/* Painel de Histórico de Salvamento e Fila de Produtos */}
     <SaveHistoryPanel
       isOpen={showSaveHistoryPanel}
       onClose={() => setShowSaveHistoryPanel(false)}
@@ -3180,10 +3601,17 @@ export default function App() {
       onSaveCurrentNow={async () => {
         await save(false, false);
       }}
+      onOpenQueueItem={handleOpenProductQueueItem}
+      onAddQueueItemToConductor={handleAddProductQueueItemToConductor}
     />
 
-    {/* Modal de Histórico de Impressão */}
-    <PrintHistoryModal isOpen={showHistoryModal} onClose={() => setShowHistoryModal(false)} />
+    {/* Modal de Histórico (Fila de Produtos + Impressões) */}
+    <PrintHistoryModal
+      isOpen={showHistoryModal}
+      onClose={() => setShowHistoryModal(false)}
+      onOpenQueueItem={handleOpenProductQueueItem}
+      onAddQueueItemToConductor={handleAddProductQueueItemToConductor}
+    />
 
     {/* Modal de Atalhos de Teclado do Operador */}
     <ShortcutsModal isOpen={showShortcutsModal} onClose={() => setShowShortcutsModal(false)} />

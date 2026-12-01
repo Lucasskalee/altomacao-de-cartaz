@@ -23,6 +23,12 @@ import type { PsdImportOfferContext } from '../../features/ofertas/types';
 import { analyzePsd, buildArtwork, type PsdRoleMap } from '../../features/psd/importer';
 import { readPsdByPath, selectPsd } from '../../features/psd/service';
 import {
+  isSamePsdPath,
+  replacePathFileName,
+  type PsdConflictRequest,
+  type PsdConflictResolution,
+} from '../../features/psd/exportFileName';
+import {
   applyExcelToScantechCampaign,
   buildCartazFromScantechView,
   buildOutputPsdPath,
@@ -61,6 +67,7 @@ type Props = {
   run: (action: () => Promise<void>) => void;
   onRefreshLibrary?: () => Promise<void>;
   onPrintBatch: (posters: Poster[]) => void;
+  requestPsdConflict?: (request: PsdConflictRequest) => Promise<PsdConflictResolution>;
 };
 
 const money = (cents: number | null) =>
@@ -72,7 +79,13 @@ const nextWeekIso = () => {
   return d.toISOString().slice(0, 10);
 };
 
-export function ScantechCreator({ libraryData, run, onRefreshLibrary, onPrintBatch }: Props) {
+export function ScantechCreator({
+  libraryData,
+  run,
+  onRefreshLibrary,
+  onPrintBatch,
+  requestPsdConflict,
+}: Props) {
   const [campaigns, setCampaigns] = useState<ScantechCampaign[]>([]);
   const [loadErrors, setLoadErrors] = useState<string[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -624,7 +637,7 @@ export function ScantechCreator({ libraryData, run, onRefreshLibrary, onPrintBat
     const shouldExportPsd = exportFormat === 'both' || exportFormat === 'psd';
     const shouldExportSkcartaz = exportFormat === 'both' || exportFormat === 'skcartaz';
 
-    const jobs: ScantechExportJob[] = shouldExportPsd
+    const rawJobs: ScantechExportJob[] = shouldExportPsd
       ? readyViews.map(v => {
           const adjustment = v.artwork ? computeWholePriceAdjustment(v.artwork, v.wholeValue) : null;
           return {
@@ -647,9 +660,46 @@ export function ScantechCreator({ libraryData, run, onRefreshLibrary, onPrintBat
             safeRightLimit: adjustment?.safeRightLimit ?? 0,
             horizontalScale: adjustment?.horizontalScale ?? 1,
             normalizedTransform: adjustment?.normalized ? adjustment.normalizedTransform : null,
+            allowSamePath: false,
           };
         })
       : [];
+
+    const jobs: ScantechExportJob[] = [];
+    if (shouldExportPsd && rawJobs.length > 0) {
+      const usedDestPaths = new Set<string>();
+      let applyAllReplace = false;
+      for (const candidateJob of rawJobs) {
+        let nextJob = { ...candidateJob };
+        const sameAsSource = isSamePsdPath(nextJob.outputPsdPath, nextJob.sourcePsdPath);
+        const duplicateDest = usedDestPaths.has(nextJob.outputPsdPath.toLowerCase());
+        if (sameAsSource || duplicateDest) {
+          if (applyAllReplace) {
+            nextJob.allowSamePath = sameAsSource;
+          } else if (requestPsdConflict) {
+            const targetFileName = nextJob.outputPsdPath.split(/[\\/]/).pop() || 'cartaz.psd';
+            const res = await requestPsdConflict({
+              currentFileName: targetFileName,
+              destinationPath: nextJob.outputPsdPath,
+              isSameAsSource: sameAsSource,
+              allowApplyAll: rawJobs.length > 1,
+            });
+            if (res.action === 'cancel') {
+              continue;
+            }
+            if (res.action === 'replace') {
+              nextJob.allowSamePath = sameAsSource;
+              if (res.applyAll) applyAllReplace = true;
+            } else if (res.action === 'rename') {
+              nextJob.outputPsdPath = replacePathFileName(nextJob.outputPsdPath, res.newFileName);
+              nextJob.allowSamePath = isSamePsdPath(nextJob.outputPsdPath, nextJob.sourcePsdPath);
+            }
+          }
+        }
+        usedDestPaths.add(nextJob.outputPsdPath.toLowerCase());
+        jobs.push(nextJob);
+      }
+    }
 
     let batchResult: ScantechExportBatchResult;
     if (shouldExportPsd && jobs.length > 0) {

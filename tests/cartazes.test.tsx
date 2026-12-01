@@ -1889,7 +1889,7 @@ test('Exportações e pastas em ordem alfabética: sem F7 na frente dos nomes de
   );
   assert.equal(reused.path, 'C:\\Biblioteca\\leite-l-vida-lider-1l [A5] - 18722.skcartaz');
 
-  // 4. Scantech também exporta sem F7 na frente, removendo eventual prefixo F7 do PSD de origem
+  // 4. Scantech preserva o nome exato do arquivo PSD de origem ao exportar .psd (e mantém .skcartaz padronizado)
   const scantechItem: any = {
     f7: '8473',
     description: 'MAC LIANE SEMOLA 500G',
@@ -1897,7 +1897,7 @@ test('Exportações e pastas em ordem alfabética: sem F7 na frente dos nomes de
   };
   assert.equal(
     buildOutputPsdPath('C:\\Exportados', scantechItem),
-    'C:\\Exportados\\mac-liane-semola-500g-8473-oferta.psd'
+    'C:\\Exportados\\8473-mac-liane-semola-500g.psd'
   );
   assert.equal(
     buildOutputSkcartazPath('C:\\Exportados', scantechItem),
@@ -3206,5 +3206,567 @@ test('Salvar Como: sugere nome começando pela descrição do produto/PSD e deix
   };
   assert.equal(buildSuggestedSaveFileName(docSemF7), 'linguica-sadia-suina.psd');
 });
+
+test('Edição por caixa: extrai as 7 camadas nativas de modelo_caixa.psd e habilita mover/escalar/rotacionar na caixa dinâmica', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { resolve } = await import('node:path');
+  const { analyzePsd, buildArtwork } = await import('../src/features/psd/importer');
+  const {
+    getEditableParts,
+    getLockedGroupParts,
+    getPartKey,
+    VIRTUAL_BOX_LAYER_IDS,
+  } = await import('../src/components/editor/importedRenderer');
+  const { applyPartAdjustmentToDocument } = await import('../src/hooks/useCartaz');
+
+  // 1) PSD nativo de caixa (modelo_caixa.psd) deve expor todas as 7 camadas da caixa como editáveis
+  const caixaPath = resolve(process.cwd(), 'public/templates/modelo_caixa.psd');
+  const caixaBuf = readFileSync(caixaPath);
+  const caixaAb = caixaBuf.buffer.slice(caixaBuf.byteOffset, caixaBuf.byteOffset + caixaBuf.byteLength);
+  const caixaAnalysis = await analyzePsd(caixaAb, 'modelo_caixa.psd', '/templates/modelo_caixa.psd');
+  const caixaArtwork = buildArtwork(caixaAnalysis, caixaAnalysis.suggested, caixaAnalysis.templateSuggested);
+
+  const nativeBoxRoles = new Set((caixaArtwork.boxParts ?? []).map(p => p.role));
+  for (const role of ['boxDivider', 'boxLabel', 'boxQuantity', 'boxWhole', 'boxFraction', 'boxFractionRule', 'boxDecimal'] as const) {
+    assert.ok(nativeBoxRoles.has(role), `modelo_caixa.psd deve expor camada nativa ${role}`);
+  }
+
+  const nativeEditable = getEditableParts(caixaArtwork, { hasBoxPrice: true, boxPrice: '32,28', boxQuantity: 12, boxUnitLabel: 'UND.' });
+  const boxWholePart = nativeEditable.find(p => p.role === 'boxWhole');
+  assert.ok(boxWholePart, 'boxWhole deve aparecer em getEditableParts');
+  const lockedBoxGroup = getLockedGroupParts(nativeEditable, 'boxWhole');
+  const lockedBoxRoles = new Set(lockedBoxGroup.map(p => p.role));
+  assert.deepEqual(
+    [...lockedBoxRoles].sort(),
+    ['boxDecimal', 'boxFraction', 'boxFractionRule', 'boxWhole']
+  );
+
+  // 2) PSD de oferta com modo caixa dinâmico ativado deve expor as 7 camadas virtuais da caixa e persistir ajustes
+  const ofertaPath = resolve(process.cwd(), 'public/templates/modelo_oferta.psd');
+  const ofertaBuf = readFileSync(ofertaPath);
+  const ofertaAb = ofertaBuf.buffer.slice(ofertaBuf.byteOffset, ofertaBuf.byteOffset + ofertaBuf.byteLength);
+  const ofertaAnalysis = await analyzePsd(ofertaAb, 'modelo_oferta.psd', '/templates/modelo_oferta.psd');
+  const ofertaArtwork = buildArtwork(ofertaAnalysis, ofertaAnalysis.suggested, ofertaAnalysis.templateSuggested);
+
+  const dynamicCtx = {
+    hasBoxPrice: true,
+    boxPrice: '52,35',
+    boxQuantity: 15,
+    boxUnitLabel: 'UND.',
+  };
+  const dynEditable = getEditableParts(ofertaArtwork, dynamicCtx);
+  const dynBoxWhole = dynEditable.find(p => p.role === 'boxWhole');
+  const dynBoxQty = dynEditable.find(p => p.role === 'boxQuantity');
+  assert.ok(dynBoxWhole && dynBoxWhole.layerId === VIRTUAL_BOX_LAYER_IDS.boxWhole);
+  assert.ok(dynBoxQty && dynBoxQty.layerId === VIRTUAL_BOX_LAYER_IDS.boxQuantity);
+
+  let doc = createDocument();
+  doc = {
+    ...doc,
+    product: {
+      ...doc.product,
+      hasBoxPrice: true,
+      boxPriceCents: 5235,
+      boxQuantity: 15,
+      boxUnitLabel: 'UND.',
+    },
+    layout: {
+      template: 'imported-psd',
+      paper: 'A5',
+      orientation: 'portrait',
+      artwork: ofertaArtwork,
+    },
+  };
+
+  // Aplica movimento + escala + rotação em boxWhole e boxQuantity
+  doc = applyPartAdjustmentToDocument(doc, getPartKey(dynBoxWhole), { dx: 24, dy: -16, scale: 1.15, rotation: 8 });
+  doc = applyPartAdjustmentToDocument(doc, getPartKey(dynBoxQty), { dx: -18, dy: 12, scale: 1 });
+  assert.equal(doc.layout.template, 'imported-psd');
+  const updatedEditable = getEditableParts(doc.layout.artwork, dynamicCtx);
+  const movedWhole = updatedEditable.find(p => p.role === 'boxWhole');
+  const movedQty = updatedEditable.find(p => p.role === 'boxQuantity');
+  assert.deepEqual(movedWhole?.adjustments, { dx: 24, dy: -16, scale: 1.15, rotation: 8 });
+  assert.deepEqual(movedQty?.adjustments, { dx: -18, dy: 12, scale: 1 });
+
+  // Reset geral limpa todos os ajustes virtuais de caixa
+  const resetDoc = applyPartAdjustmentToDocument(doc, '*', null);
+  assert.equal(resetDoc.layout.template, 'imported-psd');
+  assert.equal(resetDoc.layout.artwork.boxParts, undefined);
+});
+
+test('Exportação PSD preserva ajustes manuais de posição/escala/rotação nos valores e textos da caixa', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { resolve } = await import('node:path');
+  const { readPsd } = await import('ag-psd');
+  const { analyzePsd, buildArtwork } = await import('../src/features/psd/importer');
+  const { VIRTUAL_BOX_LAYER_IDS } = await import('../src/components/editor/importedRenderer');
+  const {
+    exportDerivedPsdDirect,
+    extractLayerAdjustmentsFromArtwork,
+  } = await import('../src/features/scantech/directExport');
+  const { applyPartAdjustmentToDocument } = await import('../src/hooks/useCartaz');
+
+  const ofertaPath = resolve(process.cwd(), 'public/templates/modelo_oferta.psd');
+  const ofertaBuf = readFileSync(ofertaPath);
+  const ofertaAb = ofertaBuf.buffer.slice(ofertaBuf.byteOffset, ofertaBuf.byteOffset + ofertaBuf.byteLength);
+  const analysis = await analyzePsd(ofertaAb, 'modelo_oferta.psd', '/templates/modelo_oferta.psd');
+  const artwork = buildArtwork(analysis, analysis.suggested, analysis.templateSuggested);
+
+  const memIo = () => {
+    let written: Uint8Array | null = null;
+    return {
+      io: {
+        readSourcePsd: async () => ofertaAb,
+        writeOutputPsd: async (_out: string, _src: string, bytes: Uint8Array) => {
+          written = bytes;
+        },
+      },
+      getBytes: () => written,
+    };
+  };
+
+  // Exportação base sem ajuste manual na caixa
+  const baseStore = memIo();
+  const baseRes = await exportDerivedPsdDirect(
+    {
+      sourcePsdBuffer: ofertaAb,
+      outputPsdPath: 'base.psd',
+      title: 'ANTARCTICA',
+      whole: '3',
+      fraction: '49',
+      hasBoxPrice: true,
+      boxQuantity: 15,
+      boxUnitLabel: 'UND.',
+      boxWhole: '52',
+      boxFraction: '35',
+      roles: {
+        wholeLayerId: artwork.priceParts.find(p => p.role === 'whole')?.layerId,
+        fractionLayerId: artwork.priceParts.find(p => p.role === 'fraction')?.layerId,
+      },
+    },
+    baseStore.io
+  );
+  assert.equal(baseRes.ok, true);
+
+  // Exportação com ajuste manual em boxWhole (+30, -20) e boxQuantity (-22, +14)
+  let doc = createDocument();
+  doc = {
+    ...doc,
+    product: { ...doc.product, hasBoxPrice: true, boxPriceCents: 5235, boxQuantity: 15, boxUnitLabel: 'UND.' },
+    layout: { template: 'imported-psd', paper: 'A5', orientation: 'portrait', artwork },
+  };
+  doc = applyPartAdjustmentToDocument(doc, `boxWhole:${VIRTUAL_BOX_LAYER_IDS.boxWhole}`, { dx: 30, dy: -20, scale: 1 });
+  doc = applyPartAdjustmentToDocument(doc, `boxQuantity:${VIRTUAL_BOX_LAYER_IDS.boxQuantity}`, { dx: -22, dy: 14, scale: 1 });
+
+  const adjStore = memIo();
+  const adjRes = await exportDerivedPsdDirect(
+    {
+      sourcePsdBuffer: ofertaAb,
+      outputPsdPath: 'adj.psd',
+      title: 'ANTARCTICA',
+      whole: '3',
+      fraction: '49',
+      hasBoxPrice: true,
+      boxQuantity: 15,
+      boxUnitLabel: 'UND.',
+      boxWhole: '52',
+      boxFraction: '35',
+      layerAdjustments: extractLayerAdjustmentsFromArtwork(doc.layout.template === 'imported-psd' ? doc.layout.artwork : null),
+      roles: {
+        wholeLayerId: artwork.priceParts.find(p => p.role === 'whole')?.layerId,
+        fractionLayerId: artwork.priceParts.find(p => p.role === 'fraction')?.layerId,
+      },
+    },
+    adjStore.io
+  );
+  assert.equal(adjRes.ok, true);
+
+  const basePsd = readPsd(baseStore.getBytes()!.buffer as ArrayBuffer, { skipLayerImageData: true, skipCompositeImageData: true });
+  const adjPsd = readPsd(adjStore.getBytes()!.buffer as ArrayBuffer, { skipLayerImageData: true, skipCompositeImageData: true });
+
+  const baseBoxWhole = basePsd.children?.find(l => l.name === '46');
+  const adjBoxWhole = adjPsd.children?.find(l => l.name === '46');
+  assert.ok(baseBoxWhole?.text?.transform && adjBoxWhole?.text?.transform);
+  assert.ok(
+    Math.abs((adjBoxWhole.text.transform[4] - baseBoxWhole.text.transform[4]) - 30) <= 2,
+    'boxWhole deve deslocar +30px em X no PSD exportado'
+  );
+  assert.ok(
+    Math.abs((adjBoxWhole.text.transform[5] - baseBoxWhole.text.transform[5]) - (-20)) <= 2,
+    'boxWhole deve deslocar -20px em Y no PSD exportado'
+  );
+
+  const baseBoxQty = basePsd.children?.find(l => l.name?.includes('UND.'));
+  const adjBoxQty = adjPsd.children?.find(l => l.name?.includes('UND.'));
+  assert.ok(baseBoxQty?.text?.transform && adjBoxQty?.text?.transform);
+  assert.ok(
+    Math.abs((adjBoxQty.text.transform[4] - baseBoxQty.text.transform[4]) - (-22)) <= 2,
+    'boxQuantity deve deslocar -22px em X no PSD exportado'
+  );
+  assert.ok(
+    Math.abs((adjBoxQty.text.transform[5] - baseBoxQty.text.transform[5]) - 14) <= 2,
+    'boxQuantity deve deslocar +14px em Y no PSD exportado'
+  );
+});
+
+test('Todos os elementos editáveis: extrai divisórias, selos, textos extras de vencimento e imagem do produto', async () => {
+  const { resolve } = await import('node:path');
+  const {
+    getEditableParts,
+    getPartDisplayLabel,
+    getPartKey,
+    VIRTUAL_PRODUCT_IMAGE_LAYER_ID,
+  } = await import('../src/components/editor/importedRenderer');
+  const {
+    applyPartAdjustmentToDocument,
+    applyPartPropertyUpdateToDocument,
+  } = await import('../src/hooks/useCartaz');
+
+  const loadTemplate = async (name: string) => {
+    const buf = readFileSync(resolve(process.cwd(), 'public/templates', name));
+    const ab = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+    const analysis = await analyzePsd(ab, name, `/templates/${name}`);
+    return buildArtwork(analysis, analysis.suggested, analysis.templateSuggested);
+  };
+
+  // 1) modelo_oferta.psd: divisória superior extraída, mas fundo de página (Rectangle 5) fica no staticBackground
+  const ofertaArt = await loadTemplate('modelo_oferta.psd');
+  assert.ok((ofertaArt.extraParts?.length ?? 0) >= 1, 'modelo_oferta deve extrair a barra divisória como extraShape');
+  assert.ok(
+    ofertaArt.extraParts?.some(p => p.role === 'extraShape'),
+    'modelo_oferta deve conter ao menos um extraShape editável'
+  );
+  assert.ok(
+    !ofertaArt.extraParts?.some(p => (p.bounds.right - p.bounds.left) >= ofertaArt.canvas.width * 0.9 && (p.bounds.bottom - p.bounds.top) >= ofertaArt.canvas.height * 0.9),
+    'Fundo de página inteira (Rectangle 5) não deve ser extraído como extraPart'
+  );
+
+  // 2) modelo_caixa.psd: extrai divisória superior e selo UN
+  const caixaArt = await loadTemplate('modelo_caixa.psd');
+  assert.ok(caixaArt.extraParts?.some(p => p.role === 'extraShape'), 'modelo_caixa deve extrair barra divisória');
+  assert.ok(caixaArt.extraParts?.some(p => p.role === 'extraGraphic'), 'modelo_caixa deve extrair selo UN');
+
+  // 3) modelo_vencimento.psd: extrai textos de aviso (VENCIMENTO, ITEM PRÓXIMO..., NÃO EFETUAMOS...) e barras
+  const vencArt = await loadTemplate('modelo_vencimento.psd');
+  const vencExtraTexts = (vencArt.extraParts ?? []).filter(p => p.role === 'extraText');
+  assert.ok(vencExtraTexts.length >= 3, `modelo_vencimento deve extrair >=3 textos extras, encontrou ${vencExtraTexts.length}`);
+  assert.ok(
+    vencExtraTexts.some(p => /N[AÃ]O EFETUAMOS A TROCA/i.test(p.originalText ?? '')),
+    'Texto NÃO EFETUAMOS A TROCA deve estar editável'
+  );
+
+  // 4) getEditableParts inclui extraParts + imagem do produto quando presente, e omite extraParts no Destaque
+  const partsWithImg = getEditableParts(vencArt, {
+    productImage: { dataUrl: pixel, fileName: 'foto.png' },
+  });
+  const prodImgPart = partsWithImg.find(p => p.layerId === VIRTUAL_PRODUCT_IMAGE_LAYER_ID);
+  assert.ok(prodImgPart, 'Imagem do produto deve aparecer como elemento editável no canvas');
+  assert.equal(getPartDisplayLabel(prodImgPart!), 'Foto do Produto');
+
+  const destaqueParts = getEditableParts({ ...vencArt, posterModel: 'destaque' });
+  assert.ok(
+    !destaqueParts.some(p => p.role === 'extraText' || p.role === 'extraShape'),
+    'Modo Destaque não deve listar divisórias/avisos do PSD padrão'
+  );
+
+  // 5) Mover/editar texto/cor/ocultar em extraText e na imagem do produto via helpers puros
+  const targetExtra = vencExtraTexts[0];
+  const extraKey = getPartKey(targetExtra);
+  const prodKey = getPartKey(prodImgPart!);
+  let doc = createDocument();
+  doc = {
+    ...doc,
+    product: { ...doc.product, productImage: { dataUrl: pixel, fileName: 'foto.png' } },
+    layout: { template: 'imported-psd', paper: 'A5', orientation: 'portrait', artwork: vencArt },
+  };
+
+  doc = applyPartAdjustmentToDocument(doc, extraKey, { dx: 18, dy: -24, scale: 1.15, rotation: -5 });
+  doc = applyPartPropertyUpdateToDocument(doc, extraKey, {
+    customText: 'OFERTA RELÂMPAGO',
+    customColor: '#0044cc',
+    hidden: true,
+  });
+  doc = applyPartAdjustmentToDocument(doc, prodKey, { dx: 40, dy: 25, scale: 0.9, rotation: 10 });
+
+  assert.equal(doc.layout.template, 'imported-psd');
+  const savedExtra = doc.layout.artwork.extraParts?.find(p => getPartKey(p) === extraKey);
+  assert.equal(savedExtra?.adjustments?.dx, 18);
+  assert.equal(savedExtra?.adjustments?.dy, -24);
+  assert.equal(savedExtra?.adjustments?.rotation, -5);
+  assert.equal(savedExtra?.customText, 'OFERTA RELÂMPAGO');
+  assert.equal(savedExtra?.customColor, '#0044cc');
+  assert.equal(savedExtra?.hidden, true);
+
+  const savedProd = doc.layout.artwork.extraParts?.find(p => p.layerId === VIRTUAL_PRODUCT_IMAGE_LAYER_ID);
+  assert.equal(savedProd?.adjustments?.dx, 40);
+  assert.equal(savedProd?.adjustments?.rotation, 10);
+
+  // Resetar tudo limpa ajustes, cor e oculto e remove entrada virtual da imagem do produto
+  const resetDoc = applyPartAdjustmentToDocument(doc, '*', null);
+  assert.equal(resetDoc.layout.template, 'imported-psd');
+  const resetExtra = resetDoc.layout.artwork.extraParts?.find(p => getPartKey(p) === extraKey);
+  assert.equal(resetExtra?.adjustments, undefined);
+  assert.equal(resetExtra?.customColor, undefined);
+  assert.equal(resetExtra?.hidden, undefined);
+  assert.equal(
+    resetDoc.layout.artwork.extraParts?.some(p => p.layerId === VIRTUAL_PRODUCT_IMAGE_LAYER_ID),
+    false
+  );
+});
+
+test('Exportação PSD persiste texto customizado, cor, ocultação e deslocamento de camadas extras (modelo_vencimento)', async () => {
+  const { resolve } = await import('node:path');
+  const { readPsd } = await import('ag-psd');
+  const {
+    exportDerivedPsdDirect,
+    extractLayerAdjustmentsFromArtwork,
+    resolveLayerByPath,
+  } = await import('../src/features/scantech/directExport');
+  const { getPartKey } = await import('../src/components/editor/importedRenderer');
+  const {
+    applyPartAdjustmentToDocument,
+    applyPartPropertyUpdateToDocument,
+  } = await import('../src/hooks/useCartaz');
+
+  const vencPath = resolve(process.cwd(), 'public/templates/modelo_vencimento.psd');
+  const vencBuf = readFileSync(vencPath);
+  const vencAb = vencBuf.buffer.slice(vencBuf.byteOffset, vencBuf.byteOffset + vencBuf.byteLength);
+  const analysis = await analyzePsd(vencAb, 'modelo_vencimento.psd', '/templates/modelo_vencimento.psd');
+  const artwork = buildArtwork(analysis, analysis.suggested, analysis.templateSuggested);
+
+  const noExchangePart = (artwork.extraParts ?? []).find(
+    p => p.role === 'extraText' && /N[AÃ]O EFETUAMOS/i.test(p.originalText ?? '')
+  );
+  const dividerPart = (artwork.extraParts ?? []).find(p => p.role === 'extraShape');
+  assert.ok(noExchangePart, 'Camada NÃO EFETUAMOS A TROCA deve existir em extraParts');
+  assert.ok(dividerPart, 'Camada divisória extraShape deve existir em extraParts');
+
+  let doc = createDocument();
+  doc = {
+    ...doc,
+    product: { ...doc.product, name: 'BALANCE', validityText: '15/06', priceCents: 1197 },
+    layout: { template: 'imported-psd', paper: 'A5', orientation: 'portrait', artwork },
+  };
+  doc = applyPartAdjustmentToDocument(doc, getPartKey(noExchangePart), { dx: 25, dy: -15, scale: 1 });
+  doc = applyPartPropertyUpdateToDocument(doc, getPartKey(noExchangePart), {
+    customText: 'SEM TROCA NA PROMOCAO',
+    customColor: '#123456',
+  });
+  doc = applyPartPropertyUpdateToDocument(doc, getPartKey(dividerPart), { hidden: true });
+
+  let written: Uint8Array | null = null;
+  const res = await exportDerivedPsdDirect(
+    {
+      sourcePsdBuffer: vencAb,
+      outputPsdPath: 'vencimento_editado.psd',
+      title: 'BALANCE',
+      whole: '11',
+      fraction: '97',
+      validityText: '15/06',
+      layerAdjustments: extractLayerAdjustmentsFromArtwork(
+        doc.layout.template === 'imported-psd' ? doc.layout.artwork : null
+      ),
+      roles: {
+        wholeLayerId: artwork.priceParts.find(p => p.role === 'whole')?.layerId,
+        fractionLayerId: artwork.priceParts.find(p => p.role === 'fraction')?.layerId,
+        validityLayerId: artwork.priceParts.find(p => p.role === 'validity')?.layerId,
+      },
+    },
+    {
+      readSourcePsd: async () => vencAb,
+      writeOutputPsd: async (_out, _src, bytes) => {
+        written = bytes;
+      },
+    }
+  );
+  assert.equal(res.ok, true);
+  assert.ok(written, 'PSD derivado deve ter sido gravado');
+
+  const outPsd = readPsd(written!.buffer as ArrayBuffer, {
+    skipLayerImageData: true,
+    skipCompositeImageData: true,
+  });
+  const exportedNoExchange = resolveLayerByPath(outPsd, noExchangePart.layerId);
+  const exportedDivider = resolveLayerByPath(outPsd, dividerPart.layerId);
+  assert.equal(exportedNoExchange?.text?.text, 'SEM TROCA NA PROMOCAO');
+  const exportedRgb = exportedNoExchange?.text?.style?.fillColor as { r: number; g: number; b: number } | undefined;
+  assert.ok(exportedRgb, 'Cor customizada deve persistir no PSD');
+  assert.deepEqual(
+    { r: Math.round(exportedRgb.r), g: Math.round(exportedRgb.g), b: Math.round(exportedRgb.b) },
+    { r: 0x12, g: 0x34, b: 0x56 }
+  );
+  assert.equal(exportedDivider?.hidden, true);
+});
+
+test('Nomeação exata de PSD exportado preserva nome original do PSD da loja e conflitos oferecem Substituir ou Trocar nome', async () => {
+  const {
+    extractLinkedPsdFileName,
+    hasLinkedStorePsd,
+    isOfficialStarterPsdName,
+    resolveExactPsdExportFileName,
+    sanitizePsdFileName,
+    isSamePsdPath,
+    replacePathFileName,
+    suggestAlternatePsdFileName,
+  } = await import('../src/features/psd/exportFileName');
+  const { buildSuggestedSaveFileName } = await import('../src/hooks/useCartaz');
+  const { PsdConflictModal } = await import('../src/components/common/PsdConflictModal');
+
+  // 1. Mantém exatamente maiúsculas, acentos, espaços, pontos internos e código do PSD original da loja
+  assert.equal(
+    resolveExactPsdExportFileName({
+      sourceFileName: 'CERVEJA ANTARCTICA ORIGINAL 269ML - 48113.psd',
+      sourcePath: 'C:\\Loja\\CERVEJA ANTARCTICA ORIGINAL 269ML - 48113.psd',
+      fallbackFileName: 'cerveja-antarctica-a5-48113.psd',
+      fallbackDescription: 'cerveja-descricao-skcartaz',
+    }),
+    'CERVEJA ANTARCTICA ORIGINAL 269ML - 48113.psd'
+  );
+
+  // 1b. Prioridade estrita ao PSD vinculado em sourcePath mesmo se sourceFileName estiver vazio, starter ou .skcartaz
+  assert.equal(
+    resolveExactPsdExportFileName({
+      sourceFileName: 'modelo_oferta.psd',
+      sourcePath: 'C:\\Loja\\REFRIGERANTE COCA-COLA 2.5L.psd',
+      fallbackFileName: 'refrigerante-coca-cola-sk.psd',
+      fallbackDescription: 'REFRIGERANTE COCA COLA SK',
+    }),
+    'REFRIGERANTE COCA-COLA 2.5L.psd'
+  );
+  assert.equal(
+    resolveExactPsdExportFileName({
+      sourceFileName: 'refrigerante-coca-cola-48113.skcartaz',
+      sourcePath: '\\\\SERVIDOR\\Cartazes\\COCA COLA PET 2.5L.psd',
+      fallbackFileName: 'coca-cola-sk-fallback.psd',
+      fallbackDescription: 'DESCRICAO INTERNA SK',
+    }),
+    'COCA COLA PET 2.5L.psd'
+  );
+  assert.equal(
+    resolveExactPsdExportFileName({
+      sourceFileName: 'descricao-interna-sk.psd',
+      sourcePath: 'C:\\Loja\\ARROZ CAMIL TIPO 1 5KG.psd',
+      fallbackFileName: 'arroz-camil-sk.psd',
+      fallbackDescription: 'ARROZ CAMIL SK',
+    }),
+    'ARROZ CAMIL TIPO 1 5KG.psd'
+  );
+
+  // 1c. Um sourcePath de modelo oficial (/templates/...) não invalida um sourceFileName real da loja
+  assert.equal(
+    resolveExactPsdExportFileName({
+      sourceFileName: 'Café Pilão 500g.psd',
+      sourcePath: '/templates/modelo_oferta.psd',
+      fallbackFileName: 'cafe-pilao-sk.psd',
+      fallbackDescription: 'CAFE PILAO SK',
+    }),
+    'Café Pilão 500g.psd'
+  );
+  assert.equal(
+    extractLinkedPsdFileName({
+      sourceFileName: 'cerveja-sk.skcartaz',
+      sourcePath: null,
+    }),
+    null
+  );
+  assert.equal(
+    hasLinkedStorePsd({
+      sourceFileName: 'modelo_oferta.psd',
+      sourcePath: 'C:\\Loja\\FEIJAO CARIOCA 1KG.psd',
+    }),
+    true
+  );
+  assert.equal(sanitizePsdFileName('arroz-camil.skcartaz'), 'arroz-camil.psd');
+  assert.equal(sanitizePsdFileName('COCA COLA 2.5L.psd'), 'COCA COLA 2.5L.psd');
+
+  // 2. Modelos oficiais em branco caem no fallback da descrição (não sobrescrevem modelo_oferta.psd)
+  assert.equal(isOfficialStarterPsdName('modelo_oferta.psd'), true);
+  assert.equal(isOfficialStarterPsdName('modelo_oferta'), true);
+  assert.equal(isOfficialStarterPsdName('/templates/modelo_caixa.psd'), true);
+  assert.equal(isOfficialStarterPsdName('templates/modelo_vencimento.psd'), true);
+  assert.equal(isOfficialStarterPsdName('CERVEJA ANTARTICA.psd'), false);
+  assert.equal(
+    resolveExactPsdExportFileName({
+      sourceFileName: 'modelo_oferta.psd',
+      sourcePath: '/templates/modelo_oferta.psd',
+      fallbackDescription: 'ARROZ TIPO 1 5KG',
+    }),
+    'ARROZ TIPO 1 5KG.psd'
+  );
+
+  // 3. buildSuggestedSaveFileName mantém o nome exato do PSD da loja quando layout é imported-psd
+  const storePsdDoc = createDocument();
+  storePsdDoc.product.name = 'DESCRICAO ALTERADA NO SKCARTAZ';
+  storePsdDoc.product.productCode = '48113';
+  storePsdDoc.layout = {
+    template: 'imported-psd',
+    paper: 'A5',
+    orientation: 'portrait',
+    artwork: {
+      kind: 'imported-psd',
+      compatibility: 'ready',
+      source: {
+        fileName: 'Café Pilão Tradicional 500g.psd',
+        sha256: 'a'.repeat(64),
+        sourcePath: 'C:\\Cartazes\\Café Pilão Tradicional 500g.psd',
+      },
+      canvas: { width: 1000, height: 1400, resolutionPpi: 150, fit: 'contain' },
+      staticBackground: '',
+      originalPreview: '',
+      priceParts: [],
+      layers: [],
+      warnings: [],
+    },
+  };
+  assert.equal(buildSuggestedSaveFileName(storePsdDoc), 'Café Pilão Tradicional 500g.psd');
+
+  // 4. Modelo oficial em branco continua sugerindo descrição + F7 no final
+  const officialDoc = createDocument();
+  officialDoc.product.name = 'CERVEJA ORIGINAL LATA 269ML';
+  officialDoc.product.complement = '';
+  officialDoc.product.productCode = '48113';
+  officialDoc.layout = {
+    ...storePsdDoc.layout,
+    artwork: {
+      ...storePsdDoc.layout.artwork,
+      source: {
+        fileName: 'modelo_oferta.psd',
+        sha256: 'b'.repeat(64),
+        sourcePath: '/templates/modelo_oferta.psd',
+      },
+    },
+  };
+  assert.equal(buildSuggestedSaveFileName(officialDoc), 'cerveja-original-lata-269ml-48113.psd');
+
+  // 5. Detecção de mesmo arquivo PSD, troca de nome no caminho e sugestão incremental
+  assert.equal(
+    isSamePsdPath('C:\\Cartazes\\Café Pilão.psd', 'c:/cartazes/café pilão.psd'),
+    true
+  );
+  assert.equal(
+    replacePathFileName('C:\\Cartazes\\Café Pilão.psd', 'Café Pilão Oferta'),
+    'C:\\Cartazes\\Café Pilão Oferta.psd'
+  );
+  assert.equal(suggestAlternatePsdFileName('Café Pilão.psd'), 'Café Pilão (2).psd');
+  assert.equal(suggestAlternatePsdFileName('Café Pilão (2).psd'), 'Café Pilão (3).psd');
+
+  // 6. Modal de conflito PSD renderiza opções de Substituir arquivo e Trocar nome
+  const html = renderToStaticMarkup(
+    <PsdConflictModal
+      request={{
+        currentFileName: 'Café Pilão Tradicional 500g.psd',
+        destinationPath: 'C:\\Cartazes\\Café Pilão Tradicional 500g.psd',
+        isSameAsSource: true,
+        allowApplyAll: true,
+      }}
+      onResolve={() => {}}
+    />
+  );
+  assert.match(html, /Mesmo arquivo PSD de origem/);
+  assert.match(html, /Substituir arquivo/);
+  assert.match(html, /Trocar nome/);
+  assert.match(html, /Aplicar a mesma decisão/);
+});
+
 
 

@@ -1141,6 +1141,8 @@ pub struct WriteScantechPsdRequest {
     pub output_path: String,
     pub source_psd_path: String,
     pub bytes: Vec<u8>,
+    #[serde(default)]
+    pub allow_same_path: bool,
 }
 
 #[derive(Serialize)]
@@ -1172,7 +1174,7 @@ pub fn write_scantech_psd(
         PathBuf::new()
     };
 
-    if has_src && src_path.is_file() {
+    if !request.allow_same_path && has_src && src_path.is_file() {
         if paths_point_to_same_file(&out_path, &src_path) {
             return Err(
                 "Bloqueado por segurança: o arquivo de saída não pode sobrescrever o PSD original."
@@ -1270,8 +1272,8 @@ pub fn write_scantech_psd(
         }
     }
 
-    // 5. Verificação de integridade: assegura que o arquivo de origem nunca foi modificado
-    if has_src && src_path.is_file() {
+    // 5. Verificação de integridade: assegura que o arquivo de origem nunca foi modificado (exceto substituição explícita)
+    if !request.allow_same_path && has_src && src_path.is_file() {
         if let Ok(meta) = fs::metadata(&src_path) {
             if meta.len() != orig_len {
                 return Err("Alerta de integridade: o arquivo PSD original foi modificado.".into());

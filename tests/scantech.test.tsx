@@ -252,7 +252,7 @@ test('Sprint 07 — Fluxo Scantech: produtos sem F7, sem PSD, camadas invertidas
   assert.equal(vCorona.resolvedValidityText, 'OFERTA VÁLIDA ATÉ 31/10');
   assert.equal(
     buildOutputPsdPath('C:\\Exportados', vCorona.item),
-    'C:\\Exportados\\cerveja-corona-extra-lata-350ml-1001-oferta.psd'
+    'C:\\Exportados\\cerveja corona extra lata 350ml.psd'
   );
 
   // Item 2 (Arroz 38340): sem PSD associado -> bloqueado para exportação, mas usa validade global 30/10
@@ -1335,7 +1335,7 @@ test('Exportação Scantech: geração de caminho .skcartaz e criação de docum
   };
 
   const psdPath = buildOutputPsdPath('C:\\Exportados', item);
-  assert.equal(psdPath, 'C:\\Exportados\\acucar-cristal-2kg-30001-oferta.psd');
+  assert.equal(psdPath, 'C:\\Exportados\\acucar cristal 2kg.psd');
 
   const skPath = buildOutputSkcartazPath('C:\\Exportados', item);
   assert.equal(skPath, 'C:\\Exportados\\acucar-cristal-2kg-30001-oferta.skcartaz');
@@ -1383,6 +1383,26 @@ test('Exportação Scantech: geração de caminho .skcartaz e criação de docum
   const reloaded = deserialize(serialized);
   assert.equal(reloaded.product.productCode, '30001');
   assert.equal(reloaded.product.priceCents, 639);
+});
+
+test('Exportação Scantech: validateExportJobBasics bloqueia sobrescrita do PSD original por padrão e permite apenas com allowSamePath=true', () => {
+  const baseJob: any = {
+    itemId: 'item-same',
+    f7: '48113',
+    description: 'CERVEJA ORIGINAL',
+    sourcePsdPath: 'C:\\Loja\\CERVEJA ORIGINAL.psd',
+    outputPsdPath: 'C:\\Loja\\CERVEJA ORIGINAL.psd',
+    wholeLayerId: '1',
+    fractionLayerId: '2',
+    wholeValue: '3',
+    fractionValue: '49',
+  };
+
+  const blockedErr = validateExportJobBasics(baseJob);
+  assert.ok(blockedErr && /sobrescrever o PSD original/i.test(blockedErr));
+
+  const allowedErr = validateExportJobBasics({ ...baseJob, allowSamePath: true });
+  assert.equal(allowedErr, null);
 });
 
 

@@ -1,4 +1,5 @@
 import type { Cartaz, ImportedArtwork, PosterTemplateModel } from '../cartazes/types';
+import { isVirtualBoxLayerId } from '../../components/editor/importedRenderer';
 import { analyzePsd, buildArtwork } from './importer';
 
 const artworkCache = new Map<PosterTemplateModel, ImportedArtwork>();
@@ -120,21 +121,77 @@ function preserveRoleAdjustments(
   ) {
     return target;
   }
-  const adjByRole = new Map<string, ImportedArtwork['priceParts'][number]['adjustments']>();
-  for (const part of [...source.priceParts, ...(source.templateParts ?? [])]) {
-    if (part.adjustments) {
-      adjByRole.set(part.role, { ...part.adjustments });
+  type SavedOverride = {
+    adjustments?: ImportedArtwork['priceParts'][number]['adjustments'];
+    customColor?: string;
+    hidden?: boolean;
+  };
+  const overrideByRole = new Map<string, SavedOverride>();
+  for (const part of [
+    ...source.priceParts,
+    ...(source.templateParts ?? []),
+    ...(source.boxParts ?? []),
+  ]) {
+    if (part.adjustments || part.customColor || part.hidden) {
+      overrideByRole.set(part.role, {
+        ...(part.adjustments ? { adjustments: { ...part.adjustments } } : {}),
+        ...(part.customColor ? { customColor: part.customColor } : {}),
+        ...(part.hidden ? { hidden: true } : {}),
+      });
     }
   }
-  if (adjByRole.size === 0) return target;
+
+  const extraByLayerId = new Map<string, ImportedArtwork['priceParts'][number]>();
+  for (const part of source.extraParts ?? []) {
+    if (part.adjustments || part.customColor || part.hidden || part.customText !== undefined) {
+      extraByLayerId.set(part.layerId, part);
+    }
+  }
+
+  if (overrideByRole.size === 0 && extraByLayerId.size === 0) return target;
+
+  const applyRoleOverride = (part: ImportedArtwork['priceParts'][number]) => {
+    const saved = overrideByRole.get(part.role);
+    if (!saved) return part;
+    return {
+      ...part,
+      ...(saved.adjustments ? { adjustments: saved.adjustments } : {}),
+      ...(saved.customColor ? { customColor: saved.customColor } : {}),
+      ...(saved.hidden ? { hidden: true } : {}),
+    };
+  };
+
+  let nextBoxParts = target.boxParts?.map(applyRoleOverride);
+  if ((!nextBoxParts || nextBoxParts.length === 0) && source.boxParts?.length) {
+    const carriedVirtual = source.boxParts
+      .filter(part => (part.adjustments || part.customColor || part.hidden) && isVirtualBoxLayerId(part.layerId))
+      .map(part => ({
+        ...part,
+        ...(part.adjustments ? { adjustments: { ...part.adjustments } } : {}),
+      }));
+    if (carriedVirtual.length > 0) {
+      nextBoxParts = carriedVirtual;
+    }
+  }
+
+  const nextExtraParts = target.extraParts?.map(part => {
+    const saved = extraByLayerId.get(part.layerId);
+    if (!saved) return part;
+    return {
+      ...part,
+      ...(saved.adjustments ? { adjustments: { ...saved.adjustments } } : {}),
+      ...(saved.customColor ? { customColor: saved.customColor } : {}),
+      ...(saved.hidden ? { hidden: true } : {}),
+      ...(saved.customText !== undefined ? { customText: saved.customText } : {}),
+    };
+  });
+
   return {
     ...target,
-    priceParts: target.priceParts.map(part =>
-      adjByRole.has(part.role) ? { ...part, adjustments: adjByRole.get(part.role) } : part
-    ),
-    templateParts: target.templateParts?.map(part =>
-      adjByRole.has(part.role) ? { ...part, adjustments: adjByRole.get(part.role) } : part
-    ),
+    priceParts: target.priceParts.map(applyRoleOverride),
+    templateParts: target.templateParts?.map(applyRoleOverride),
+    ...(nextBoxParts ? { boxParts: nextBoxParts } : {}),
+    ...(nextExtraParts ? { extraParts: nextExtraParts } : {}),
   };
 }
 

@@ -22,6 +22,8 @@ export type SerializableArtworkInput = {
   layers: ImportedLayerInfo[];
   priceParts: ImportedPricePart[];
   templateParts?: ImportedPricePart[];
+  boxParts?: ImportedPricePart[];
+  extraParts?: ImportedPricePart[];
   posterModel?: ImportedArtwork['posterModel'];
 };
 
@@ -51,6 +53,8 @@ export type PreparedPosterRenderPlan = {
   fraction: string;
   normalizedPriceParts: ImportedPricePart[];
   templateParts: ImportedPricePart[];
+  boxParts: ImportedPricePart[];
+  extraParts: ImportedPricePart[];
   wholeAdjustment: WholePriceAdjustment;
   hasNativeBoxLayers: boolean;
 };
@@ -72,6 +76,8 @@ export function extractSerializableArtwork(artwork: ImportedArtwork): Serializab
     layers: artwork.layers,
     priceParts: artwork.priceParts,
     templateParts: artwork.templateParts,
+    boxParts: artwork.boxParts,
+    extraParts: artwork.extraParts?.map(({ imageDataUrl: _img, ...rest }) => rest),
     posterModel: artwork.posterModel,
   };
 }
@@ -107,6 +113,8 @@ export function preparePosterRenderPlan(input: PosterRenderWorkerInput): Prepare
   const { whole, fraction } = sanitizePriceForPlan(price);
   const normalizedPriceParts = clampPartList(normalizePsdPriceParts(lightweightArtwork));
   const templateParts = clampPartList(artwork.templateParts);
+  const boxParts = clampPartList(artwork.boxParts);
+  const extraParts = clampPartList(artwork.extraParts);
   const wholeAdjustment = computeWholePriceAdjustment(lightweightArtwork, whole);
 
   const hasNativeBoxLayers = Boolean(
@@ -125,6 +133,8 @@ export function preparePosterRenderPlan(input: PosterRenderWorkerInput): Prepare
     dynamicTexts: dynamicTexts ?? null,
     normalizedPriceParts,
     templateParts,
+    boxParts,
+    extraParts,
     wholeAdjustment,
     hasNativeBoxLayers,
   });
@@ -140,6 +150,8 @@ export function preparePosterRenderPlan(input: PosterRenderWorkerInput): Prepare
     fraction,
     normalizedPriceParts,
     templateParts,
+    boxParts,
+    extraParts,
     wholeAdjustment,
     hasNativeBoxLayers,
   };

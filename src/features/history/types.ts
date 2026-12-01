@@ -26,3 +26,26 @@ export interface PrintHistoryFilter {
   query?: string; // Busca por nome de produto ou F7
 }
 
+export type ProductQueueAction = 'opened' | 'edited' | 'saved';
+
+export interface ProductQueueHistoryEntry {
+  id: string;
+  documentId: string;
+  productName: string;
+  complement?: string;
+  category?: string;
+  unit?: string;
+  priceCents: number;
+  hasBoxPrice?: boolean;
+  boxPriceCents?: number;
+  boxQuantity?: number;
+  f7?: string | null;
+  sourcePath?: string | null;
+  sourcePsdName?: string | null;
+  posterModel: string;
+  paper: PaperSize;
+  action: ProductQueueAction;
+  updatedAt: number;
+  formattedDate: string;
+  snapshotJson?: string;
+}

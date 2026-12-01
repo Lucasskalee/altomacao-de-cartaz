@@ -4,7 +4,14 @@ import type { ImportedArtwork, PosterTemplateModel } from '../cartazes/types';
 import { isTauri, invoke } from '@tauri-apps/api/core';
 import { readPsdByPath } from '../psd/service';
 import { colorHex } from '../psd/importer';
-import { normalizeValidityTransform, resolveFontFamily, resolveFontWeight } from '../../components/editor/importedRenderer';
+import {
+  isVirtualBoxLayerId,
+  isVirtualLayerId,
+  normalizeValidityTransform,
+  resolveFontFamily,
+  resolveFontWeight,
+  VIRTUAL_BOX_LAYER_IDS,
+} from '../../components/editor/importedRenderer';
 import { OFFICIAL_BOX_LAYERS, BOX_TEMPLATE_CANVAS, OFFICIAL_UN_LAYER_META, OFFICIAL_UN_LAYER_DEFLATED_BASE64 } from './boxModelTemplate';
 
 let canvasReady = false;
@@ -652,7 +659,7 @@ export function validateExportJobBasics(job: ScantechExportJob): string | null {
   }
   const normSrc = job.sourcePsdPath.replace(/\\/g, '/').toLowerCase();
   const normDst = job.outputPsdPath.replace(/\\/g, '/').toLowerCase();
-  if (normSrc === normDst) {
+  if (!job.allowSamePath && normSrc === normDst) {
     return `F7 ${job.f7}: Bloqueado por segurança: o arquivo de saída não pode sobrescrever o PSD original.`;
   }
   return null;
@@ -660,7 +667,12 @@ export function validateExportJobBasics(job: ScantechExportJob): string | null {
 
 export type ScantechDirectExportIo = {
   readSourcePsd: (sourcePath: string) => Promise<ArrayBuffer>;
-  writeOutputPsd: (outputPath: string, sourcePsdPath: string, bytes: Uint8Array) => Promise<{ fileSize: number }>;
+  writeOutputPsd: (
+    outputPath: string,
+    sourcePsdPath: string,
+    bytes: Uint8Array,
+    allowSamePath?: boolean
+  ) => Promise<{ fileSize: number }>;
 };
 
 export const defaultDirectExportIo: ScantechDirectExportIo = {
@@ -678,13 +690,19 @@ export const defaultDirectExportIo: ScantechDirectExportIo = {
     }
     throw new Error('Ambiente não suportado para leitura de PSD.');
   },
-  writeOutputPsd: async (outputPath: string, sourcePsdPath: string, bytes: Uint8Array) => {
+  writeOutputPsd: async (
+    outputPath: string,
+    sourcePsdPath: string,
+    bytes: Uint8Array,
+    allowSamePath = false
+  ) => {
     if (isTauri()) {
       const res = await invoke<{ fileSize: number }>('write_scantech_psd', {
         request: {
           outputPath,
           sourcePsdPath,
           bytes: Array.from(bytes),
+          allowSamePath: Boolean(allowSamePath),
         },
       });
       return res;
@@ -951,7 +969,12 @@ export async function executeScantechDirectExportJob(
 
   let fileSize: number;
   try {
-    const writeRes = await io.writeOutputPsd(job.outputPsdPath, job.sourcePsdPath, new Uint8Array(outBytes));
+    const writeRes = await io.writeOutputPsd(
+      job.outputPsdPath,
+      job.sourcePsdPath,
+      new Uint8Array(outBytes),
+      Boolean(job.allowSamePath)
+    );
     fileSize = writeRes.fileSize;
   } catch (e) {
     return {
@@ -1021,9 +1044,32 @@ export type PsdLayerAdjustmentSpec = {
   scaleX?: number;
   scaleY?: number;
   rotation?: number;
+  customText?: string;
+  customColor?: string;
+  hidden?: boolean;
   origBounds?: { left: number; top: number; right: number; bottom: number };
   origTransform?: [number, number, number, number, number, number];
 };
+
+function parseHexToRgb(hex?: string | null): { r: number; g: number; b: number } | null {
+  if (!hex) return null;
+  const clean = hex.trim().replace(/^#/, '');
+  if (/^[0-9a-f]{6}$/i.test(clean)) {
+    return {
+      r: parseInt(clean.slice(0, 2), 16),
+      g: parseInt(clean.slice(2, 4), 16),
+      b: parseInt(clean.slice(4, 6), 16),
+    };
+  }
+  if (/^[0-9a-f]{3}$/i.test(clean)) {
+    return {
+      r: parseInt(clean[0] + clean[0], 16),
+      g: parseInt(clean[1] + clean[1], 16),
+      b: parseInt(clean[2] + clean[2], 16),
+    };
+  }
+  return null;
+}
 
 function normalizePsdRotationDeg(raw?: number | null): number {
   if (typeof raw !== 'number' || !Number.isFinite(raw)) return 0;
@@ -1034,40 +1080,50 @@ function normalizePsdRotationDeg(raw?: number | null): number {
 }
 
 /**
- * Extracts non-identity per-layer visual adjustments (dx, dy, scale, scaleX, scaleY, rotation) from a Cartaz artwork
- * so PSD exports preserve every manual layer move/resize/stretch/rotation done in the editor.
+ * Extracts non-identity per-layer visual adjustments (dx, dy, scale, scaleX, scaleY, rotation)
+ * and property overrides (customText, customColor, hidden) from a Cartaz artwork
+ * so PSD exports preserve every manual edit done in the editor.
  */
 export function extractLayerAdjustmentsFromArtwork(
   artwork?: ImportedArtwork | null
 ): Record<string, PsdLayerAdjustmentSpec> {
   const result: Record<string, PsdLayerAdjustmentSpec> = {};
   if (!artwork) return result;
-  const allParts = [...(artwork.priceParts ?? []), ...(artwork.templateParts ?? [])];
+  const allParts = [
+    ...(artwork.priceParts ?? []),
+    ...(artwork.templateParts ?? []),
+    ...(artwork.boxParts ?? []),
+    ...(artwork.extraParts ?? []),
+  ];
   for (const part of allParts) {
-    if (!part?.layerId || !part.adjustments) continue;
-    const dx = Math.max(-600, Math.min(600, Math.round(part.adjustments.dx ?? 0)));
-    const dy = Math.max(-800, Math.min(800, Math.round(part.adjustments.dy ?? 0)));
-    const rawScale = typeof part.adjustments.scale === 'number' && Number.isFinite(part.adjustments.scale)
-      ? part.adjustments.scale
+    if (!part?.layerId) continue;
+    const adj = part.adjustments;
+    const dx = Math.max(-600, Math.min(600, Math.round(adj?.dx ?? 0)));
+    const dy = Math.max(-800, Math.min(800, Math.round(adj?.dy ?? 0)));
+    const rawScale = typeof adj?.scale === 'number' && Number.isFinite(adj.scale)
+      ? adj.scale
       : 1;
     const scale = Number(Math.max(0.4, Math.min(2.5, rawScale)).toFixed(2));
-    const rawScaleX = typeof part.adjustments.scaleX === 'number' && Number.isFinite(part.adjustments.scaleX)
-      ? part.adjustments.scaleX
+    const rawScaleX = typeof adj?.scaleX === 'number' && Number.isFinite(adj.scaleX)
+      ? adj.scaleX
       : 1;
-    const rawScaleY = typeof part.adjustments.scaleY === 'number' && Number.isFinite(part.adjustments.scaleY)
-      ? part.adjustments.scaleY
+    const rawScaleY = typeof adj?.scaleY === 'number' && Number.isFinite(adj.scaleY)
+      ? adj.scaleY
       : 1;
     const scaleX = Number(Math.max(0.3, Math.min(2.5, rawScaleX)).toFixed(2));
     const scaleY = Number(Math.max(0.3, Math.min(2.5, rawScaleY)).toFixed(2));
-    const rotation = normalizePsdRotationDeg(part.adjustments.rotation);
-    if (
-      dx === 0 &&
-      dy === 0 &&
-      Math.abs(scale - 1) < 0.001 &&
-      Math.abs(scaleX - 1) < 0.001 &&
-      Math.abs(scaleY - 1) < 0.001 &&
-      rotation === 0
-    ) {
+    const rotation = normalizePsdRotationDeg(adj?.rotation);
+    const hasTransform =
+      dx !== 0 ||
+      dy !== 0 ||
+      Math.abs(scale - 1) >= 0.001 ||
+      Math.abs(scaleX - 1) >= 0.001 ||
+      Math.abs(scaleY - 1) >= 0.001 ||
+      rotation !== 0;
+    const hasCustomText = part.customText !== undefined;
+    const hasCustomColor = Boolean(part.customColor && part.customColor.trim());
+    const isHidden = Boolean(part.hidden);
+    if (!hasTransform && !hasCustomText && !hasCustomColor && !isHidden) {
       continue;
     }
     result[part.layerId] = {
@@ -1078,6 +1134,9 @@ export function extractLayerAdjustmentsFromArtwork(
       ...(scaleX !== 1 ? { scaleX } : {}),
       ...(scaleY !== 1 ? { scaleY } : {}),
       ...(rotation !== 0 ? { rotation } : {}),
+      ...(hasCustomText ? { customText: part.customText } : {}),
+      ...(hasCustomColor ? { customColor: part.customColor!.trim() } : {}),
+      ...(isHidden ? { hidden: true } : {}),
       origBounds: part.bounds ? { ...part.bounds } : undefined,
       origTransform:
         Array.isArray(part.transform) && part.transform.length === 6
@@ -1089,14 +1148,54 @@ export function extractLayerAdjustmentsFromArtwork(
 }
 
 /**
- * Applies a user's manual layer adjustment (dx, dy, scale, scaleX, scaleY, rotation) to a Photoshop layer
- * (text transform, fontSize fallback, bounds, and vectorMask knots) idempotently.
+ * Applies a user's manual layer adjustment (dx, dy, scale, scaleX, scaleY, rotation)
+ * and property overrides (customText, customColor, hidden) to a Photoshop layer
+ * (text transform, fontSize fallback, fill color, bounds, and vectorMask knots) idempotently.
  */
 export function applyPartAdjustmentToPsdLayer(
   layer: Layer,
   adj: PsdLayerAdjustmentSpec,
   isAutoAdjustedWhole = false
 ): boolean {
+  let propertyChanged = false;
+
+  if (adj.hidden === true) {
+    layer.hidden = true;
+    propertyChanged = true;
+  }
+
+  if (adj.customText !== undefined && layer.text) {
+    layer.text.text = adj.customText;
+    propertyChanged = true;
+  }
+
+  if (adj.customColor) {
+    const rgb = parseHexToRgb(adj.customColor);
+    if (rgb) {
+      if (layer.text) {
+        if (!layer.text.style) {
+          layer.text.style = {};
+        }
+        layer.text.style.fillColor = { r: rgb.r, g: rgb.g, b: rgb.b };
+        if (Array.isArray(layer.text.styleRuns)) {
+          for (const run of layer.text.styleRuns) {
+            if (run.style) {
+              run.style.fillColor = { r: rgb.r, g: rgb.g, b: rgb.b };
+            }
+          }
+        }
+        propertyChanged = true;
+      } else if (layer.vectorFill && 'color' in layer.vectorFill) {
+        (layer.vectorFill as { color: { r: number; g: number; b: number } }).color = {
+          r: rgb.r,
+          g: rgb.g,
+          b: rgb.b,
+        };
+        propertyChanged = true;
+      }
+    }
+  }
+
   const dx = Math.max(-600, Math.min(600, Math.round(adj.dx ?? 0)));
   const dy = Math.max(-800, Math.min(800, Math.round(adj.dy ?? 0)));
   const scale = Number(Math.max(0.4, Math.min(2.5, adj.scale ?? 1)).toFixed(2));
@@ -1114,7 +1213,7 @@ export function applyPartAdjustmentToPsdLayer(
     Math.abs(totalScaleY - 1) < 0.001 &&
     rotation === 0
   ) {
-    return false;
+    return propertyChanged;
   }
 
   const rad = (rotation * Math.PI) / 180;
@@ -1318,9 +1417,13 @@ export type DerivedPsdPayload = {
     decimalLayerId?: string;
     fractionRuleLayerId?: string;
     validityLayerId?: string;
+    boxDividerLayerId?: string;
+    boxLabelLayerId?: string;
     boxQtyLayerId?: string;
     boxWholeLayerId?: string;
     boxFractionLayerId?: string;
+    boxFractionRuleLayerId?: string;
+    boxDecimalLayerId?: string;
   };
 };
 
@@ -1498,10 +1601,26 @@ export async function exportDerivedPsdDirect(
     }
   }
 
-  // Aplica quaisquer ajustes manuais de posição/tamanho restantes (ex.: vírgula, traço dos centavos,
-  // ou camadas de texto que foram movidas/redimensionadas mesmo sem alteração de conteúdo).
+  const deferredNativeBoxLayerIds = new Set<string>();
+  if (payload.hasBoxPrice || payload.boxWhole) {
+    for (const id of [
+      payload.roles.boxDividerLayerId,
+      payload.roles.boxLabelLayerId,
+      payload.roles.boxQtyLayerId,
+      payload.roles.boxWholeLayerId,
+      payload.roles.boxFractionLayerId,
+      payload.roles.boxFractionRuleLayerId,
+      payload.roles.boxDecimalLayerId,
+    ]) {
+      if (id) deferredNativeBoxLayerIds.add(id);
+    }
+  }
+
+  // Aplica quaisquer ajustes manuais de posição/tamanho/texto/cor/visibilidade restantes
+  // (ex.: vírgula, traço dos centavos, divisórias, selos, textos extras de vencimento, etc.).
   for (const [layerId, spec] of Object.entries(layerAdjustments)) {
     if (appliedAdjustmentLayerIds.has(layerId)) continue;
+    if (isVirtualLayerId(layerId) || deferredNativeBoxLayerIds.has(layerId)) continue;
     const layer = resolveLayerByPath(psd, layerId);
     if (!layer) continue;
     const changed = applyPartAdjustmentToPsdLayer(layer, spec, false);
@@ -1950,7 +2069,9 @@ function scaleAndCenterPriceLayer(
           }
         }
 
+        let virtualBoxId: string | null = null;
         if (cloned.name === '46' || cloned.name === '32') {
+          virtualBoxId = VIRTUAL_BOX_LAYER_IDS.boxWhole;
           cloned.name = '46';
           if (cloned.text) {
             cloned.text.text = bWhole;
@@ -1975,6 +2096,7 @@ function scaleAndCenterPriceLayer(
             }
           }
         } else if (cloned.name === '68' || cloned.name === '28') {
+          virtualBoxId = VIRTUAL_BOX_LAYER_IDS.boxFraction;
           cloned.name = '68';
           if (cloned.text) {
             cloned.text.text = bFrac;
@@ -1986,20 +2108,40 @@ function scaleAndCenterPriceLayer(
             }
           }
         } else if (cloned.name === ',  cópia 3' || cloned.name === ', cópia 3') {
+          virtualBoxId = VIRTUAL_BOX_LAYER_IDS.boxDecimal;
           if (cloned.text?.style) cloned.text.style.fillColor = redColor;
           if (cloned.text?.styleRuns) {
             for (const run of cloned.text.styleRuns) {
               if (run.style) run.style.fillColor = redColor;
             }
           }
+        } else if (cloned.name === 'Rectangle 2 cópia') {
+          virtualBoxId = VIRTUAL_BOX_LAYER_IDS.boxDivider;
+        } else if (cloned.name === 'Rectangle 3 cópia 2') {
+          virtualBoxId = VIRTUAL_BOX_LAYER_IDS.boxFractionRule;
         } else if (cloned.name && cloned.name.includes('UND.')) {
+          virtualBoxId = VIRTUAL_BOX_LAYER_IDS.boxQuantity;
           cloned.name = '12 UND. ';
           if (cloned.text) cloned.text.text = qtyStr;
         } else if (cloned.name && (cloned.name.includes('CAIXA COM') || cloned.name.includes('FARDO COM'))) {
+          virtualBoxId = VIRTUAL_BOX_LAYER_IDS.boxLabel;
           const isFardo = payload.boxPackageType === 'fardo' || /fardo/i.test(payload.boxPackageLabel ?? '');
           const labelText = isFardo ? 'FARDO COM ' : 'CAIXA COM ';
           cloned.name = labelText;
           if (cloned.text) cloned.text.text = labelText;
+        }
+
+        if (virtualBoxId && layerAdjustments[virtualBoxId]) {
+          appliedAdjustmentLayerIds.add(virtualBoxId);
+          applyPartAdjustmentToPsdLayer(
+            cloned,
+            {
+              ...layerAdjustments[virtualBoxId],
+              origBounds: undefined,
+              origTransform: undefined,
+            },
+            false
+          );
         }
 
         if (cloned.text) {
@@ -2013,34 +2155,148 @@ function scaleAndCenterPriceLayer(
       psd.children.push(...newBoxLayers);
       updatedAnyText = true;
     } else {
-      if (payload.boxWhole && bWholeLayer && bWholeLayer.text) {
-        bWholeLayer.text.text = payload.boxWhole.trim();
-        renderTextLayerToBitmap(bWholeLayer, bWholeLayer.text.text, psd.width, psd.height);
-        updatedAnyText = true;
+      const applyBoxAdjustment = (
+        layer: Layer | null | undefined,
+        nativeLayerId: string | undefined,
+        virtualLayerId: string
+      ): boolean => {
+        if (!layer) return false;
+        if (nativeLayerId && layerAdjustments[nativeLayerId] && !appliedAdjustmentLayerIds.has(nativeLayerId)) {
+          appliedAdjustmentLayerIds.add(nativeLayerId);
+          return applyPartAdjustmentToPsdLayer(layer, layerAdjustments[nativeLayerId], false);
+        }
+        if (layerAdjustments[virtualLayerId] && !appliedAdjustmentLayerIds.has(virtualLayerId)) {
+          appliedAdjustmentLayerIds.add(virtualLayerId);
+          return applyPartAdjustmentToPsdLayer(
+            layer,
+            {
+              ...layerAdjustments[virtualLayerId],
+              origBounds: undefined,
+              origTransform: undefined,
+            },
+            false
+          );
+        }
+        return false;
+      };
+
+      const findLayerByName = (container: { children?: Layer[] }, pattern: RegExp): Layer | null => {
+        if (!container?.children) return null;
+        for (const child of container.children) {
+          if (pattern.test(child.name || '')) return child;
+          if (child.children) {
+            const found = findLayerByName(child, pattern);
+            if (found) return found;
+          }
+        }
+        return null;
+      };
+
+      if (bWholeLayer && bWholeLayer.text) {
+        const textChanged = Boolean(payload.boxWhole);
+        if (payload.boxWhole) {
+          bWholeLayer.text.text = payload.boxWhole.trim();
+        }
+        const adjChanged = applyBoxAdjustment(
+          bWholeLayer,
+          payload.roles.boxWholeLayerId,
+          VIRTUAL_BOX_LAYER_IDS.boxWhole
+        );
+        if (textChanged || adjChanged) {
+          renderTextLayerToBitmap(bWholeLayer, bWholeLayer.text.text, psd.width, psd.height);
+          updatedAnyText = true;
+        }
       }
 
-      if (payload.boxFraction) {
-        if (!bFracLayer || !bFracLayer.text) {
-          bFracLayer = resolveLayerByPath(psd, payload.roles.boxFractionLayerId);
-        }
-        if (bFracLayer && bFracLayer.text) {
+      if (!bFracLayer || !bFracLayer.text) {
+        bFracLayer = resolveLayerByPath(psd, payload.roles.boxFractionLayerId);
+      }
+      if (bFracLayer && bFracLayer.text) {
+        const textChanged = Boolean(payload.boxFraction);
+        if (payload.boxFraction) {
           bFracLayer.text.text = payload.boxFraction.trim();
+        }
+        const adjChanged = applyBoxAdjustment(
+          bFracLayer,
+          payload.roles.boxFractionLayerId,
+          VIRTUAL_BOX_LAYER_IDS.boxFraction
+        );
+        if (textChanged || adjChanged) {
           renderTextLayerToBitmap(bFracLayer, bFracLayer.text.text, psd.width, psd.height);
           updatedAnyText = true;
         }
       }
 
-      if (payload.boxQuantity != null || payload.boxUnitLabel) {
-        let bQtyLayer = resolveLayerByPath(psd, payload.roles.boxQtyLayerId);
-        if (!bQtyLayer || !bQtyLayer.text) {
-          bQtyLayer = findFirstTextLayerMatching(psd, /^\d+\s*(?:UND|UN|CX|PCT)\.?\s*$/i);
-        }
-        if (bQtyLayer && bQtyLayer.text) {
+      let bQtyLayer = resolveLayerByPath(psd, payload.roles.boxQtyLayerId);
+      if (!bQtyLayer || !bQtyLayer.text) {
+        bQtyLayer = findFirstTextLayerMatching(psd, /^\d+\s*(?:UND|UN|CX|PCT)\.?\s*$/i);
+      }
+      if (bQtyLayer && bQtyLayer.text) {
+        const textChanged = payload.boxQuantity != null || Boolean(payload.boxUnitLabel);
+        if (textChanged) {
           const qtyStr = `${payload.boxQuantity ?? 12} ${payload.boxUnitLabel ?? 'UND.'} `;
           bQtyLayer.text.text = qtyStr;
+        }
+        const adjChanged = applyBoxAdjustment(
+          bQtyLayer,
+          payload.roles.boxQtyLayerId,
+          VIRTUAL_BOX_LAYER_IDS.boxQuantity
+        );
+        if (textChanged || adjChanged) {
           renderTextLayerToBitmap(bQtyLayer, bQtyLayer.text.text, psd.width, psd.height);
           updatedAnyText = true;
         }
+      }
+
+      let bLabelLayer = resolveLayerByPath(psd, payload.roles.boxLabelLayerId);
+      if (!bLabelLayer || !bLabelLayer.text) {
+        bLabelLayer = findFirstTextLayerMatching(psd, /caixa\s+com|fardo\s+com/i);
+      }
+      if (bLabelLayer && bLabelLayer.text) {
+        const hasLabelOverride = Boolean(payload.boxPackageType || payload.boxPackageLabel);
+        if (hasLabelOverride) {
+          const isFardo = payload.boxPackageType === 'fardo' || /fardo/i.test(payload.boxPackageLabel ?? '');
+          const labelText = payload.boxPackageLabel?.trim()
+            ? `${payload.boxPackageLabel.trim().toUpperCase()} `
+            : isFardo
+              ? 'FARDO COM '
+              : 'CAIXA COM ';
+          bLabelLayer.text.text = labelText;
+        }
+        const adjChanged = applyBoxAdjustment(
+          bLabelLayer,
+          payload.roles.boxLabelLayerId,
+          VIRTUAL_BOX_LAYER_IDS.boxLabel
+        );
+        if (hasLabelOverride || adjChanged) {
+          renderTextLayerToBitmap(bLabelLayer, bLabelLayer.text.text, psd.width, psd.height);
+          updatedAnyText = true;
+        }
+      }
+
+      const bDividerLayer =
+        resolveLayerByPath(psd, payload.roles.boxDividerLayerId) ??
+        findLayerByName(psd, /^rectangle\s*2\s*c[oó]pia$/i);
+      if (applyBoxAdjustment(bDividerLayer, payload.roles.boxDividerLayerId, VIRTUAL_BOX_LAYER_IDS.boxDivider)) {
+        updatedAnyText = true;
+      }
+
+      const bRuleLayer =
+        resolveLayerByPath(psd, payload.roles.boxFractionRuleLayerId) ??
+        findLayerByName(psd, /^rectangle\s*3\s*c[oó]pia\s*2$/i);
+      if (applyBoxAdjustment(bRuleLayer, payload.roles.boxFractionRuleLayerId, VIRTUAL_BOX_LAYER_IDS.boxFractionRule)) {
+        updatedAnyText = true;
+      }
+
+      let bDecimalLayer = resolveLayerByPath(psd, payload.roles.boxDecimalLayerId);
+      if (!bDecimalLayer) {
+        bDecimalLayer = findLayerByName(psd, /^,\s*c[oó]pia\s*3$/i);
+      }
+      if (applyBoxAdjustment(bDecimalLayer, payload.roles.boxDecimalLayerId, VIRTUAL_BOX_LAYER_IDS.boxDecimal)) {
+        if (bDecimalLayer?.text) {
+          renderTextLayerToBitmap(bDecimalLayer, bDecimalLayer.text.text || ',', psd.width, psd.height);
+        }
+        updatedAnyText = true;
       }
     }
   }
@@ -2072,7 +2328,12 @@ function scaleAndCenterPriceLayer(
         // backup do PSD anterior
       }
     }
-    await io.writeOutputPsd(payload.outputPsdPath, payload.sourcePsdPath || '', new Uint8Array(outBytes));
+    await io.writeOutputPsd(
+      payload.outputPsdPath,
+      payload.sourcePsdPath || '',
+      new Uint8Array(outBytes),
+      Boolean(payload.allowSamePath)
+    );
   } catch (e) {
     return { ok: false, error: `Falha ao gravar PSD derivado: ${e instanceof Error ? e.message : String(e)}`, outputPsdPath: payload.outputPsdPath };
   }

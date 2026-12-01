@@ -1,4 +1,4 @@
-import type { ImportedArtwork, ImportedPricePart, ImportedRole, PartAdjustment } from '../../features/cartazes/types';
+import type { ImportedArtwork, ImportedBoxRole, ImportedPricePart, ImportedRole, PartAdjustment } from '../../features/cartazes/types';
 import { computeTextLayoutAdjustment, type TextLayoutAdjustment } from '../../features/psd/textAdjustment';
 import type { PreparedPosterRenderPlan } from './posterRenderPlan';
 
@@ -258,7 +258,52 @@ export const PART_ROLE_LABELS: Record<ImportedRole, string> = {
   title: 'Nome Principal',
   complement: 'Complemento',
   packaging: 'Unidade / Peso',
+  boxDivider: 'Caixa · Linha Divisória',
+  boxLabel: 'Caixa · Rótulo (CAIXA/FARDO)',
+  boxQuantity: 'Caixa · Quantidade',
+  boxWhole: 'Caixa · Reais (Inteiro)',
+  boxFraction: 'Caixa · Centavos',
+  boxFractionRule: 'Caixa · Traço',
+  boxDecimal: 'Caixa · Vírgula',
+  extraText: 'Texto Extra',
+  extraShape: 'Forma / Linha',
+  extraGraphic: 'Imagem / Selo',
 };
+
+export function getPartDisplayLabel(part: ImportedPricePart): string {
+  if (part.role === 'extraText' && part.customText !== undefined) {
+    const clean = part.customText.replace(/\s+/g, ' ').trim();
+    if (clean) {
+      const short = clean.length > 26 ? `${clean.slice(0, 25)}…` : clean;
+      return `Texto · ${short}`;
+    }
+  }
+  return part.label?.trim() || PART_ROLE_LABELS[part.role] || part.role;
+}
+
+export const VIRTUAL_BOX_LAYER_IDS: Record<ImportedBoxRole, string> = {
+  boxDivider: '__virtual_box_divider__',
+  boxLabel: '__virtual_box_label__',
+  boxQuantity: '__virtual_box_qty__',
+  boxWhole: '__virtual_box_whole__',
+  boxFraction: '__virtual_box_fraction__',
+  boxFractionRule: '__virtual_box_rule__',
+  boxDecimal: '__virtual_box_decimal__',
+};
+
+export const VIRTUAL_PRODUCT_IMAGE_LAYER_ID = '__virtual_product_image__';
+
+export function isVirtualBoxLayerId(layerId?: string | null): boolean {
+  return Boolean(layerId && layerId.startsWith('__virtual_box_'));
+}
+
+export function isVirtualProductImageLayerId(layerId?: string | null): boolean {
+  return layerId === VIRTUAL_PRODUCT_IMAGE_LAYER_ID;
+}
+
+export function isVirtualLayerId(layerId?: string | null): boolean {
+  return isVirtualBoxLayerId(layerId) || isVirtualProductImageLayerId(layerId);
+}
 
 export function getPartKey(part: Pick<ImportedPricePart, 'role' | 'layerId'>): string {
   return `${part.role}:${part.layerId}`;
@@ -329,10 +374,300 @@ export function getEffectivePartScales(adj?: PartAdjustment | null): { sx: numbe
   return { sx, sy };
 }
 
-export function getEditableParts(artwork: ImportedArtwork): ImportedPricePart[] {
+export type EditablePartsBoxContext = {
+  hasBoxPrice?: boolean;
+  boxPrice?: string;
+  boxQuantity?: number;
+  boxUnitLabel?: string;
+  boxPackageType?: 'caixa' | 'fardo';
+  boxPackageLabel?: string;
+  productImage?: {
+    dataUrl: string;
+    fileName?: string;
+    bounds?: { left: number; top: number; right: number; bottom: number };
+  };
+};
+
+export const BOX_ROLE_SET: ReadonlySet<ImportedRole> = new Set<ImportedRole>([
+  'boxDivider',
+  'boxLabel',
+  'boxQuantity',
+  'boxWhole',
+  'boxFraction',
+  'boxFractionRule',
+  'boxDecimal',
+]);
+
+export const BOX_PRICE_GROUP_ROLES: ReadonlySet<ImportedRole> = new Set<ImportedRole>([
+  'boxWhole',
+  'boxFraction',
+  'boxFractionRule',
+  'boxDecimal',
+]);
+
+export function isBoxRole(role: ImportedRole): boolean {
+  return BOX_ROLE_SET.has(role);
+}
+
+export function isBoxPriceGroupRole(role: ImportedRole): boolean {
+  return BOX_PRICE_GROUP_ROLES.has(role);
+}
+
+export function hasNativeBoxParts(artwork?: ImportedArtwork | null): boolean {
+  return Boolean(artwork?.boxParts?.some(p => !isVirtualBoxLayerId(p.layerId)));
+}
+
+let cachedMeasureCtx: CanvasRenderingContext2D | null | undefined;
+function getBoxMeasureContext(provided?: CanvasRenderingContext2D | null): CanvasRenderingContext2D | null {
+  if (provided && typeof provided.measureText === 'function') return provided;
+  if (cachedMeasureCtx !== undefined) return cachedMeasureCtx;
+  if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
+    try {
+      const c = document.createElement('canvas');
+      const ctx = c.getContext?.('2d') ?? null;
+      cachedMeasureCtx = ctx && typeof ctx.measureText === 'function' ? ctx : null;
+      return cachedMeasureCtx;
+    } catch {
+      cachedMeasureCtx = null;
+      return null;
+    }
+  }
+  cachedMeasureCtx = null;
+  return null;
+}
+
+function measureBoxTextWidth(
+  text: string,
+  fontStr: string,
+  fontSize: number,
+  charWidthRatio: number,
+  providedCtx?: CanvasRenderingContext2D | null
+): number {
+  const ctx = getBoxMeasureContext(providedCtx);
+  if (ctx) {
+    try {
+      ctx.save?.();
+      ctx.font = fontStr;
+      const w = ctx.measureText(text).width;
+      ctx.restore?.();
+      if (Number.isFinite(w) && w > 0) return w;
+    } catch {
+      // fallback abaixo
+    }
+  }
+  return Math.max(fontSize * 0.5, text.length * fontSize * charWidthRatio);
+}
+
+export function buildDynamicBoxParts(
+  artwork: ImportedArtwork,
+  boxContext?: EditablePartsBoxContext,
+  measureCtx?: CanvasRenderingContext2D | null
+): ImportedPricePart[] {
+  const canvasW = artwork.canvas.width;
+  const canvasH = artwork.canvas.height;
+  const { whole, fraction } = sanitizePrice(boxContext?.boxPrice || '0,00');
+  const boxQty = boxContext?.boxQuantity ?? 12;
+  const boxUnit = (boxContext?.boxUnitLabel ?? 'UND.').toUpperCase();
+  const isFardo = boxContext?.boxPackageType === 'fardo' || /fardo/i.test(boxContext?.boxPackageLabel ?? '');
+  const pkgLabel = boxContext?.boxPackageLabel?.trim() || (isFardo ? 'FARDO COM' : 'CAIXA COM');
+  const qtyText = `${boxQty} ${boxUnit}`;
+
+  const lineY = Math.round(canvasH * 0.821);
+  const lineLeft = Math.round(canvasW * 0.065);
+  const lineRight = Math.round(canvasW * 0.903);
+  const barThickness = Math.max(8, Math.round(canvasH * 0.010));
+
+  const labelFontSize = Math.round(canvasH * 0.046);
+  const labelX = lineLeft + Math.round(canvasW * 0.038);
+  const labelBaselineY = lineY + Math.round(canvasH * 0.058);
+  const labelFontStr = `700 ${labelFontSize}px ArialMT, Arial, sans-serif`;
+  const labelW = measureBoxTextWidth(pkgLabel, labelFontStr, labelFontSize, 0.58, measureCtx);
+
+  const qtyFontSize = Math.round(canvasH * 0.063);
+  const qtyBaselineY = lineY + Math.round(canvasH * 0.125);
+  const qtyFontStr = `900 ${qtyFontSize}px Impact, "Arial Black", sans-serif`;
+  const qtyW = measureBoxTextWidth(qtyText, qtyFontStr, qtyFontSize, 0.46, measureCtx);
+
+  const wholeFontSize = Math.round(canvasH * 0.145);
+  const priceStartX = Math.round(canvasW * 0.44);
+  const wholeBaselineY = lineY + Math.round(canvasH * 0.155);
+  const wholeFontStr = `700 ${wholeFontSize}px Zullia, sans-serif`;
+  const wholeW = measureBoxTextWidth(whole, wholeFontStr, wholeFontSize, 0.54, measureCtx);
+
+  const fracX = priceStartX + wholeW + Math.round(canvasW * 0.015);
+  const fracFontSize = Math.round(canvasH * 0.075);
+  const fracBaselineY = lineY + Math.round(canvasH * 0.0872);
+  const fracFontStr = `700 ${fracFontSize}px Zullia, sans-serif`;
+  const fracW = measureBoxTextWidth(fraction, fracFontStr, fracFontSize, 0.54, measureCtx);
+
+  const ruleW = Math.max(70, fracW + 12);
+  const ruleX = fracX - 4;
+  const ruleTopY = lineY + Math.round(canvasH * 0.0960);
+  const ruleHeight = Math.max(8, Math.round(canvasH * 0.009));
+
+  const commaFontSize = Math.round(canvasH * 0.055);
+  const commaBaselineY = lineY + Math.round(canvasH * 0.1307);
+  const commaX = ruleX + 8;
+  const commaFontStr = `700 ${commaFontSize}px Zullia, sans-serif`;
+  const commaW = Math.max(20, measureBoxTextWidth(',', commaFontStr, commaFontSize, 0.45, measureCtx));
+
+  const unitWholePart = artwork.priceParts?.find(p => p.role === 'whole');
+  const unitRulePart = artwork.priceParts?.find(p => p.role === 'fractionRule');
+  const priceColor = unitWholePart?.color || '#d72502';
+  const ruleColor = unitRulePart?.color || priceColor;
+
+  const savedByRole = new Map<ImportedRole, ImportedPricePart>();
+  for (const existing of artwork.boxParts ?? []) {
+    if (existing.adjustments || existing.customColor || existing.hidden) {
+      savedByRole.set(existing.role, existing);
+    }
+  }
+
+  const withSavedAdj = (role: ImportedBoxRole, base: Omit<ImportedPricePart, 'role' | 'layerId' | 'adjustments'>): ImportedPricePart => {
+    const saved = savedByRole.get(role);
+    return {
+      role,
+      layerId: VIRTUAL_BOX_LAYER_IDS[role],
+      ...base,
+      ...(saved?.adjustments ? { adjustments: saved.adjustments } : {}),
+      ...(saved?.customColor ? { customColor: saved.customColor } : {}),
+      ...(saved?.hidden ? { hidden: true } : {}),
+    };
+  };
+
+  return [
+    withSavedAdj('boxDivider', {
+      bounds: { left: lineLeft, top: lineY, right: lineRight, bottom: lineY + barThickness },
+      color: '#000000',
+    }),
+    withSavedAdj('boxLabel', {
+      bounds: {
+        left: Math.round(labelX),
+        top: Math.round(labelBaselineY - labelFontSize * 0.82),
+        right: Math.round(labelX + labelW),
+        bottom: Math.round(labelBaselineY + labelFontSize * 0.12),
+      },
+      fontFamily: 'ArialMT',
+      fontSize: labelFontSize,
+      originalText: pkgLabel,
+      color: '#000000',
+    }),
+    withSavedAdj('boxQuantity', {
+      bounds: {
+        left: Math.round(labelX),
+        top: Math.round(qtyBaselineY - qtyFontSize * 0.84),
+        right: Math.round(labelX + qtyW),
+        bottom: Math.round(qtyBaselineY + qtyFontSize * 0.12),
+      },
+      fontFamily: 'Impact',
+      fontSize: qtyFontSize,
+      originalText: qtyText,
+      color: '#000000',
+    }),
+    withSavedAdj('boxWhole', {
+      bounds: {
+        left: Math.round(priceStartX),
+        top: Math.round(wholeBaselineY - wholeFontSize * 0.84),
+        right: Math.round(priceStartX + wholeW),
+        bottom: Math.round(wholeBaselineY + wholeFontSize * 0.08),
+      },
+      fontFamily: 'Zullia',
+      fontSize: wholeFontSize,
+      originalText: whole,
+      color: priceColor,
+    }),
+    withSavedAdj('boxFraction', {
+      bounds: {
+        left: Math.round(fracX),
+        top: Math.round(fracBaselineY - fracFontSize * 0.84),
+        right: Math.round(fracX + fracW),
+        bottom: Math.round(fracBaselineY + fracFontSize * 0.08),
+      },
+      fontFamily: 'Zullia',
+      fontSize: fracFontSize,
+      originalText: fraction,
+      color: priceColor,
+    }),
+    withSavedAdj('boxFractionRule', {
+      bounds: {
+        left: Math.round(ruleX),
+        top: Math.round(ruleTopY),
+        right: Math.round(ruleX + ruleW),
+        bottom: Math.round(ruleTopY + ruleHeight),
+      },
+      color: ruleColor,
+    }),
+    withSavedAdj('boxDecimal', {
+      bounds: {
+        left: Math.round(commaX),
+        top: Math.round(commaBaselineY - commaFontSize * 0.78),
+        right: Math.round(commaX + commaW),
+        bottom: Math.round(commaBaselineY + commaFontSize * 0.16),
+      },
+      fontFamily: 'Zullia',
+      fontSize: commaFontSize,
+      originalText: ',',
+      color: priceColor,
+    }),
+  ];
+}
+
+export function buildDynamicProductImagePart(
+  artwork: ImportedArtwork,
+  productImage?: EditablePartsBoxContext['productImage']
+): ImportedPricePart | null {
+  if (!productImage?.dataUrl) return null;
+  const canvasW = artwork.canvas.width;
+  const canvasH = artwork.canvas.height;
+  const bounds = productImage.bounds || {
+    left: Math.round(canvasW * 0.18),
+    top: Math.round(canvasH * 0.28),
+    right: Math.round(canvasW * 0.82),
+    bottom: Math.round(canvasH * 0.58),
+  };
+  const saved = artwork.extraParts?.find(p => isVirtualProductImageLayerId(p.layerId));
+  return {
+    role: 'extraGraphic',
+    layerId: VIRTUAL_PRODUCT_IMAGE_LAYER_ID,
+    bounds,
+    color: '#000000',
+    label: 'Foto do Produto',
+    ...(saved?.adjustments ? { adjustments: saved.adjustments } : {}),
+    ...(saved?.hidden ? { hidden: true } : {}),
+  };
+}
+
+export function getEditableParts(
+  artwork: ImportedArtwork,
+  boxContext?: EditablePartsBoxContext
+): ImportedPricePart[] {
   const normalizedPrice = normalizePsdPriceParts(artwork);
   const templateParts = artwork.templateParts ?? [];
-  return [...normalizedPrice, ...templateParts];
+  const extraParts =
+    artwork.posterModel === 'destaque'
+      ? []
+      : (artwork.extraParts ?? []).filter(p => !isVirtualProductImageLayerId(p.layerId));
+  const productImagePart = buildDynamicProductImagePart(artwork, boxContext?.productImage);
+  let boxParts: ImportedPricePart[] = [];
+  if (hasNativeBoxParts(artwork)) {
+    if (boxContext?.hasBoxPrice !== false) {
+      boxParts = (artwork.boxParts ?? []).filter(p => !isVirtualBoxLayerId(p.layerId));
+    }
+  } else if (boxContext?.hasBoxPrice) {
+    const hasBakedNativeBox = Boolean(
+      artwork.layers?.some(l => l.visible && /caixa\s+com|fardo\s+com/i.test(l.text ?? l.name))
+    );
+    if (!hasBakedNativeBox) {
+      boxParts = buildDynamicBoxParts(artwork, boxContext);
+    }
+  }
+  return [
+    ...normalizedPrice,
+    ...templateParts,
+    ...extraParts,
+    ...(productImagePart ? [productImagePart] : []),
+    ...boxParts,
+  ];
 }
 
 export const PRICE_GROUP_ROLES: ReadonlySet<ImportedRole> = new Set<ImportedRole>([
@@ -345,6 +680,19 @@ export const PRICE_GROUP_ROLES: ReadonlySet<ImportedRole> = new Set<ImportedRole
 
 export function isPriceGroupRole(role: ImportedRole): boolean {
   return PRICE_GROUP_ROLES.has(role);
+}
+
+export function getLockedGroupParts(
+  parts: ImportedPricePart[],
+  role: ImportedRole
+): ImportedPricePart[] {
+  if (isPriceGroupRole(role)) {
+    return parts.filter(p => isPriceGroupRole(p.role));
+  }
+  if (isBoxPriceGroupRole(role)) {
+    return parts.filter(p => isBoxPriceGroupRole(p.role));
+  }
+  return [];
 }
 
 export type SnapGuides = {
@@ -1460,18 +1808,71 @@ export async function drawImported(
     : sanitizePrice(price);
   const parts = preparedPlan?.normalizedPriceParts ?? normalizePsdPriceParts(artwork);
   const templateParts = preparedPlan?.templateParts ?? artwork.templateParts ?? [];
+  const rawExtraParts =
+    artwork.posterModel === 'destaque'
+      ? []
+      : (artwork.extraParts ?? []).filter(p => !isVirtualProductImageLayerId(p.layerId));
+  const extraParts = preparedPlan?.extraParts
+    ? rawExtraParts.map(orig => {
+        const clamped = preparedPlan.extraParts.find(ep => ep.layerId === orig.layerId);
+        return clamped ? { ...orig, adjustments: clamped.adjustments } : orig;
+      })
+    : rawExtraParts;
   const wholeAdjustment = preparedPlan?.wholeAdjustment ?? computeWholePriceAdjustment(artwork, whole);
+
+  // Pré-carrega imagens raster de camadas extras visíveis (ex.: selo UN, logotipos)
+  const loadedExtraImages = new Map<string, HTMLImageElement>();
+  for (const extra of extraParts) {
+    if (extra.role === 'extraGraphic' && !extra.hidden && extra.imageDataUrl) {
+      try {
+        loadedExtraImages.set(extra.layerId, await loadImage(extra.imageDataUrl));
+      } catch {
+        // Ignora imagem extra inválida sem interromper o desenho
+      }
+    }
+  }
+
+  const productImagePart = buildDynamicProductImagePart(artwork, dynamicTexts?.productImage);
+  let loadedProductImg: HTMLImageElement | null = null;
+  if (dynamicTexts?.productImage?.dataUrl && !productImagePart?.hidden) {
+    try {
+      loadedProductImg = await loadImage(dynamicTexts.productImage.dataUrl);
+    } catch {
+      loadedProductImg = null;
+    }
+  }
+
   context.save();
   context.translate(offsetX, offsetY);
   context.scale(scale, scale);
 
-  if (dynamicTexts?.productImage?.dataUrl) {
-    try {
-      const prodImg = await loadImage(dynamicTexts.productImage.dataUrl);
-      drawProductImageAutoFit(context, artwork, prodImg, dynamicTexts.productImage.bounds);
-    } catch {
-      // Fallback silently if product image fails to load
+  if (loadedProductImg && productImagePart && !productImagePart.hidden) {
+    context.save();
+    applyPartAdjustmentTransform(context, productImagePart);
+    drawProductImageAutoFit(context, artwork, loadedProductImg, dynamicTexts?.productImage?.bounds);
+    context.restore();
+  }
+
+  for (const extra of extraParts) {
+    if (extra.hidden) continue;
+    if (extra.role === 'extraGraphic') {
+      const img = loadedExtraImages.get(extra.layerId);
+      if (img) {
+        const b = extra.bounds;
+        context.save();
+        applyPartAdjustmentTransform(context, extra);
+        if (extra.shadow && (extra.shadow.dx !== 0 || extra.shadow.dy !== 0)) {
+          context.shadowOffsetX = extra.shadow.dx;
+          context.shadowOffsetY = extra.shadow.dy;
+          context.shadowBlur = extra.shadow.blur ?? 0;
+          context.shadowColor = extra.shadow.color || '#000000';
+        }
+        context.drawImage(img, b.left, b.top, Math.max(1, b.right - b.left), Math.max(1, b.bottom - b.top));
+        context.restore();
+      }
+      continue;
     }
+    drawPart(context, extra, whole, fraction, wholeAdjustment, validityText, dynamicTexts, artwork, canvas);
   }
 
   for (const part of parts) {
@@ -1486,8 +1887,20 @@ export async function drawImported(
   const hasNativeBoxLayers =
     preparedPlan?.hasNativeBoxLayers ??
     Boolean(artwork.layers?.some(l => l.visible && /caixa\s+com|fardo\s+com/i.test(l.text ?? l.name)));
-  if (dynamicTexts?.hasBoxPrice && dynamicTexts?.boxPrice && !hasNativeBoxLayers) {
-    drawBoxPriceSection(
+  const nativeBoxParts = (preparedPlan?.boxParts ?? artwork.boxParts ?? []).filter(
+    p => !isVirtualBoxLayerId(p.layerId)
+  );
+  let activeBoxPartsForOverlay: ImportedPricePart[] = [];
+
+  if (nativeBoxParts.length > 0) {
+    if (dynamicTexts?.hasBoxPrice !== false) {
+      for (const boxPart of nativeBoxParts) {
+        drawPart(context, boxPart, whole, fraction, wholeAdjustment, validityText, dynamicTexts, artwork, canvas);
+      }
+      activeBoxPartsForOverlay = nativeBoxParts;
+    }
+  } else if (dynamicTexts?.hasBoxPrice && dynamicTexts?.boxPrice && !hasNativeBoxLayers) {
+    activeBoxPartsForOverlay = drawBoxPriceSection(
       context,
       artwork,
       dynamicTexts.boxPrice,
@@ -1505,7 +1918,13 @@ export async function drawImported(
   if (dynamicTexts?.activeSnapGuides) {
     drawSnapGuides(context, artwork, dynamicTexts.activeSnapGuides);
   }
-  const allDrawableParts = [...parts, ...templateParts];
+  const allDrawableParts = [
+    ...parts,
+    ...templateParts,
+    ...extraParts,
+    ...(productImagePart ? [productImagePart] : []),
+    ...activeBoxPartsForOverlay,
+  ];
   const activeSelectedKeys =
     dynamicTexts?.selectedPartKeys && dynamicTexts.selectedPartKeys.length > 0
       ? dynamicTexts.selectedPartKeys
@@ -1723,7 +2142,7 @@ function drawSelectedPartOverlay(
 
   // Label tag above selection (kept upright for clean readability)
   context.save();
-  const baseLabel = PART_ROLE_LABELS[part.role] ?? part.role;
+  const baseLabel = getPartDisplayLabel(part);
   const label = box.rotation !== 0 ? `${baseLabel} · ${box.rotation}°` : baseLabel;
   const tagFontPx = Math.max(16, Math.round(artwork.canvas.width * 0.02));
   context.font = `700 ${tagFontPx}px Arial, sans-serif`;
@@ -1818,7 +2237,7 @@ function drawMultiSelectedPartsOverlay(
   );
 
   // Group label pill
-  const names = selectedParts.map(p => PART_ROLE_LABELS[p.role] ?? p.role);
+  const names = selectedParts.map(p => getPartDisplayLabel(p));
   const summary =
     names.length <= 3
       ? `${names.length} camadas: ${names.join(' + ')}`
@@ -2139,6 +2558,25 @@ function drawVencimentoFooterSection(
   context.restore();
 }
 
+function applyPartAdjustmentTransform(
+  context: CanvasRenderingContext2D,
+  part?: ImportedPricePart
+) {
+  if (!part?.adjustments) return;
+  const { dx, dy, rotation = 0 } = clampPartAdjustment(part.adjustments);
+  const { sx, sy } = getEffectivePartScales(part.adjustments);
+  if (dx === 0 && dy === 0 && sx === 1 && sy === 1 && rotation === 0) return;
+  const b = part.bounds;
+  const cx = (b.left + b.right) / 2;
+  const cy = (b.top + b.bottom) / 2;
+  context.translate(cx + dx, cy + dy);
+  if (rotation !== 0) {
+    context.rotate((rotation * Math.PI) / 180);
+  }
+  context.scale(sx, sy);
+  context.translate(-cx, -cy);
+}
+
 function drawBoxPriceSection(
   context: CanvasRenderingContext2D,
   artwork: ImportedArtwork,
@@ -2147,10 +2585,25 @@ function drawBoxPriceSection(
   boxUnit = 'UND.',
   boxPackageType: 'caixa' | 'fardo' = 'caixa',
   boxPackageLabel?: string
-) {
+): ImportedPricePart[] {
   const { whole, fraction } = sanitizePrice(boxPrice);
   const canvasW = artwork.canvas.width;
   const canvasH = artwork.canvas.height;
+
+  const dynamicParts = buildDynamicBoxParts(
+    artwork,
+    {
+      hasBoxPrice: true,
+      boxPrice,
+      boxQuantity: boxQty,
+      boxUnitLabel: boxUnit,
+      boxPackageType,
+      boxPackageLabel,
+    },
+    context
+  );
+  const byRole = new Map<ImportedRole, ImportedPricePart>();
+  for (const p of dynamicParts) byRole.set(p.role, p);
 
   // Linha divisória oficial da caixa (Rectangle 2 cópia a 82.1% da altura do cartaz)
   const lineY = Math.round(canvasH * 0.821);
@@ -2159,38 +2612,52 @@ function drawBoxPriceSection(
   const barThickness = Math.max(8, Math.round(canvasH * 0.010));
 
   context.save();
-  context.fillStyle = '#000000';
-  context.fillRect(lineLeft, lineY, lineRight - lineLeft, barThickness);
+  const dividerPart = byRole.get('boxDivider');
+  if (!dividerPart?.hidden) {
+    context.save();
+    applyPartAdjustmentTransform(context, dividerPart);
+    context.fillStyle = dividerPart?.customColor || '#000000';
+    context.fillRect(lineLeft, lineY, lineRight - lineLeft, barThickness);
+    context.restore();
+  }
 
   // Rótulo "CAIXA COM" ou "FARDO COM" (ArialMT)
   const isFardo = boxPackageType === 'fardo' || /fardo/i.test(boxPackageLabel ?? '');
   const pkgLabel = boxPackageLabel?.trim() || (isFardo ? 'FARDO COM' : 'CAIXA COM');
   const labelFontSize = Math.round(canvasH * 0.046);
   const labelX = lineLeft + Math.round(canvasW * 0.038);
-  context.save();
-  context.font = `700 ${labelFontSize}px ArialMT, Arial, sans-serif`;
-  context.textAlign = 'left';
-  context.textBaseline = 'alphabetic';
-  context.fillStyle = '#000000';
-  context.fillText(pkgLabel, labelX, lineY + Math.round(canvasH * 0.058));
-  context.restore();
+  const labelPart = byRole.get('boxLabel');
+  if (!labelPart?.hidden) {
+    context.save();
+    applyPartAdjustmentTransform(context, labelPart);
+    context.font = `700 ${labelFontSize}px ArialMT, Arial, sans-serif`;
+    context.textAlign = 'left';
+    context.textBaseline = 'alphabetic';
+    context.fillStyle = labelPart?.customColor || '#000000';
+    context.fillText(pkgLabel, labelX, lineY + Math.round(canvasH * 0.058));
+    context.restore();
+  }
 
   // Quantidade "12 UND." (Impact)
   const qtyFontSize = Math.round(canvasH * 0.063);
-  context.save();
-  context.font = `900 ${qtyFontSize}px Impact, "Arial Black", sans-serif`;
-  context.textAlign = 'left';
-  context.textBaseline = 'alphabetic';
-  context.fillStyle = '#000000';
-  context.fillText(`${boxQty} ${boxUnit.toUpperCase()}`, labelX, lineY + Math.round(canvasH * 0.125));
-  context.restore();
+  const qtyPart = byRole.get('boxQuantity');
+  if (!qtyPart?.hidden) {
+    context.save();
+    applyPartAdjustmentTransform(context, qtyPart);
+    context.font = `900 ${qtyFontSize}px Impact, "Arial Black", sans-serif`;
+    context.textAlign = 'left';
+    context.textBaseline = 'alphabetic';
+    context.fillStyle = qtyPart?.customColor || '#000000';
+    context.fillText(`${boxQty} ${boxUnit.toUpperCase()}`, labelX, lineY + Math.round(canvasH * 0.125));
+    context.restore();
+  }
 
   // Herda cor, sombra projetada e eventual contorno fino do preço unitário principal
   // para manter fidelidade total entre preço unitário e valores da caixa em qualquer DPI (prévia, PNG e impressão).
   const unitWholePart = artwork.priceParts?.find(p => p.role === 'whole');
   const unitRulePart = artwork.priceParts?.find(p => p.role === 'fractionRule');
-  const priceColor = unitWholePart?.color || '#d72502';
-  const ruleColor = unitRulePart?.color || priceColor;
+  const priceColor = unitWholePart?.customColor || unitWholePart?.color || '#d72502';
+  const ruleColor = unitRulePart?.customColor || unitRulePart?.color || priceColor;
   const shadowColor = unitWholePart?.shadow?.color || '#000000';
   const unitStrokeSize = unitWholePart?.stroke?.size ?? 0;
   const unitStrokeColor = unitWholePart?.stroke?.color || '#000000';
@@ -2221,7 +2688,8 @@ function drawBoxPriceSection(
     fontStr: string,
     sDx: number,
     sDy: number,
-    strokePx: number
+    strokePx: number,
+    fillHex: string
   ) => {
     // Pass 1: Sombra projetada sólida fiel ao Photoshop
     context.save();
@@ -2251,7 +2719,7 @@ function drawBoxPriceSection(
       context.strokeStyle = unitStrokeColor;
       context.strokeText(text, x, y);
     }
-    context.fillStyle = priceColor;
+    context.fillStyle = fillHex;
     context.fillText(text, x, y);
     context.restore();
   };
@@ -2263,7 +2731,22 @@ function drawBoxPriceSection(
   const wholeFontStr = `700 ${wholeFontSize}px Zullia, sans-serif`;
   const boxWholeStroke = unitStrokeSize > 0 ? Math.max(1, unitStrokeSize * 0.6) : 0;
 
-  drawShadowedBoxText(whole, priceStartX, wholeBaselineY, wholeFontStr, wholeShadowDx, wholeShadowDy, boxWholeStroke);
+  const boxWholePart = byRole.get('boxWhole');
+  if (!boxWholePart?.hidden) {
+    context.save();
+    applyPartAdjustmentTransform(context, boxWholePart);
+    drawShadowedBoxText(
+      whole,
+      priceStartX,
+      wholeBaselineY,
+      wholeFontStr,
+      wholeShadowDx,
+      wholeShadowDy,
+      boxWholeStroke,
+      boxWholePart?.customColor || priceColor
+    );
+    context.restore();
+  }
 
   // Centavos da Caixa (ex: 68 ou 40)
   context.save();
@@ -2275,7 +2758,22 @@ function drawBoxPriceSection(
   const fracFontStr = `700 ${fracFontSize}px Zullia, sans-serif`;
   const boxFracStroke = unitStrokeSize > 0 ? Math.max(1, unitStrokeSize * 0.45) : 0;
 
-  drawShadowedBoxText(fraction, fracX, fracBaselineY, fracFontStr, fracShadowDx, fracShadowDy, boxFracStroke);
+  const boxFracPart = byRole.get('boxFraction');
+  if (!boxFracPart?.hidden) {
+    context.save();
+    applyPartAdjustmentTransform(context, boxFracPart);
+    drawShadowedBoxText(
+      fraction,
+      fracX,
+      fracBaselineY,
+      fracFontStr,
+      fracShadowDx,
+      fracShadowDy,
+      boxFracStroke,
+      boxFracPart?.customColor || priceColor
+    );
+    context.restore();
+  }
 
   // Traço sublinhado dos centavos (Rectangle 3 cópia 2) com sombra projetada fiel
   context.font = fracFontStr;
@@ -2285,10 +2783,16 @@ function drawBoxPriceSection(
   const ruleTopY = lineY + Math.round(canvasH * 0.0960);
   const ruleHeight = Math.max(8, Math.round(canvasH * 0.009));
 
-  context.fillStyle = shadowColor;
-  context.fillRect(ruleX + ruleShadowDx, ruleTopY + ruleShadowDy, ruleW, ruleHeight);
-  context.fillStyle = ruleColor;
-  context.fillRect(ruleX, ruleTopY, ruleW, ruleHeight);
+  const boxRulePart = byRole.get('boxFractionRule');
+  if (!boxRulePart?.hidden) {
+    context.save();
+    applyPartAdjustmentTransform(context, boxRulePart);
+    context.fillStyle = shadowColor;
+    context.fillRect(ruleX + ruleShadowDx, ruleTopY + ruleShadowDy, ruleW, ruleHeight);
+    context.fillStyle = boxRulePart?.customColor || ruleColor;
+    context.fillRect(ruleX, ruleTopY, ruleW, ruleHeight);
+    context.restore();
+  }
 
   // Vírgula (,  cópia 3) - abaixo do traço sublinhado, com sombra projetada fiel
   const commaFontSize = Math.round(canvasH * 0.055);
@@ -2297,10 +2801,26 @@ function drawBoxPriceSection(
   const commaFontStr = `700 ${commaFontSize}px Zullia, sans-serif`;
   const boxCommaStroke = unitStrokeSize > 0 ? Math.max(1, unitStrokeSize * 0.35) : 0;
 
-  drawShadowedBoxText(',', commaX, commaBaselineY, commaFontStr, commaShadowDx, commaShadowDy, boxCommaStroke);
+  const boxCommaPart = byRole.get('boxDecimal');
+  if (!boxCommaPart?.hidden) {
+    context.save();
+    applyPartAdjustmentTransform(context, boxCommaPart);
+    drawShadowedBoxText(
+      ',',
+      commaX,
+      commaBaselineY,
+      commaFontStr,
+      commaShadowDx,
+      commaShadowDy,
+      boxCommaStroke,
+      boxCommaPart?.customColor || priceColor
+    );
+    context.restore();
+  }
 
   context.restore();
   context.restore();
+  return dynamicParts;
 }
 
 function drawUnBadge(context: CanvasRenderingContext2D, bounds: { left: number; top: number; right: number; bottom: number }) {
@@ -2397,6 +2917,33 @@ export function computeSafePriceFontSize(
   return baseFontSize;
 }
 
+function fillRoundedOrPlainRect(
+  context: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  radius?: number
+) {
+  const r = radius && radius > 0 ? Math.min(radius, w / 2, h / 2) : 0;
+  if (r > 0 && typeof context.beginPath === 'function' && typeof context.quadraticCurveTo === 'function') {
+    context.beginPath();
+    context.moveTo(x + r, y);
+    context.lineTo(x + w - r, y);
+    context.quadraticCurveTo(x + w, y, x + w, y + r);
+    context.lineTo(x + w, y + h - r);
+    context.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    context.lineTo(x + r, y + h);
+    context.quadraticCurveTo(x, y + h, x, y + h - r);
+    context.lineTo(x, y + r);
+    context.quadraticCurveTo(x, y, x + r, y);
+    context.closePath();
+    context.fill();
+  } else {
+    context.fillRect(x, y, w, h);
+  }
+}
+
 function drawPart(
   context: CanvasRenderingContext2D,
   part: ImportedPricePart,
@@ -2408,9 +2955,11 @@ function drawPart(
   artwork?: ImportedArtwork,
   canvas?: HTMLCanvasElement
 ) {
+  if (part.hidden) return;
   const b = part.bounds;
   const height = Math.max(1, b.bottom - b.top);
   const font = part.fontFamily || (part.role === 'validity' ? 'ArialMT, Arial, sans-serif' : 'Zullia');
+  const effectiveColor = part.customColor || part.color;
   context.save();
 
   const hasNativeBox = Boolean(
@@ -2442,11 +2991,37 @@ function drawPart(
     }
   }
 
-  context.fillStyle = part.color;
+  context.fillStyle = effectiveColor;
+  if (part.role === 'extraShape') {
+    const w = Math.max(1, b.right - b.left);
+    const h = Math.max(1, b.bottom - b.top);
+    if (part.shadow && (part.shadow.dx !== 0 || part.shadow.dy !== 0)) {
+      context.save();
+      context.fillStyle = part.shadow.color || '#000000';
+      fillRoundedOrPlainRect(context, b.left + part.shadow.dx, b.top + part.shadow.dy, w, h, part.shapeRadius);
+      context.restore();
+    }
+    context.fillStyle = effectiveColor || '#000000';
+    fillRoundedOrPlainRect(context, b.left, b.top, w, h, part.shapeRadius);
+    context.restore();
+    return;
+  }
+  if (part.role === 'extraText') {
+    const text = (part.customText ?? part.originalText ?? '').trim();
+    if (!text) { context.restore(); return; }
+    context.fillStyle = effectiveColor || '#000000';
+    drawTextLayer(context, part, text, 'ArialMT, Arial, Helvetica, sans-serif', Boolean(part.stroke && part.stroke.size > 0), artwork);
+    context.restore();
+    return;
+  }
+  if (part.role === 'extraGraphic') {
+    context.restore();
+    return;
+  }
   if (part.role === 'category') {
     const text = (dynamicTexts?.category || part.originalText || '').trim();
     if (!text) { context.restore(); return; }
-    context.fillStyle = part.color || '#000000';
+    context.fillStyle = effectiveColor || '#000000';
     drawTextLayer(context, part, text, 'ArialMT, Arial, Helvetica, sans-serif', Boolean(part.stroke && part.stroke.size > 0), artwork);
     context.restore();
     return;
@@ -2454,7 +3029,7 @@ function drawPart(
   if (part.role === 'title') {
     const text = (dynamicTexts?.name || part.originalText || '').trim();
     if (!text) { context.restore(); return; }
-    context.fillStyle = part.color || '#000000';
+    context.fillStyle = effectiveColor || '#000000';
     drawTextLayer(context, part, text, '"Brush Hand New", BrushHandNew, cursive, sans-serif', Boolean(part.stroke && part.stroke.size > 0), artwork);
     context.restore();
     return;
@@ -2462,7 +3037,7 @@ function drawPart(
   if (part.role === 'complement') {
     const text = (dynamicTexts?.complement || part.originalText || '').trim();
     if (!text) { context.restore(); return; }
-    context.fillStyle = part.color || '#000000';
+    context.fillStyle = effectiveColor || '#000000';
     drawTextLayer(context, part, text, 'ArialMT, Arial, Helvetica, sans-serif', Boolean(part.stroke && part.stroke.size > 0), artwork);
     context.restore();
     return;
@@ -2491,13 +3066,48 @@ function drawPart(
 
     const text = (dynamicTexts?.unit || part.originalText || '').trim();
     if (!text) { context.restore(); return; }
-    context.fillStyle = part.color || '#000000';
+    context.fillStyle = effectiveColor || '#000000';
     drawTextLayer(context, part, text, '"Brush Hand New", BrushHandNew, cursive, sans-serif', Boolean(part.stroke && part.stroke.size > 0), artwork);
     context.restore();
     return;
   }
-  if (part.role === 'fractionRule') {
-    const shadow = part.shadow || { dx: 6, dy: 10, blur: 0, color: '#000000' };
+  if (part.role === 'boxDivider') {
+    context.fillStyle = effectiveColor || '#000000';
+    context.fillRect(b.left, b.top, Math.max(1, b.right - b.left), Math.max(1, b.bottom - b.top));
+    context.restore();
+    return;
+  }
+  if (part.role === 'boxLabel') {
+    const isFardo = dynamicTexts?.boxPackageType === 'fardo' || /fardo/i.test(dynamicTexts?.boxPackageLabel ?? '');
+    const text = (
+      dynamicTexts?.boxPackageLabel?.trim() ||
+      (dynamicTexts?.boxPackageType ? (isFardo ? 'FARDO COM' : 'CAIXA COM') : '') ||
+      part.originalText ||
+      'CAIXA COM'
+    ).trim();
+    if (!text) { context.restore(); return; }
+    context.fillStyle = effectiveColor || '#000000';
+    drawTextLayer(context, part, text, 'ArialMT, Arial, Helvetica, sans-serif', Boolean(part.stroke && part.stroke.size > 0), artwork);
+    context.restore();
+    return;
+  }
+  if (part.role === 'boxQuantity') {
+    const text =
+      dynamicTexts?.boxQuantity != null || dynamicTexts?.boxUnitLabel
+        ? `${dynamicTexts?.boxQuantity ?? 12} ${(dynamicTexts?.boxUnitLabel ?? 'UND.').toUpperCase()}`.trim()
+        : (part.originalText || '').trim();
+    if (!text) { context.restore(); return; }
+    context.fillStyle = effectiveColor || '#000000';
+    drawTextLayer(context, part, text, 'Impact, "Arial Black", sans-serif', Boolean(part.stroke && part.stroke.size > 0), artwork);
+    context.restore();
+    return;
+  }
+  if (part.role === 'fractionRule' || part.role === 'boxFractionRule') {
+    const shadow =
+      part.shadow ||
+      (part.role === 'boxFractionRule'
+        ? { dx: 4, dy: 6, blur: 0, color: '#000000' }
+        : { dx: 6, dy: 10, blur: 0, color: '#000000' });
     if (shadow && (shadow.dx !== 0 || shadow.dy !== 0)) {
       context.save();
       context.fillStyle = shadow.color || '#000000';
@@ -2571,14 +3181,24 @@ function drawPart(
     return;
   }
 
-  const value = part.role === 'whole' ? whole : part.role === 'fraction' ? fraction : ',';
+  const parsedBoxPrice = dynamicTexts?.boxPrice ? sanitizePrice(dynamicTexts.boxPrice) : null;
+  const value =
+    part.role === 'whole'
+      ? whole
+      : part.role === 'fraction'
+        ? fraction
+        : part.role === 'boxWhole'
+          ? (parsedBoxPrice?.whole ?? (part.originalText ?? '0').trim())
+          : part.role === 'boxFraction'
+            ? (parsedBoxPrice?.fraction ?? (part.originalText ?? '00').trim())
+            : ',';
   const resolvedFont = resolveFontFamily(part.fontFamily, 'Zullia, sans-serif');
 
   // Mantém estritamente o tamanho nativo do PSD para evitar qualquer sobreposição vertical com categorias/sabores
   let localFontSize = part.fontSize || height * 1.14;
   if (part.transform && part.fontSize) {
     const scaleY = Math.hypot(part.transform[2], part.transform[3]);
-    if (part.role !== 'decimal' && scaleY > 0.01 && part.fontSize * scaleY > height * 1.6) {
+    if (part.role !== 'decimal' && part.role !== 'boxDecimal' && scaleY > 0.01 && part.fontSize * scaleY > height * 1.6) {
       localFontSize = (height * 1.14) / scaleY;
     }
   }
@@ -2589,17 +3209,61 @@ function drawPart(
 
   const fontStr = `400 ${localFontSize}px ${resolvedFont}`;
 
-  const isPriceNumber = part.role === 'whole' || part.role === 'fraction' || part.role === 'decimal' || part.role === 'fractionRule';
-  const effectiveShadow = part.shadow || (isPriceNumber ? { dx: 6, dy: 10, blur: 0, color: '#000000' } : undefined);
+  const isPriceNumber =
+    part.role === 'whole' ||
+    part.role === 'fraction' ||
+    part.role === 'decimal' ||
+    part.role === 'boxWhole' ||
+    part.role === 'boxFraction' ||
+    part.role === 'boxDecimal';
+  const defaultShadow =
+    part.role === 'boxWhole' || part.role === 'boxFraction' || part.role === 'boxDecimal'
+      ? { dx: 4.5, dy: 7.8, blur: 0, color: '#000000' }
+      : { dx: 6, dy: 10, blur: 0, color: '#000000' };
+  const effectiveShadow = part.shadow || (isPriceNumber ? defaultShadow : undefined);
 
   if (part.transform && part.fontSize) {
+    if (part.role === 'boxWhole') {
+      const [a, bm, c, d, e, f] = part.transform;
+      context.font = fontStr;
+      const isUnchanged = value === (part.originalText ?? '').trim();
+      if (isUnchanged) {
+        renderTransformedGlyphs(context, value, part.transform, fontStr, effectiveColor, part.stroke, effectiveShadow);
+        context.restore();
+        return;
+      }
+      const measuredLocal = Math.max(1, context.measureText(value).width);
+      const origLocal = Math.max(1, context.measureText(part.originalText || '00').width);
+      const scaleX = Math.hypot(a, bm);
+      const unscaledPxWidth = measuredLocal * scaleX;
+      const boxQtyPart = artwork?.boxParts?.find(p => p.role === 'boxQuantity');
+      const boxFracPart = artwork?.boxParts?.find(p => p.role === 'boxFraction');
+      const safeLeft = boxQtyPart ? Math.max(b.left - 30, boxQtyPart.bounds.right + 12) : Math.max(40, b.left - 30);
+      const safeRight = boxFracPart ? Math.min(b.right + 12, boxFracPart.bounds.left - 8) : b.right + 12;
+      const availBoxW = Math.max(b.right - b.left, safeRight - safeLeft);
+      const hScale = unscaledPxWidth > availBoxW ? Math.max(0.45, availBoxW / unscaledPxWidth) : 1.0;
+      const deltaU = (origLocal - measuredLocal * hScale) / 2;
+      const targetTx = e + deltaU * a;
+      const finalTransform: [number, number, number, number, number, number] = [
+        a * hScale,
+        bm * hScale,
+        c,
+        d,
+        targetTx,
+        f,
+      ];
+      renderTransformedGlyphs(context, value, finalTransform, fontStr, effectiveColor, part.stroke, effectiveShadow);
+      context.restore();
+      return;
+    }
+
     if (part.role === 'whole') {
       const [a, bm, c, d, e, f] = part.transform;
       context.font = fontStr;
 
       const isUnchanged = value === (part.originalText ?? '').trim();
       if (isUnchanged) {
-        renderTransformedGlyphs(context, value, part.transform, fontStr, part.color, part.stroke, effectiveShadow);
+        renderTransformedGlyphs(context, value, part.transform, fontStr, effectiveColor, part.stroke, effectiveShadow);
         context.restore();
         return;
       }
@@ -2631,13 +3295,13 @@ function drawPart(
         targetTy,
       ];
 
-      renderTransformedGlyphs(context, value, finalTransform, fontStr, part.color, part.stroke, effectiveShadow);
+      renderTransformedGlyphs(context, value, finalTransform, fontStr, effectiveColor, part.stroke, effectiveShadow);
       context.restore();
       return;
     }
 
     // Centavos e vírgula usam o transform original do PSD com renderização precisa de sombra e stroke
-    renderTransformedGlyphs(context, value, part.transform, fontStr, part.color, part.stroke, effectiveShadow);
+    renderTransformedGlyphs(context, value, part.transform, fontStr, effectiveColor, part.stroke, effectiveShadow);
     context.restore();
     return;
   }
@@ -2669,7 +3333,7 @@ function drawPart(
     context.textAlign = 'right';
     context.translate(targetRight, b.bottom);
     context.scale(hScale, 1);
-    context.fillStyle = part.color;
+    context.fillStyle = effectiveColor;
     context.fillText(value, 0, 0);
     context.restore();
   } else {
@@ -2682,7 +3346,7 @@ function drawPart(
     }
     context.save();
     context.textAlign = 'left';
-    context.fillStyle = part.color;
+    context.fillStyle = effectiveColor;
     context.fillText(value, b.left, b.bottom);
     context.restore();
   }

@@ -115,6 +115,7 @@ export type ScantechExportJob = {
   safeRightLimit?: number | null;
   horizontalScale?: number | null;
   normalizedTransform?: [number, number, number, number, number, number] | null;
+  allowSamePath?: boolean;
 };
 
 export type ScantechExportJobResult = {

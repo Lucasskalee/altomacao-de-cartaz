@@ -1,9 +1,41 @@
-import { PrintHistoryEntry, PrintHistoryFilter, PrintOperationStatus } from './types';
+import {
+  PrintHistoryEntry,
+  PrintHistoryFilter,
+  PrintOperationStatus,
+  ProductQueueAction,
+  ProductQueueHistoryEntry,
+} from './types';
+import type { Cartaz } from '../cartazes/types';
+import { serialize } from '../cartazes/serialization';
+import { getPosterModel } from '../psd/templateService';
 
 const STORAGE_KEY = 'skalee_cartaz_print_history_v1';
 const MAX_HISTORY_ENTRIES = 500;
 
+const PRODUCT_QUEUE_STORAGE_KEY = 'skalee_cartaz_product_queue_v1';
+const MAX_PRODUCT_QUEUE_ENTRIES = 200;
+const MAX_SNAPSHOT_JSON_CHARS = 350_000;
+
 let memoryHistoryFallback: PrintHistoryEntry[] = [];
+let memoryProductQueueFallback: ProductQueueHistoryEntry[] = [];
+const productQueueListeners = new Set<() => void>();
+
+function notifyProductQueueListeners(): void {
+  for (const listener of productQueueListeners) {
+    try {
+      listener();
+    } catch {
+      // ignora erro isolado de ouvinte
+    }
+  }
+}
+
+export function subscribeProductQueue(listener: () => void): () => void {
+  productQueueListeners.add(listener);
+  return () => {
+    productQueueListeners.delete(listener);
+  };
+}
 
 function formatDatePtBr(timestamp: number): string {
   try {
@@ -175,3 +207,178 @@ export function filterPrintHistory(
     return true;
   });
 }
+
+// ============================================================================
+// Fila de Produtos Adicionados / Editados (persistida no Histórico)
+// ============================================================================
+
+function buildProductQueueKey(document: Cartaz, activePath?: string | null): string {
+  if (activePath && activePath.trim()) {
+    return `path:${activePath.trim().replace(/\//g, '\\').toLowerCase()}`;
+  }
+  return `doc:${document.id}`;
+}
+
+export function getProductQueueHistory(): ProductQueueHistoryEntry[] {
+  if (typeof window === 'undefined' || typeof localStorage === 'undefined') {
+    return [...memoryProductQueueFallback];
+  }
+  try {
+    const raw = localStorage.getItem(PRODUCT_QUEUE_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed as ProductQueueHistoryEntry[];
+  } catch {
+    return [...memoryProductQueueFallback];
+  }
+}
+
+export function saveProductQueueHistory(entries: ProductQueueHistoryEntry[]): void {
+  const bounded = entries.slice(0, MAX_PRODUCT_QUEUE_ENTRIES);
+  if (typeof window === 'undefined' || typeof localStorage === 'undefined') {
+    memoryProductQueueFallback = bounded;
+    return;
+  }
+  try {
+    localStorage.setItem(PRODUCT_QUEUE_STORAGE_KEY, JSON.stringify(bounded));
+  } catch {
+    // Fallback em caso de cota excedida: remove snapshots grandes dos itens mais antigos primeiro
+    const compact = bounded.map((entry, idx) =>
+      idx < 10 ? entry : { ...entry, snapshotJson: undefined }
+    );
+    try {
+      localStorage.setItem(PRODUCT_QUEUE_STORAGE_KEY, JSON.stringify(compact));
+    } catch {
+      const metadataOnly = bounded.map(entry => ({ ...entry, snapshotJson: undefined }));
+      try {
+        localStorage.setItem(PRODUCT_QUEUE_STORAGE_KEY, JSON.stringify(metadataOnly));
+      } catch {
+        memoryProductQueueFallback = bounded;
+      }
+    }
+  }
+  notifyProductQueueListeners();
+}
+
+/**
+ * Registra ou atualiza um cartaz na Fila de Produtos do Histórico sempre que o operador
+ * abre, edita ou salva um cartaz. Deduplica por caminho ou ID do documento e move o item
+ * atualizado para o topo da fila.
+ */
+export function recordProductQueueEntry(params: {
+  document: Cartaz;
+  activePath?: string | null;
+  action: ProductQueueAction;
+  timestamp?: number;
+}): ProductQueueHistoryEntry {
+  const { document, activePath, action } = params;
+  const ts = params.timestamp ?? Date.now();
+  const id = buildProductQueueKey(document, activePath);
+  const current = getProductQueueHistory();
+  const existing = current.find(
+    entry =>
+      entry.id === id ||
+      (!activePath && entry.documentId === document.id && !entry.sourcePath)
+  );
+
+  const sourcePsdName =
+    document.layout.template === 'imported-psd'
+      ? document.layout.artwork.source.fileName || null
+      : null;
+
+  let snapshotJson: string | undefined;
+  try {
+    const serialized = serialize(document);
+    if (serialized.length <= MAX_SNAPSHOT_JSON_CHARS) {
+      snapshotJson = serialized;
+    } else if (document.layout.template === 'imported-psd') {
+      // Versão compacta sem preview duplicado quando o PSD embutido é muito grande
+      const slimDoc: Cartaz = {
+        ...document,
+        layout: {
+          ...document.layout,
+          artwork: {
+            ...document.layout.artwork,
+            originalPreview: '',
+          },
+        },
+      };
+      const slimSerialized = serialize(slimDoc);
+      if (slimSerialized.length <= MAX_SNAPSHOT_JSON_CHARS) {
+        snapshotJson = slimSerialized;
+      }
+    }
+  } catch {
+    snapshotJson = existing?.snapshotJson;
+  }
+
+  const nextEntry: ProductQueueHistoryEntry = {
+    id,
+    documentId: document.id,
+    productName: (document.product.name || 'SEM NOME').trim(),
+    complement: document.product.complement?.trim() || undefined,
+    category: document.product.category?.trim() || undefined,
+    unit: document.product.unit?.trim() || undefined,
+    priceCents: document.product.priceCents ?? 0,
+    hasBoxPrice: Boolean(document.product.hasBoxPrice),
+    boxPriceCents: document.product.hasBoxPrice ? document.product.boxPriceCents : undefined,
+    boxQuantity: document.product.hasBoxPrice ? document.product.boxQuantity : undefined,
+    f7: document.product.productCode || null,
+    sourcePath: activePath || existing?.sourcePath || null,
+    sourcePsdName,
+    posterModel: getPosterModel(document),
+    paper: document.layout.paper || 'A5',
+    action,
+    updatedAt: ts,
+    formattedDate: formatDatePtBr(ts),
+    snapshotJson: snapshotJson ?? existing?.snapshotJson,
+  };
+
+  const remaining = current.filter(
+    entry =>
+      entry.id !== id &&
+      !(entry.documentId === document.id && (!entry.sourcePath || entry.sourcePath === nextEntry.sourcePath))
+  );
+  saveProductQueueHistory([nextEntry, ...remaining]);
+  return nextEntry;
+}
+
+export function removeProductQueueEntry(id: string): ProductQueueHistoryEntry[] {
+  const next = getProductQueueHistory().filter(entry => entry.id !== id);
+  saveProductQueueHistory(next);
+  return next;
+}
+
+export function clearProductQueueHistory(): void {
+  if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
+    try {
+      localStorage.removeItem(PRODUCT_QUEUE_STORAGE_KEY);
+    } catch {}
+  }
+  memoryProductQueueFallback = [];
+  notifyProductQueueListeners();
+}
+
+export function filterProductQueueHistory(
+  entries: ProductQueueHistoryEntry[],
+  query?: string
+): ProductQueueHistoryEntry[] {
+  const q = (query || '').trim().toLowerCase();
+  if (!q) return entries;
+  return entries.filter(entry => {
+    const haystack = [
+      entry.productName,
+      entry.complement,
+      entry.category,
+      entry.f7,
+      entry.sourcePsdName,
+      entry.sourcePath,
+    ]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase();
+    return haystack.includes(q);
+  });
+}
+

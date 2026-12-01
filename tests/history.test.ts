@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import {
   getPrintHistory,
   savePrintHistory,
@@ -8,7 +10,15 @@ import {
   clearPrintHistory,
   filterPrintHistory,
   getLatestPrintMap,
+  getProductQueueHistory,
+  recordProductQueueEntry,
+  removeProductQueueEntry,
+  clearProductQueueHistory,
+  filterProductQueueHistory,
 } from '../src/features/history/service';
+import { createDocument } from '../src/features/cartazes/serialization';
+import { PrintHistoryModal } from '../src/components/history/PrintHistoryModal';
+import { SaveHistoryPanel } from '../src/components/editor/SaveHistoryPanel';
 import type { PrintHistoryEntry } from '../src/features/history/types';
 
 test('Histórico de Impressão: registro, ciclo de status (requested -> sent -> confirmed) e persistência', () => {
@@ -132,4 +142,108 @@ test('Histórico de Impressão: filtros por período, formato e consulta de text
   clearPrintHistory();
   assert.equal(getPrintHistory().length, 0);
 });
+
+test('Fila de Produtos no Histórico: registro automático, deduplicação, filtro, remoção e limpeza completa', () => {
+  clearProductQueueHistory();
+  assert.equal(getProductQueueHistory().length, 0);
+
+  const docA = createDocument();
+  docA.product.name = 'CERVEJA ANTARTICA ORIGINAL';
+  docA.product.complement = 'LATA 269ML';
+  docA.product.priceCents = 349;
+  docA.product.productCode = '48113';
+
+  const docB = createDocument();
+  docB.product.name = 'ARROZ RAMPINELLI 5KG';
+  docB.product.priceCents = 2190;
+  docB.product.hasBoxPrice = true;
+  docB.product.boxQuantity = 6;
+  docB.product.boxPriceCents = 12500;
+  docB.product.productCode = '38340';
+
+  const eA = recordProductQueueEntry({
+    document: docA,
+    activePath: 'C:\\Loja\\CERVEJA ORIGINAL.psd',
+    action: 'opened',
+    timestamp: 1000,
+  });
+  const eB = recordProductQueueEntry({
+    document: docB,
+    activePath: null,
+    action: 'edited',
+    timestamp: 2000,
+  });
+
+  // Ordem mais recente primeiro
+  let queue = getProductQueueHistory();
+  assert.equal(queue.length, 2);
+  assert.equal(queue[0].id, eB.id);
+  assert.equal(queue[0].boxQuantity, 6);
+  assert.equal(queue[1].id, eA.id);
+
+  // Editar o mesmo arquivo deduplica e move para o topo com preço atualizado
+  docA.product.priceCents = 319;
+  recordProductQueueEntry({
+    document: docA,
+    activePath: 'c:/loja/cerveja original.psd',
+    action: 'edited',
+    timestamp: 3000,
+  });
+
+  queue = getProductQueueHistory();
+  assert.equal(queue.length, 2);
+  assert.equal(queue[0].productName, 'CERVEJA ANTARTICA ORIGINAL');
+  assert.equal(queue[0].priceCents, 319);
+  assert.equal(queue[0].action, 'edited');
+
+  // Busca por F7 ou nome
+  assert.equal(filterProductQueueHistory(queue, '48113').length, 1);
+  assert.equal(filterProductQueueHistory(queue, 'rampinelli').length, 1);
+
+  // Renderização estática do PrintHistoryModal mostra abas Fila de Produtos e Impressões + botão Limpar Fila
+  const html = renderToStaticMarkup(
+    React.createElement(PrintHistoryModal, {
+      isOpen: true,
+      onClose: () => {},
+      onOpenQueueItem: () => {},
+      onAddQueueItemToConductor: () => {},
+    })
+  );
+  assert.match(html, /Fila de Produtos/);
+  assert.match(html, /Impressões/);
+  assert.match(html, /CERVEJA ANTARTICA ORIGINAL/);
+  assert.match(html, /Limpar Fila/);
+
+  // Renderização estática do painel lateral SaveHistoryPanel também exibe Fila de Produtos e Limpar Fila
+  const drawerHtml = renderToStaticMarkup(
+    React.createElement(SaveHistoryPanel, {
+      isOpen: true,
+      onClose: () => {},
+      versions: [],
+      currentDocument: docB,
+      activePath: null,
+      dirty: false,
+      onRestoreVersion: () => {},
+      onDeleteVersion: () => {},
+      onClearHistory: () => {},
+      onSaveCurrentNow: () => {},
+      onOpenQueueItem: () => {},
+      onAddQueueItemToConductor: () => {},
+    })
+  );
+  assert.match(drawerHtml, /Fila de Produtos/);
+  assert.match(drawerHtml, /Versões/);
+  assert.match(drawerHtml, /CERVEJA ANTARTICA ORIGINAL/);
+  assert.match(drawerHtml, /Abrir no editor/);
+  assert.match(drawerHtml, /Limpar Fila/);
+
+  // Remoção individual
+  removeProductQueueEntry(eB.id);
+  assert.equal(getProductQueueHistory().length, 1);
+
+  // Limpeza completa da fila
+  clearProductQueueHistory();
+  assert.equal(getProductQueueHistory().length, 0);
+});
+
 

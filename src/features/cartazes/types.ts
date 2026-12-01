@@ -1,6 +1,15 @@
 export type ImportedPriceRole = 'whole' | 'fraction' | 'decimal' | 'fractionRule' | 'validity';
 export type ImportedTextRole = 'category' | 'title' | 'complement' | 'packaging';
-export type ImportedRole = ImportedPriceRole | ImportedTextRole;
+export type ImportedBoxRole =
+  | 'boxDivider'
+  | 'boxLabel'
+  | 'boxQuantity'
+  | 'boxWhole'
+  | 'boxFraction'
+  | 'boxFractionRule'
+  | 'boxDecimal';
+export type ImportedExtraRole = 'extraText' | 'extraShape' | 'extraGraphic';
+export type ImportedRole = ImportedPriceRole | ImportedTextRole | ImportedBoxRole | ImportedExtraRole;
 export type ImportedLayerInfo = {
   id: string; name: string; type: 'text' | 'raster' | 'vector' | 'group' | 'empty';
   visible: boolean; depth: number; text?: string; font?: string;
@@ -25,6 +34,12 @@ export type ImportedPricePart = {
   color: string; shadow?: { dx: number; dy: number; blur: number; color: string };
   stroke?: { size: number; color: string };
   adjustments?: PartAdjustment;
+  label?: string;
+  customText?: string;
+  customColor?: string;
+  hidden?: boolean;
+  imageDataUrl?: string;
+  shapeRadius?: number;
 };
 export type PosterTemplateModel = 'oferta' | 'destaque' | 'vencimento' | 'scantech' | 'caixa';
 
@@ -35,6 +50,8 @@ export type ImportedArtwork = {
   staticBackground: string; originalPreview: string;
   priceParts: ImportedPricePart[]; layers: ImportedLayerInfo[]; warnings: string[];
   templateParts?: ImportedPricePart[];
+  boxParts?: ImportedPricePart[];
+  extraParts?: ImportedPricePart[];
   isReferenceTemplate?: boolean;
   posterModel?: PosterTemplateModel;
 };

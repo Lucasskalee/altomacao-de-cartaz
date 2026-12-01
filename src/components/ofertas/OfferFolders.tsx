@@ -79,6 +79,13 @@ import { exportDerivedPsdDirect, extractLayerAdjustmentsFromArtwork } from '../.
 import type { ScannedPsdEntry, ScantechExportJob } from '../../features/scantech/types';
 import { readPsdByPath } from '../../features/psd/service';
 import { analyzePsd, buildArtwork } from '../../features/psd/importer';
+import {
+  isSamePsdPath,
+  replacePathFileName,
+  resolveExactPsdExportFileName,
+  type PsdConflictRequest,
+  type PsdConflictResolution,
+} from '../../features/psd/exportFileName';
 import { formatCentsBr, splitCentsToParts } from '../../features/cartazes/presentation';
 import { fileName, priceToCents } from '../../features/cartazes/validation';
 import type { PaperFormat } from '../../features/cartazes/types';
@@ -280,6 +287,7 @@ type Props = {
   onOpenConductor?: () => void;
   onStartBatchEdit?: (items: BatchEditItem[]) => Promise<void>;
   requestConfirmation?: (request: ConfirmDialogRequest) => Promise<boolean>;
+  requestPsdConflict?: (request: PsdConflictRequest) => Promise<PsdConflictResolution>;
   selectedItemIds?: Set<string>;
   onSelectedItemIdsChange?: (next: Set<string>) => void;
   initialCampaigns?: OfferCampaign[];
@@ -314,6 +322,7 @@ export function OfferFolders({
   onOpenConductor,
   onStartBatchEdit,
   requestConfirmation,
+  requestPsdConflict,
   selectedItemIds: controlledSelectedItemIds,
   onSelectedItemIdsChange,
   initialCampaigns = [],
@@ -1084,6 +1093,7 @@ export function OfferFolders({
         usedExportPaths.add(`${folder}\\${candidateName}`.toLowerCase());
         return candidateName;
       };
+      let batchPsdConflictAction: 'replace' | null = null;
 
       for (let i = 0; i < candidates.length; i++) {
         const { item, cartazPath, doc } = candidates[i];
@@ -1169,7 +1179,7 @@ export function OfferFolders({
           }
         }
 
-        // 2. Exporta .psd editável preservando camadas e modelos (sempre em ordem alfabética, sem F7 na frente)
+        // 2. Exporta .psd editável mantendo o nome exato do arquivo PSD original da loja
         if (exportFormatPsd && desktopMode) {
           if (doc.layout.template === 'imported-psd') {
             const artwork = doc.layout.artwork;
@@ -1179,7 +1189,7 @@ export function OfferFolders({
 
             if (wholePart && fractionPart && artwork.source.sourcePath) {
               const parts = splitCentsToParts(item.scheduledPriceCents);
-              const desiredPsdName = buildAlphabeticalExportFileName({
+              const fallbackPsdName = buildAlphabeticalExportFileName({
                 description: item.description,
                 sourceFileName: artwork.source.fileName,
                 f7: item.f7,
@@ -1188,8 +1198,42 @@ export function OfferFolders({
                 boxPackageType,
                 extension: 'psd',
               });
-              const psdFileName = reserveUniqueFileName(destFolder, desiredPsdName);
-              const outputPsdPath = `${destFolder}\\${psdFileName}`;
+              const exactPsdName = resolveExactPsdExportFileName({
+                sourceFileName: artwork.source.fileName,
+                sourcePath: artwork.source.sourcePath,
+                fallbackFileName: fallbackPsdName,
+              });
+              let outputPsdPath = `${destFolder}\\${exactPsdName}`;
+              let allowSamePath = false;
+              const sameAsSource = isSamePsdPath(outputPsdPath, artwork.source.sourcePath);
+              const duplicateInBatch = usedExportPaths.has(outputPsdPath.toLowerCase());
+
+              if (sameAsSource || duplicateInBatch) {
+                if (batchPsdConflictAction === 'replace') {
+                  allowSamePath = sameAsSource;
+                } else if (requestPsdConflict) {
+                  const res = await requestPsdConflict({
+                    currentFileName: exactPsdName,
+                    destinationPath: outputPsdPath,
+                    isSameAsSource: sameAsSource,
+                    allowApplyAll: candidates.length > 1,
+                  });
+                  if (res.action === 'cancel') {
+                    continue;
+                  }
+                  if (res.action === 'replace') {
+                    allowSamePath = sameAsSource;
+                    if (res.applyAll) batchPsdConflictAction = 'replace';
+                  } else if (res.action === 'rename') {
+                    outputPsdPath = replacePathFileName(outputPsdPath, res.newFileName);
+                    allowSamePath = isSamePsdPath(outputPsdPath, artwork.source.sourcePath);
+                  }
+                } else if (duplicateInBatch) {
+                  const uniqueName = reserveUniqueFileName(destFolder, exactPsdName);
+                  outputPsdPath = `${destFolder}\\${uniqueName}`;
+                }
+              }
+              usedExportPaths.add(outputPsdPath.toLowerCase());
 
               const campaignValidity = formatCampaignDateToValidity(
                 activeCampaign.campaignDate,
@@ -1218,7 +1262,7 @@ export function OfferFolders({
                 const res = await exportDerivedPsdDirect({
                   sourcePsdPath: artwork.source.sourcePath,
                   outputPsdPath,
-                  allowSamePath: false,
+                  allowSamePath,
                   title: doc.product.name,
                   complement: doc.product.complement,
                   packaging: doc.product.unit,
@@ -2029,7 +2073,7 @@ export function OfferFolders({
     const isBox = Boolean((doc.product as any)?.hasBoxPrice);
     const boxPackageType =
       ((doc.product as any)?.boxPackageType as 'caixa' | 'fardo' | undefined) || 'caixa';
-    const psdFileName = buildAlphabeticalExportFileName({
+    const fallbackPsdName = buildAlphabeticalExportFileName({
       description: desc,
       sourceFileName: artwork.source.fileName,
       f7: item?.f7,
@@ -2038,8 +2082,29 @@ export function OfferFolders({
       boxPackageType,
       extension: 'psd',
     });
+    const psdFileName = resolveExactPsdExportFileName({
+      sourceFileName: artwork.source.fileName,
+      sourcePath: artwork.source.sourcePath,
+      fallbackFileName: fallbackPsdName,
+    });
     const cleanFolder = chosenFolder.replace(/[\\/]+$/, '');
-    const outputPsdPath = `${cleanFolder}\\${psdFileName}`;
+    let outputPsdPath = `${cleanFolder}\\${psdFileName}`;
+    let allowSamePath = false;
+
+    if (isSamePsdPath(outputPsdPath, artwork.source.sourcePath) && requestPsdConflict) {
+      const resolution = await requestPsdConflict({
+        currentFileName: psdFileName,
+        destinationPath: outputPsdPath,
+        isSameAsSource: true,
+      });
+      if (resolution.action === 'cancel') return;
+      if (resolution.action === 'replace') {
+        allowSamePath = true;
+      } else if (resolution.action === 'rename') {
+        outputPsdPath = replacePathFileName(outputPsdPath, resolution.newFileName);
+        allowSamePath = isSamePsdPath(outputPsdPath, artwork.source.sourcePath);
+      }
+    }
 
     const scheduledCents = item?.scheduledPriceCents ?? doc.product.priceCents ?? 0;
     const parts = splitCentsToParts(scheduledCents);
@@ -2067,7 +2132,7 @@ export function OfferFolders({
     const res = await exportDerivedPsdDirect({
       sourcePsdPath: artwork.source.sourcePath,
       outputPsdPath,
-      allowSamePath: false,
+      allowSamePath,
       title: doc.product.name,
       complement: doc.product.complement,
       packaging: doc.product.unit,

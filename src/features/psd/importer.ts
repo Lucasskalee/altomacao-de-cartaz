@@ -1,5 +1,5 @@
 import { readPsd, type ColorMode, type Layer, type Psd, type RGB, type RGBA, type FRGB, type CMYK, type Grayscale } from 'ag-psd';
-import type { ImportedArtwork, ImportedLayerInfo, ImportedPricePart, ImportedPriceRole, ImportedRole, ImportedTextRole, PosterTemplateModel } from '../cartazes/types';
+import type { ImportedArtwork, ImportedBoxRole, ImportedLayerInfo, ImportedPricePart, ImportedPriceRole, ImportedRole, ImportedTextRole, PosterTemplateModel } from '../cartazes/types';
 import { normalizeValidityTransform, resolveFontFamily, resolveFontWeight } from '../../components/editor/importedRenderer';
 
 export const PSD_COLOR_MODE = {
@@ -16,12 +16,14 @@ export const PSD_COLOR_MODE = {
 export const PSD_MAX_BYTES = 80 * 1024 * 1024;
 export type PsdRoleMap = Partial<Record<ImportedPriceRole, string>>;
 export type PsdTemplateRoleMap = Partial<Record<ImportedTextRole, string>>;
+export type PsdBoxRoleMap = Partial<Record<ImportedBoxRole, string>>;
 export type PsdProductMetadata = { name: string; complement: string; unit: string; price: string; validityText: string };
 export type PsdAnalysis = {
   fileName: string; sourcePath?: string | null; hash: string; width: number; height: number; resolutionPpi: number;
   originalPreview: string; layers: ImportedLayerInfo[]; suggested: PsdRoleMap; metadata: PsdProductMetadata; warnings: string[];
   psd: Psd; runtime: Map<string, Layer>;
   templateSuggested?: PsdTemplateRoleMap;
+  boxSuggested?: PsdBoxRoleMap;
   detectedModel?: PosterTemplateModel;
   compositeSynthesized?: boolean;
 };
@@ -200,8 +202,9 @@ export async function analyzePsd(bytes: ArrayBuffer, fileName: string, sourcePat
   const resolutionPpi = psd.imageResources?.resolutionInfo?.horizontalResolution ?? 72;
   const hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map(value => value.toString(16).padStart(2,'0')).join('');
   const templateSuggested = suggestTemplateLayers(layers, suggested);
+  const boxSuggested = suggestBoxLayers(layers, suggested);
   const detectedModel = detectPosterModel(layers);
-  return { fileName, sourcePath, hash, width: psd.width, height: psd.height, resolutionPpi, originalPreview, layers, suggested, metadata, warnings, psd, runtime, templateSuggested, detectedModel, compositeSynthesized };
+  return { fileName, sourcePath, hash, width: psd.width, height: psd.height, resolutionPpi, originalPreview, layers, suggested, metadata, warnings, psd, runtime, templateSuggested, boxSuggested, detectedModel, compositeSynthesized };
 }
 
 function flatten(source: Layer[], depth: number, prefix: string, parentVisible: boolean, runtime: Map<string, Layer>, result: ImportedLayerInfo[]) {
@@ -491,6 +494,93 @@ export function suggestTemplateLayers(
   };
 }
 
+export function suggestBoxLayers(
+  layers: ImportedLayerInfo[],
+  priceRoles: PsdRoleMap
+): PsdBoxRoleMap {
+  const visible = layers.filter(layer => layer.visible);
+  const excluded = new Set(Object.values(priceRoles).filter(Boolean) as string[]);
+
+  const boxLabelLayer = visible.find(
+    l => !excluded.has(l.id) && l.type === 'text' && /caixa\s+com|fardo\s+com/i.test(l.text ?? l.name)
+  );
+  const boxDividerLayer = visible.find(
+    l => !excluded.has(l.id) && /rectangle\s*2\s*c[oó]pia/i.test(l.name)
+  );
+
+  // Só classifica seção de caixa nativa quando existe marcador explícito (CAIXA COM / FARDO COM ou Rectangle 2 cópia)
+  if (!boxLabelLayer && !boxDividerLayer) {
+    return {};
+  }
+
+  const boxCutoffY = boxDividerLayer
+    ? boxDividerLayer.bounds.top
+    : Math.max(0, boxLabelLayer!.bounds.top - 40);
+
+  const inBoxBand = visible.filter(
+    l => !excluded.has(l.id) && l.bounds.top >= boxCutoffY - 30
+  );
+
+  const boxQuantityLayer = inBoxBand.find(
+    l =>
+      l.id !== boxLabelLayer?.id &&
+      l.type === 'text' &&
+      /^\d+\s*(?:und|unid|un|cx|pct|fardo|fd)\.?\s*$/i.test((l.text ?? l.name).trim())
+  );
+
+  const boxFractionRuleLayer = inBoxBand.find(
+    l =>
+      l.id !== boxDividerLayer?.id &&
+      (/rectangle\s*3|linha.*cent|cent.*linha/i.test(l.name) ||
+        (l.type === 'vector' && l.bounds.top > boxCutoffY + 20))
+  );
+
+  const boxDecimalLayer = inBoxBand.find(
+    l =>
+      l.type === 'text' &&
+      (l.text?.trim() === ',' || /^,\s*c[oó]pia/i.test(l.name) || /^\.\s*c[oó]pia/i.test(l.name))
+  );
+
+  const usedInBox = new Set(
+    [boxDividerLayer?.id, boxLabelLayer?.id, boxQuantityLayer?.id, boxFractionRuleLayer?.id, boxDecimalLayer?.id].filter(
+      Boolean
+    ) as string[]
+  );
+
+  const boxNumericLayers = inBoxBand
+    .filter(l => {
+      if (usedInBox.has(l.id) || l.type !== 'text') return false;
+      const txt = (l.text ?? l.name ?? '').trim();
+      return /^\d{1,4}$/.test(txt);
+    })
+    .sort((a, b) => {
+      const cxA = (a.bounds.left + a.bounds.right) / 2;
+      const cxB = (b.bounds.left + b.bounds.right) / 2;
+      if (Math.abs(cxA - cxB) > 8) return cxA - cxB;
+      return (b.bounds.bottom - b.bounds.top) - (a.bounds.bottom - a.bounds.top);
+    });
+
+  const boxWholeLayer = boxNumericLayers[0];
+  const boxFractionLayer =
+    boxNumericLayers.slice(1).find(l => /^\d{2}$/.test((l.text ?? l.name ?? '').trim())) ??
+    boxNumericLayers[1];
+
+  // Se não há rótulo nem números de caixa, não caracteriza seção de caixa completa
+  if (!boxLabelLayer && !boxWholeLayer && !boxQuantityLayer) {
+    return {};
+  }
+
+  const result: PsdBoxRoleMap = {};
+  if (boxDividerLayer) result.boxDivider = boxDividerLayer.id;
+  if (boxLabelLayer) result.boxLabel = boxLabelLayer.id;
+  if (boxQuantityLayer) result.boxQuantity = boxQuantityLayer.id;
+  if (boxWholeLayer) result.boxWhole = boxWholeLayer.id;
+  if (boxFractionLayer) result.boxFraction = boxFractionLayer.id;
+  if (boxFractionRuleLayer) result.boxFractionRule = boxFractionRuleLayer.id;
+  if (boxDecimalLayer) result.boxDecimal = boxDecimalLayer.id;
+  return result;
+}
+
 export function extractPriceFromRoles(layers: ImportedLayerInfo[], roles: PsdRoleMap): string {
   if (!roles.whole || !roles.fraction) return '';
   const wholeLayer = layers.find(layer => layer.id === roles.whole);
@@ -556,7 +646,8 @@ export function extractMetadata(layers: ImportedLayerInfo[], roles: PsdRoleMap):
 export function buildArtwork(
   analysis: PsdAnalysis,
   roles: PsdRoleMap,
-  templateRoles?: PsdTemplateRoleMap
+  templateRoles?: PsdTemplateRoleMap,
+  boxRoles?: PsdBoxRoleMap
 ): ImportedArtwork {
   if (!roles.whole || !roles.fraction) throw new Error('Selecione as camadas de reais e centavos.');
   const selected = new Set(Object.values(roles).filter(Boolean) as string[]);
@@ -572,10 +663,30 @@ export function buildArtwork(
     }
   }
   const templateSelected = new Set(Object.values(effectiveTemplateRoles).filter(Boolean) as string[]);
-  const allExcluded = new Set([...selected, ...templateSelected]);
+  const rawBoxRoles = boxRoles ?? analysis.boxSuggested ?? suggestBoxLayers(analysis.layers, roles);
+  const effectiveBoxRoles: PsdBoxRoleMap = {};
+  const usedBoxIds = new Set<string>();
+  for (const role of ['boxDivider', 'boxLabel', 'boxQuantity', 'boxWhole', 'boxFraction', 'boxFractionRule', 'boxDecimal'] as const) {
+    const id = rawBoxRoles[role];
+    if (id && !selected.has(id) && !templateSelected.has(id) && !usedBoxIds.has(id) && analysis.runtime.has(id)) {
+      effectiveBoxRoles[role] = id;
+      usedBoxIds.add(id);
+    }
+  }
+  const allExcluded = new Set([...selected, ...templateSelected, ...usedBoxIds]);
+  const extraParts =
+    analysis.templateSuggested !== undefined || analysis.boxSuggested !== undefined
+      ? extractExtraEditableParts(analysis, allExcluded)
+      : [];
+  for (const extra of extraParts) {
+    allExcluded.add(extra.layerId);
+  }
   const staticBackground = composeStatic(analysis, allExcluded);
   const priceParts = (Object.entries(roles) as [ImportedPriceRole,string | undefined][]).flatMap(([role,id]) => id ? [partFromLayer(role,id,analysis)] : []);
   const templateParts = (Object.entries(effectiveTemplateRoles) as [ImportedTextRole, string | undefined][]).flatMap(([role, id]) =>
+    id ? [partFromLayer(role, id, analysis)] : []
+  );
+  const boxParts = (Object.entries(effectiveBoxRoles) as [ImportedBoxRole, string | undefined][]).flatMap(([role, id]) =>
     id ? [partFromLayer(role, id, analysis)] : []
   );
   const warnings = [...analysis.warnings], preparation: string[] = [];
@@ -609,9 +720,122 @@ export function buildArtwork(
     source: { fileName: analysis.fileName, sha256: analysis.hash, sourcePath: analysis.sourcePath ?? null },
     canvas: { width: analysis.width, height: analysis.height, resolutionPpi: analysis.resolutionPpi, fit: 'contain' },
     staticBackground, originalPreview: analysis.originalPreview, priceParts, layers: analysis.layers, warnings,
-    templateParts, isReferenceTemplate: Boolean(templateParts && templateParts.length > 0),
+    templateParts,
+    ...(boxParts.length > 0 ? { boxParts } : {}),
+    ...(extraParts.length > 0 ? { extraParts } : {}),
+    isReferenceTemplate: Boolean(templateParts && templateParts.length > 0),
     posterModel: analysis.detectedModel ?? detectPosterModel(analysis.layers),
   };
+}
+
+function isBackdropLayer(info: ImportedLayerInfo, canvasW: number, canvasH: number): boolean {
+  const w = Math.max(0, info.bounds.right - info.bounds.left);
+  const h = Math.max(0, info.bounds.bottom - info.bounds.top);
+  const canvasArea = Math.max(1, canvasW * canvasH);
+  const area = w * h;
+  if (area >= canvasArea * 0.55) return true;
+  if (w >= canvasW * 0.92 && h >= canvasH * 0.5) return true;
+  if (/^(?:background|plano\s+de\s+fundo|fundo|bg)$/i.test(info.name.trim()) && area >= canvasArea * 0.3) {
+    return true;
+  }
+  return false;
+}
+
+function buildExtraLayerLabel(
+  info: ImportedLayerInfo,
+  kind: 'extraText' | 'extraShape' | 'extraGraphic',
+  canvasW: number,
+  canvasH: number
+): string {
+  if (kind === 'extraText') {
+    const clean = (info.text || info.name || 'Texto').replace(/\s+/g, ' ').trim();
+    const short = clean.length > 26 ? `${clean.slice(0, 25)}…` : clean;
+    return `Texto · ${short}`;
+  }
+  if (kind === 'extraShape') {
+    const w = info.bounds.right - info.bounds.left;
+    const h = info.bounds.bottom - info.bounds.top;
+    const isHorizontalBar = h <= Math.max(44, canvasH * 0.04) && w >= canvasW * 0.25;
+    if (isHorizontalBar) {
+      return info.bounds.top > canvasH * 0.65 ? 'Linha divisória (rodapé)' : 'Linha divisória';
+    }
+    if (h <= Math.max(32, canvasH * 0.03) && w >= canvasW * 0.08) {
+      return info.bounds.top > canvasH * 0.65 ? 'Traço (rodapé)' : 'Traço';
+    }
+    const cleanName = (info.name || 'Forma').trim();
+    return `Forma · ${cleanName.length > 22 ? `${cleanName.slice(0, 21)}…` : cleanName}`;
+  }
+  const cleanName = (info.name || 'Imagem').trim();
+  if (/^un$/i.test(cleanName)) return 'Selo · UN';
+  return `Imagem · ${cleanName.length > 22 ? `${cleanName.slice(0, 21)}…` : cleanName}`;
+}
+
+function extractExtraEditableParts(
+  analysis: PsdAnalysis,
+  excluded: Set<string>
+): ImportedPricePart[] {
+  const extras: ImportedPricePart[] = [];
+  const canvasW = analysis.width;
+  const canvasH = analysis.height;
+
+  for (const info of analysis.layers) {
+    if (!info.visible || excluded.has(info.id)) continue;
+    if (info.type === 'group' || info.type === 'empty') continue;
+    const layer = analysis.runtime.get(info.id);
+    if (!layer || layer.hidden) continue;
+    if (typeof layer.opacity === 'number' && layer.opacity <= 0) continue;
+
+    const w = info.bounds.right - info.bounds.left;
+    const h = info.bounds.bottom - info.bounds.top;
+    const hasTransform = Array.isArray(layer.text?.transform) && layer.text.transform.length === 6;
+    if ((w <= 0 || h <= 0) && !(info.type === 'text' && info.text?.trim() && hasTransform)) {
+      continue;
+    }
+    if (isBackdropLayer(info, canvasW, canvasH)) continue;
+
+    if (info.type === 'text' && info.text?.trim()) {
+      const part = partFromLayer('extraText', info.id, analysis);
+      part.label = buildExtraLayerLabel(info, 'extraText', canvasW, canvasH);
+      if (isArialVencimentoFooterLayer(layer)) {
+        const st = layer.text?.style ?? layer.text?.styleRuns?.[0]?.style;
+        const fn = st?.font?.name || '';
+        if (!st?.fauxBold && !/bold|black|heavy/i.test(fn)) {
+          part.fauxBold = true;
+        }
+      }
+      extras.push(part);
+      continue;
+    }
+
+    if (info.type === 'vector' && layer.vectorFill?.type === 'color' && w > 0 && h > 0) {
+      const part = partFromLayer('extraShape', info.id, analysis);
+      part.label = buildExtraLayerLabel(info, 'extraShape', canvasW, canvasH);
+      if (/rounded/i.test(info.name)) {
+        part.shapeRadius = Math.max(2, Math.round(Math.min(w, h) / 2));
+      }
+      extras.push(part);
+      continue;
+    }
+
+    if (info.type === 'raster' && layer.canvas && w > 0 && h > 0) {
+      const rawCanvas = layer.canvas as unknown as { toDataURL?: (type?: string) => string };
+      if (typeof rawCanvas.toDataURL === 'function') {
+        try {
+          const dataUrl = rawCanvas.toDataURL('image/png');
+          if (dataUrl && dataUrl.startsWith('data:image/')) {
+            const part = partFromLayer('extraGraphic', info.id, analysis);
+            part.label = buildExtraLayerLabel(info, 'extraGraphic', canvasW, canvasH);
+            part.imageDataUrl = dataUrl;
+            extras.push(part);
+          }
+        } catch {
+          // Mantém camada raster no staticBackground caso não seja serializável
+        }
+      }
+    }
+  }
+
+  return extras;
 }
 
 function composeStatic(analysis: PsdAnalysis, excluded: Set<string>): string {
@@ -923,12 +1147,18 @@ function partFromLayer(role: ImportedRole, id: string, analysis: PsdAnalysis): I
   }
 
   const rawDist = typeof shadow?.distance === 'number' ? shadow.distance : (shadow?.distance?.value ?? 0);
-  const isPrice = role === 'whole' || role === 'fraction' || role === 'decimal' || role === 'fractionRule';
-  const distance = rawDist || (isPrice ? 12 : 0);
+  const isUnitPrice = role === 'whole' || role === 'fraction' || role === 'decimal' || role === 'fractionRule';
+  const isBoxPrice = role === 'boxWhole' || role === 'boxFraction' || role === 'boxDecimal' || role === 'boxFractionRule';
+  const distance = rawDist || (isUnitPrice ? 12 : isBoxPrice ? 8 : 0);
   const rawAngle = typeof shadow?.angle === 'number' ? shadow.angle : 120;
   const angle = rawAngle * Math.PI / 180;
   const size = typeof shadow?.size === 'number' ? shadow.size : (shadow?.size?.value ?? 0);
-  const hasShadow = Boolean(shadow || isPrice);
+  const hasShadow = Boolean(shadow || isUnitPrice || isBoxPrice);
+  const isVectorFillRole =
+    role === 'fractionRule' ||
+    role === 'boxFractionRule' ||
+    role === 'boxDivider' ||
+    role === 'extraShape';
   return {
     role, layerId: id, bounds, fontFamily,
     fontSize, originalText: layer.text?.text?.trim(), transform,
@@ -936,17 +1166,27 @@ function partFromLayer(role: ImportedRole, id: string, analysis: PsdAnalysis): I
     ...(fauxItalic ? { fauxItalic: true } : {}),
     ...(horizontalScale !== undefined ? { horizontalScale } : {}),
     ...(verticalScale !== undefined ? { verticalScale } : {}),
-    color: colorHex((role === 'fractionRule' && layer.vectorFill?.type === 'color' ? layer.vectorFill.color : fillColor) as any, role),
+    color: colorHex((isVectorFillRole && layer.vectorFill?.type === 'color' ? layer.vectorFill.color : fillColor) as any, role),
     shadow: hasShadow ? { dx: -Math.cos(angle) * distance, dy: Math.sin(angle) * distance, blur: size, color: '#000000' } : undefined,
     stroke: stroke ? { size: typeof stroke.size === 'number' ? stroke.size : (stroke.size?.value ?? 0), color: '#000000' } : undefined,
   };
 }
 
 export function colorHex(color?: RGB | RGBA | FRGB | CMYK | Grayscale | { [key: string]: unknown }, role?: ImportedRole): string {
+  const isBlackDefaultRole =
+    role === 'validity' ||
+    role === 'category' ||
+    role === 'complement' ||
+    role === 'title' ||
+    role === 'packaging' ||
+    role === 'boxDivider' ||
+    role === 'boxLabel' ||
+    role === 'boxQuantity' ||
+    role === 'extraText' ||
+    role === 'extraShape' ||
+    role === 'extraGraphic';
   if (!color) {
-    return (role === 'validity' || role === 'category' || role === 'complement' || role === 'title' || role === 'packaging')
-      ? '#000000'
-      : '#c74624';
+    return isBlackDefaultRole ? '#000000' : '#c74624';
   }
   if ('fr' in color && typeof color.fr === 'number') {
     const values = [color.fr, (color as FRGB).fg, (color as FRGB).fb].map(v => Math.round(Math.max(0, Math.min(255, v * 255))));
@@ -986,7 +1226,5 @@ export function colorHex(color?: RGB | RGBA | FRGB | CMYK | Grayscale | { [key: 
     }
     return `#${values.map(v => v.toString(16).padStart(2, '0')).join('')}`;
   }
-  return (role === 'validity' || role === 'category' || role === 'complement' || role === 'title' || role === 'packaging')
-    ? '#000000'
-    : '#c74624';
+  return isBlackDefaultRole ? '#000000' : '#c74624';
 }

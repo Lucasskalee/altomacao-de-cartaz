@@ -11,6 +11,7 @@ import {
   getEditableParts,
   getEffectivePartBoundsInArtwork,
   getEffectivePartScales,
+  getLockedGroupParts,
   getPartKey,
   getPartLayoutTransform,
   getPartsIntersectingRect,
@@ -18,7 +19,6 @@ import {
   getUnionPartBounds,
   getUnrotatedPartBoxInArtwork,
   isPointInPartBounds,
-  isPriceGroupRole,
   normalizeArtworkRect,
   snapRotationAngle,
   type ClampedPartAdjustment,
@@ -100,6 +100,7 @@ export function PosterView({
   marqueeMode = false,
   onSelectPart,
   onSelectParts,
+  onDoubleClickPart,
   onMarqueeComplete,
   onUpdatePartAdjustment,
   onUpdateMultiplePartAdjustments,
@@ -115,6 +116,7 @@ export function PosterView({
   marqueeMode?: boolean;
   onSelectPart?: (partKey: string | null) => void;
   onSelectParts?: (partKeys: string[]) => void;
+  onDoubleClickPart?: (partKey: string) => void;
   onMarqueeComplete?: () => void;
   onUpdatePartAdjustment?: (partKey: string, adjustment: PartAdjustment) => void;
   onUpdateMultiplePartAdjustments?: (updates: Record<string, PartAdjustment>) => void;
@@ -161,6 +163,8 @@ export function PosterView({
     poster.boxQuantity,
     poster.boxUnitLabel,
     poster.boxPrice,
+    poster.boxPackageType,
+    poster.boxPackageLabel,
     poster.posterModel,
     poster.artwork,
     activeFormat,
@@ -180,6 +184,7 @@ export function PosterView({
         marqueeMode={marqueeMode}
         onSelectPart={onSelectPart}
         onSelectParts={onSelectParts}
+        onDoubleClickPart={onDoubleClickPart}
         onMarqueeComplete={onMarqueeComplete}
         onUpdatePartAdjustment={onUpdatePartAdjustment}
         onUpdateMultiplePartAdjustments={onUpdateMultiplePartAdjustments}
@@ -272,6 +277,7 @@ function ImportedPosterView({
   marqueeMode = false,
   onSelectPart,
   onSelectParts,
+  onDoubleClickPart,
   onMarqueeComplete,
   onUpdatePartAdjustment,
   onUpdateMultiplePartAdjustments,
@@ -287,6 +293,7 @@ function ImportedPosterView({
   marqueeMode?: boolean;
   onSelectPart?: (partKey: string | null) => void;
   onSelectParts?: (partKeys: string[]) => void;
+  onDoubleClickPart?: (partKey: string) => void;
   onMarqueeComplete?: () => void;
   onUpdatePartAdjustment?: (partKey: string, adjustment: PartAdjustment) => void;
   onUpdateMultiplePartAdjustments?: (updates: Record<string, PartAdjustment>) => void;
@@ -524,7 +531,7 @@ function ImportedPosterView({
     const pt = clientToArtworkPoint(event.clientX, event.clientY);
     if (!pt) return;
 
-    const parts = getEditableParts(poster.artwork);
+    const parts = getEditableParts(poster.artwork, poster);
     const pad = Math.max(8, poster.artwork.canvas.width * 0.01);
 
     const buildAdjustmentMap = (keys: string[]) => {
@@ -546,14 +553,14 @@ function ImportedPosterView({
     };
 
     const capturePriceGroup = (partRole: (typeof parts)[number]['role']) => {
-      if (!lockPriceGroup || !onUpdateMultiplePartAdjustments || !isPriceGroupRole(partRole)) {
+      if (!lockPriceGroup || !onUpdateMultiplePartAdjustments) {
         return null;
       }
+      const lockedParts = getLockedGroupParts(parts, partRole);
+      if (lockedParts.length <= 1) return null;
       const map: Record<string, ClampedPartAdjustment> = {};
-      for (const p of parts) {
-        if (isPriceGroupRole(p.role)) {
-          map[getPartKey(p)] = clampPartAdjustment(p.adjustments);
-        }
+      for (const p of lockedParts) {
+        map[getPartKey(p)] = clampPartAdjustment(p.adjustments);
       }
       return Object.keys(map).length > 1 ? map : null;
     };
@@ -666,8 +673,9 @@ function ImportedPosterView({
       }
     }
 
-    // 2. Hit-test all editable parts (smallest area wins when overlapping, e.g. comma/fraction/packaging vs whole)
-    const hits = parts
+    // 2. Hit-test all visible editable parts (smallest area wins when overlapping, e.g. comma/fraction/packaging vs whole)
+    const visibleParts = parts.filter(part => !part.hidden);
+    const hits = visibleParts
       .map(part => {
         const eff = getEffectivePartBoundsInArtwork(part, poster.artwork, poster.hasBoxPrice);
         const hit = isPointInPartBounds(pt, part, pad, poster.artwork, poster.hasBoxPrice);
@@ -818,7 +826,7 @@ function ImportedPosterView({
         return;
       }
 
-      const parts = getEditableParts(poster.artwork);
+      const parts = getEditableParts(poster.artwork, poster);
       const draggedPart = parts.find(p => getPartKey(p) === drag.partKey);
       const applyBatchOrSingle = (batch: Record<string, PartAdjustment>) => {
         const keys = Object.keys(batch);
@@ -1103,7 +1111,7 @@ function ImportedPosterView({
       if (dragCursor !== 'crosshair') setDragCursor('crosshair');
       return;
     }
-    const parts = getEditableParts(poster.artwork);
+    const parts = getEditableParts(poster.artwork, poster);
     if (activeSelectedKeys.length > 0) {
       const handleHit = getSelectionHandleHit(
         pt,
@@ -1118,8 +1126,8 @@ function ImportedPosterView({
       }
     }
     const pad = Math.max(8, poster.artwork.canvas.width * 0.01);
-    const overPart = parts.find(part =>
-      isPointInPartBounds(pt, part, pad, poster.artwork, poster.hasBoxPrice)
+    const overPart = parts.find(
+      part => !part.hidden && isPointInPartBounds(pt, part, pad, poster.artwork, poster.hasBoxPrice)
     );
     let overGroupBox = false;
     if (!overPart && activeSelectedKeys.length > 1) {
@@ -1182,7 +1190,7 @@ function ImportedPosterView({
           }
         } else {
           const rect = normalizeArtworkRect(drag.startArtX, drag.startArtY, pt.x, pt.y);
-          const parts = getEditableParts(poster.artwork);
+          const parts = getEditableParts(poster.artwork, poster).filter(part => !part.hidden);
           const matchedKeys = getPartsIntersectingRect(
             parts,
             rect,
@@ -1205,10 +1213,41 @@ function ImportedPosterView({
     setDragCursor('grab');
   };
 
+  const handleDoubleClick = (event: React.MouseEvent<HTMLCanvasElement>) => {
+    if (!interactive || !poster.artwork || !onDoubleClickPart) return;
+    const pt = clientToArtworkPoint(event.clientX, event.clientY);
+    if (!pt) return;
+    const parts = getEditableParts(poster.artwork, poster).filter(part => !part.hidden);
+    const pad = Math.max(8, poster.artwork.canvas.width * 0.01);
+    const hits = parts
+      .map(part => {
+        const eff = getEffectivePartBoundsInArtwork(part, poster.artwork, poster.hasBoxPrice);
+        const hit = isPointInPartBounds(pt, part, pad, poster.artwork, poster.hasBoxPrice);
+        const area = Math.max(1, (eff.right - eff.left) * (eff.bottom - eff.top));
+        return { part, hit, area };
+      })
+      .filter(item => item.hit)
+      .sort((a, b) => a.area - b.area);
+    if (hits.length > 0) {
+      const key = getPartKey(hits[0].part);
+      commitSelection([key]);
+      onDoubleClickPart(key);
+    }
+  };
+
   // Mantém referência atualizada para rolagem rápida do mouse sem recriar o listener
   const wheelStateRef = useRef({
     interactive,
     artwork: poster.artwork,
+    boxContext: {
+      hasBoxPrice: poster.hasBoxPrice,
+      boxPrice: poster.boxPrice,
+      boxQuantity: poster.boxQuantity,
+      boxUnitLabel: poster.boxUnitLabel,
+      boxPackageType: poster.boxPackageType,
+      boxPackageLabel: poster.boxPackageLabel,
+      productImage: poster.productImage,
+    },
     activeSelectedKeys,
     lockPriceGroup,
     onUpdatePartAdjustment,
@@ -1217,6 +1256,15 @@ function ImportedPosterView({
   wheelStateRef.current = {
     interactive,
     artwork: poster.artwork,
+    boxContext: {
+      hasBoxPrice: poster.hasBoxPrice,
+      boxPrice: poster.boxPrice,
+      boxQuantity: poster.boxQuantity,
+      boxUnitLabel: poster.boxUnitLabel,
+      boxPackageType: poster.boxPackageType,
+      boxPackageLabel: poster.boxPackageLabel,
+      productImage: poster.productImage,
+    },
     activeSelectedKeys,
     lockPriceGroup,
     onUpdatePartAdjustment,
@@ -1232,7 +1280,7 @@ function ImportedPosterView({
       if (!state.interactive || !state.artwork || state.activeSelectedKeys.length === 0) return;
       if (!Number.isFinite(event.deltaY) || event.deltaY === 0) return;
 
-      const parts = getEditableParts(state.artwork);
+      const parts = getEditableParts(state.artwork, state.boxContext);
       const primaryKey = state.activeSelectedKeys[0];
       const activePart = parts.find(p => getPartKey(p) === primaryKey);
       if (!activePart) return;
@@ -1249,7 +1297,7 @@ function ImportedPosterView({
       if (state.activeSelectedKeys.length > 1 && state.onUpdateMultiplePartAdjustments) {
         const keySet = new Set(state.activeSelectedKeys);
         const selectedParts = parts.filter(p => keySet.has(getPartKey(p)));
-        const union = getUnionPartBounds(selectedParts);
+        const union = getUnionPartBounds(selectedParts, state.artwork, state.boxContext.hasBoxPrice);
         if (union && selectedParts.length > 1) {
           const initialMap: Record<string, ClampedPartAdjustment> = {};
           for (const p of selectedParts) {
@@ -1267,9 +1315,9 @@ function ImportedPosterView({
         }
       }
 
-      if (state.lockPriceGroup && state.onUpdateMultiplePartAdjustments && isPriceGroupRole(activePart.role)) {
-        const priceParts = parts.filter(p => isPriceGroupRole(p.role));
-        const union = getUnionPartBounds(priceParts);
+      if (state.lockPriceGroup && state.onUpdateMultiplePartAdjustments) {
+        const priceParts = getLockedGroupParts(parts, activePart.role);
+        const union = getUnionPartBounds(priceParts, state.artwork, state.boxContext.hasBoxPrice);
         const initialMap: Record<string, ClampedPartAdjustment> = {};
         for (const p of priceParts) {
           initialMap[getPartKey(p)] = clampPartAdjustment(p.adjustments);
@@ -1533,6 +1581,8 @@ function ImportedPosterView({
     poster.boxQuantity,
     poster.boxUnitLabel,
     poster.boxPrice,
+    poster.boxPackageType,
+    poster.boxPackageLabel,
     poster.productImage,
     poster.showSurgicalGuides,
     poster.expositorPanel,
@@ -1560,6 +1610,7 @@ function ImportedPosterView({
         onPointerMove={interactive ? handlePointerMove : undefined}
         onPointerUp={interactive ? handlePointerUp : undefined}
         onPointerCancel={interactive ? handlePointerUp : undefined}
+        onDoubleClick={interactive ? handleDoubleClick : undefined}
         style={{
           width: '100%',
           height: '100%',

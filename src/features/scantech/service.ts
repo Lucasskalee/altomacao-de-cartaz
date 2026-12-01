@@ -5,6 +5,7 @@ import { formatCentsBr, splitCentsToParts } from '../cartazes/presentation';
 import type { Poster } from '../../components/editor/PosterView';
 import { hasInvertedPsdPriceParts, importedPriceWarning } from '../../components/editor/importedRenderer';
 import { applyValidityDateToLayerText, type ColumnMapping, type ExcelExtractionResult } from '../ofertas/excel';
+import { hasLinkedStorePsd, resolveExactPsdExportFileName } from '../psd/exportFileName';
 import type {
   PhotoshopStatus,
   ScannedPsdEntry,
@@ -561,22 +562,30 @@ export function buildOutputPsdPath(exportFolder: string, item: ScantechItem): st
     .replace(/^\\\\\?\\UNC\\/i, '\\\\')
     .replace(/^\\\\\?\\/i, '')
     .replace(/[\\/]+$/, '');
-  const rawBase = item.sourcePsdName ? item.sourcePsdName.replace(/\.psd$/i, '') : item.description;
+  if (
+    hasLinkedStorePsd({
+      sourceFileName: item.sourcePsdName,
+      sourcePath: item.sourcePsdPath,
+    })
+  ) {
+    const exactFileName = resolveExactPsdExportFileName({
+      sourceFileName: item.sourcePsdName,
+      sourcePath: item.sourcePsdPath,
+      fallbackDescription: item.description,
+    });
+    return `${cleanFolder}\\${exactFileName}`;
+  }
   const cleanF7 = (item.f7 || '').trim().replace(/[^a-zA-Z0-9]+/g, '');
+  const rawBase = item.description || 'cartaz';
   const strippedBase = rawBase
     .trim()
     .replace(cleanF7 ? new RegExp(`^0*${cleanF7.replace(/^0+/, '') || cleanF7}(?:\\s*[-–—_]\\s*|\\s+)(?=[\\p{L}0-9])`, 'u') : /^$/, '')
     .replace(/^\d{4,}(?:\s*[-–—_]\s*|\s+)(?=\p{L})/u, '')
     .trim();
-  const baseSlug = (strippedBase || rawBase || 'cartaz')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-|-$/g, '')
-    .slice(0, 60);
-  const f7Suffix = cleanF7 ? `-${cleanF7}` : '';
-  const fileName = `${baseSlug || 'cartaz'}${f7Suffix}-oferta.psd`;
+  const fallbackBase = (strippedBase || rawBase || 'cartaz').trim();
+  const fileName = resolveExactPsdExportFileName({
+    fallbackDescription: cleanF7 ? `${fallbackBase} ${cleanF7}` : fallbackBase,
+  });
   return `${cleanFolder}\\${fileName}`;
 }
 
