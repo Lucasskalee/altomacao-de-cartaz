@@ -292,6 +292,8 @@ export const VIRTUAL_BOX_LAYER_IDS: Record<ImportedBoxRole, string> = {
 };
 
 export const VIRTUAL_PRODUCT_IMAGE_LAYER_ID = '__virtual_product_image__';
+export const VIRTUAL_DESTAQUE_DIVIDER_PREFIX = '__virtual_destaque_divider__';
+export const VIRTUAL_DESTAQUE_DIVIDER_BAKED_ID = `${VIRTUAL_DESTAQUE_DIVIDER_PREFIX}:baked`;
 
 export function isVirtualBoxLayerId(layerId?: string | null): boolean {
   return Boolean(layerId && layerId.startsWith('__virtual_box_'));
@@ -301,8 +303,16 @@ export function isVirtualProductImageLayerId(layerId?: string | null): boolean {
   return layerId === VIRTUAL_PRODUCT_IMAGE_LAYER_ID;
 }
 
+export function isVirtualDestaqueDividerLayerId(layerId?: string | null): boolean {
+  return Boolean(layerId && layerId.startsWith(VIRTUAL_DESTAQUE_DIVIDER_PREFIX));
+}
+
 export function isVirtualLayerId(layerId?: string | null): boolean {
-  return isVirtualBoxLayerId(layerId) || isVirtualProductImageLayerId(layerId);
+  return (
+    isVirtualBoxLayerId(layerId) ||
+    isVirtualProductImageLayerId(layerId) ||
+    isVirtualDestaqueDividerLayerId(layerId)
+  );
 }
 
 export function getPartKey(part: Pick<ImportedPricePart, 'role' | 'layerId'>): string {
@@ -637,6 +647,273 @@ export function buildDynamicProductImagePart(
   };
 }
 
+const bakedDestaqueDividerCache = new Map<string, ArtworkRect | null>();
+
+function getBakedDividerCacheKey(artwork: ImportedArtwork): string {
+  const hash = artwork.source?.sha256 || '';
+  const bgPrefix = (artwork.staticBackground || '').slice(0, 48);
+  return `${hash}:${artwork.canvas.width}x${artwork.canvas.height}:${bgPrefix}`;
+}
+
+function getTopDividerVerticalWindow(artwork: ImportedArtwork): { minY: number; maxY: number } {
+  const canvasH = artwork.canvas.height;
+  const allParts = [...(artwork.priceParts ?? []), ...(artwork.templateParts ?? [])];
+  const topParts = allParts.filter(p => isTopTextRole(p.role));
+  const priceParts = (artwork.priceParts ?? []).filter(
+    p => p.role === 'whole' || p.role === 'fraction'
+  );
+  const topMinY =
+    topParts.length > 0 ? Math.min(...topParts.map(p => p.bounds.top)) : canvasH * 0.14;
+  const priceMinY =
+    priceParts.length > 0 ? Math.min(...priceParts.map(p => p.bounds.top)) : canvasH * 0.54;
+  const minY = Math.max(canvasH * 0.04, topMinY - canvasH * 0.04);
+  const maxY = Math.min(priceMinY + canvasH * 0.04, canvasH * 0.65);
+  return { minY, maxY: Math.max(minY + 8, maxY) };
+}
+
+export function isTopProductDividerBounds(
+  bounds: ArtworkRect,
+  artwork: ImportedArtwork
+): boolean {
+  const canvasW = artwork.canvas.width;
+  const canvasH = artwork.canvas.height;
+  const w = bounds.right - bounds.left;
+  const h = bounds.bottom - bounds.top;
+  if (w < canvasW * 0.2 || w > canvasW * 0.96) return false;
+  if (h <= 0 || h > Math.max(44, canvasH * 0.045)) return false;
+  if (w / h < 4.5) return false;
+  const midY = (bounds.top + bounds.bottom) / 2;
+  const { minY, maxY } = getTopDividerVerticalWindow(artwork);
+  return midY >= minY && midY <= maxY;
+}
+
+const EXCLUDED_DIVIDER_NAME_RE = /(?:rodap[eé]|footer|caixa|fardo|vencimento|fundo|background|^bg$)/i;
+
+export function isDestaqueTopDividerPart(
+  part: Pick<ImportedPricePart, 'role'> & Partial<Pick<ImportedPricePart, 'layerId' | 'bounds' | 'label'>>,
+  artwork?: ImportedArtwork | null
+): boolean {
+  if (!artwork) return false;
+  if (isVirtualDestaqueDividerLayerId(part.layerId)) return true;
+  if (part.role !== 'extraShape' && part.role !== 'extraGraphic') return false;
+  if (part.label && EXCLUDED_DIVIDER_NAME_RE.test(part.label)) return false;
+  if (!part.bounds) return false;
+  return isTopProductDividerBounds(part.bounds, artwork);
+}
+
+function buildVirtualDestaqueDividerPart(
+  layerId: string,
+  bounds: ArtworkRect,
+  artwork: ImportedArtwork,
+  layerName?: string
+): ImportedPricePart {
+  const saved = artwork.extraParts?.find(p => p.layerId === layerId);
+  const w = Math.max(1, bounds.right - bounds.left);
+  const h = Math.max(1, bounds.bottom - bounds.top);
+  const isRounded =
+    /rounded|arredond|pill|capsule/i.test(layerName || '') ||
+    h <= Math.max(22, artwork.canvas.height * 0.02);
+  return {
+    role: 'extraShape',
+    layerId,
+    bounds,
+    color: '#000000',
+    label: 'Linha divisória',
+    ...(isRounded ? { shapeRadius: Math.max(2, Math.round(Math.min(w, h) / 2)) } : {}),
+    ...(saved?.adjustments ? { adjustments: saved.adjustments } : {}),
+    ...(saved?.customColor ? { customColor: saved.customColor } : {}),
+    ...(saved?.hidden ? { hidden: true } : {}),
+  };
+}
+
+/**
+ * Resolve o(s) tracinho(s) divisor(es) superior(es) para o Modo Destaque em 3 níveis:
+ * 1) Camada nativa já extraída em `artwork.extraParts` (PSDs novos e modelos oficiais);
+ * 2) Metadados originais em `artwork.layers` (cartazes já salvos na biblioteca antes de `extraParts`);
+ * 3) Cache da detecção em `artwork.staticBackground` (cartazes achatados sem camada separada).
+ */
+export function getDestaqueTopDividerParts(artwork: ImportedArtwork): ImportedPricePart[] {
+  // Nível 1: barra divisória superior já extraída como camada editável nativa
+  const nativeDividers = (artwork.extraParts ?? []).filter(
+    p => !isVirtualLayerId(p.layerId) && isDestaqueTopDividerPart(p, artwork)
+  );
+  if (nativeDividers.length > 0) {
+    return nativeDividers;
+  }
+
+  // Nível 2: recuperação síncrona via metadados de camadas salvos em cartazes antigos
+  const usedLayerIds = new Set<string>([
+    ...(artwork.priceParts ?? []).map(p => p.layerId),
+    ...(artwork.templateParts ?? []).map(p => p.layerId),
+    ...(artwork.boxParts ?? []).map(p => p.layerId),
+    ...(artwork.extraParts ?? []).filter(p => !isVirtualLayerId(p.layerId)).map(p => p.layerId),
+  ]);
+
+  const recoveredFromLayers: ImportedPricePart[] = [];
+  for (const layer of artwork.layers ?? []) {
+    if (!layer.visible || usedLayerIds.has(layer.id)) continue;
+    if (layer.type !== 'vector' && layer.type !== 'raster') continue;
+    if (EXCLUDED_DIVIDER_NAME_RE.test(layer.name || '')) continue;
+    if (!isTopProductDividerBounds(layer.bounds, artwork)) continue;
+    const virtualId = `${VIRTUAL_DESTAQUE_DIVIDER_PREFIX}:${layer.id}`;
+    recoveredFromLayers.push(buildVirtualDestaqueDividerPart(virtualId, layer.bounds, artwork, layer.name));
+  }
+  if (recoveredFromLayers.length > 0) {
+    return recoveredFromLayers;
+  }
+
+  // Nível 3: se o fundo achatado já foi analisado (ou já há override salvo), retorna barra virtual
+  const savedBaked = artwork.extraParts?.find(p => p.layerId === VIRTUAL_DESTAQUE_DIVIDER_BAKED_ID);
+  if (savedBaked) {
+    return [savedBaked];
+  }
+  const cacheKey = getBakedDividerCacheKey(artwork);
+  const cachedRect = bakedDestaqueDividerCache.get(cacheKey);
+  if (cachedRect) {
+    return [buildVirtualDestaqueDividerPart(VIRTUAL_DESTAQUE_DIVIDER_BAKED_ID, cachedRect, artwork)];
+  }
+  return [];
+}
+
+async function detectBakedDividerFromStaticBackground(
+  artwork: ImportedArtwork
+): Promise<ArtworkRect | null> {
+  const cacheKey = getBakedDividerCacheKey(artwork);
+  if (bakedDestaqueDividerCache.has(cacheKey)) {
+    return bakedDestaqueDividerCache.get(cacheKey) ?? null;
+  }
+  if (typeof document === 'undefined' || !artwork.staticBackground) {
+    return null;
+  }
+  try {
+    const img = await loadImage(artwork.staticBackground);
+    const sampleW = Math.min(320, Math.max(120, Math.round(artwork.canvas.width / 3)));
+    const sampleH = Math.max(120, Math.round((sampleW / Math.max(1, artwork.canvas.width)) * artwork.canvas.height));
+    const off = document.createElement('canvas');
+    off.width = sampleW;
+    off.height = sampleH;
+    const ctx = off.getContext('2d');
+    if (!ctx || typeof ctx.getImageData !== 'function') {
+      return null;
+    }
+    ctx.drawImage(img, 0, 0, sampleW, sampleH);
+    const { minY, maxY } = getTopDividerVerticalWindow(artwork);
+    const yStart = Math.max(0, Math.floor((minY / artwork.canvas.height) * sampleH));
+    const yEnd = Math.min(sampleH - 1, Math.ceil((maxY / artwork.canvas.height) * sampleH));
+    if (yEnd <= yStart) {
+      bakedDestaqueDividerCache.set(cacheKey, null);
+      return null;
+    }
+
+    const xMin = Math.floor(sampleW * 0.03);
+    const xMax = Math.ceil(sampleW * 0.97);
+    const data = ctx.getImageData(0, yStart, sampleW, yEnd - yStart + 1).data;
+    const minRunW = sampleW * 0.22;
+    const maxRunW = sampleW * 0.94;
+
+    type RowRun = { y: number; left: number; right: number; len: number };
+    const runs: RowRun[] = [];
+    for (let row = 0; row <= yEnd - yStart; row++) {
+      let bestLeft = -1;
+      let bestRight = -1;
+      let bestLen = 0;
+      let curLeft = -1;
+      let curRight = -1;
+      let gap = 0;
+      const rowOffset = row * sampleW * 4;
+      for (let x = xMin; x <= xMax; x++) {
+        const idx = rowOffset + x * 4;
+        const isDark = data[idx] < 95 && data[idx + 1] < 95 && data[idx + 2] < 95 && data[idx + 3] > 180;
+        if (isDark) {
+          if (curLeft < 0) curLeft = x;
+          curRight = x;
+          gap = 0;
+        } else if (curLeft >= 0) {
+          gap++;
+          if (gap > 1) {
+            const len = curRight - curLeft + 1;
+            if (len > bestLen) {
+              bestLen = len;
+              bestLeft = curLeft;
+              bestRight = curRight;
+            }
+            curLeft = -1;
+            curRight = -1;
+            gap = 0;
+          }
+        }
+      }
+      if (curLeft >= 0) {
+        const len = curRight - curLeft + 1;
+        if (len > bestLen) {
+          bestLen = len;
+          bestLeft = curLeft;
+          bestRight = curRight;
+        }
+      }
+      if (bestLen >= minRunW && bestLen <= maxRunW) {
+        runs.push({ y: yStart + row, left: bestLeft, right: bestRight, len: bestLen });
+      }
+    }
+
+    let bestRect: ArtworkRect | null = null;
+    let bestScore = 0;
+    const scaleX = artwork.canvas.width / sampleW;
+    const scaleY = artwork.canvas.height / sampleH;
+
+    let i = 0;
+    while (i < runs.length) {
+      let j = i;
+      let minLeft = runs[i].left;
+      let maxRight = runs[i].right;
+      let sumLen = runs[i].len;
+      while (j + 1 < runs.length && runs[j + 1].y === runs[j].y + 1) {
+        j++;
+        minLeft = Math.min(minLeft, runs[j].left);
+        maxRight = Math.max(maxRight, runs[j].right);
+        sumLen += runs[j].len;
+      }
+      const rowCount = j - i + 1;
+      const avgLen = sumLen / rowCount;
+      const span = Math.max(1, maxRight - minLeft + 1);
+      if (avgLen / span >= 0.82) {
+        const candidate: ArtworkRect = {
+          left: Math.round(minLeft * scaleX),
+          top: Math.round(runs[i].y * scaleY),
+          right: Math.round((maxRight + 1) * scaleX),
+          bottom: Math.round((runs[j].y + 1) * scaleY),
+        };
+        if (isTopProductDividerBounds(candidate, artwork)) {
+          const score = candidate.right - candidate.left;
+          if (score > bestScore) {
+            bestScore = score;
+            bestRect = candidate;
+          }
+        }
+      }
+      i = j + 1;
+    }
+
+    if (bakedDestaqueDividerCache.size > 120) {
+      bakedDestaqueDividerCache.clear();
+    }
+    bakedDestaqueDividerCache.set(cacheKey, bestRect);
+    return bestRect;
+  } catch {
+    return null;
+  }
+}
+
+async function resolveDestaqueExtraPartsAsync(artwork: ImportedArtwork): Promise<ImportedPricePart[]> {
+  const syncDividers = getDestaqueTopDividerParts(artwork);
+  if (syncDividers.length > 0) return syncDividers;
+  const bakedRect = await detectBakedDividerFromStaticBackground(artwork);
+  if (bakedRect) {
+    return [buildVirtualDestaqueDividerPart(VIRTUAL_DESTAQUE_DIVIDER_BAKED_ID, bakedRect, artwork)];
+  }
+  return [];
+}
+
 export function getEditableParts(
   artwork: ImportedArtwork,
   boxContext?: EditablePartsBoxContext
@@ -645,8 +922,10 @@ export function getEditableParts(
   const templateParts = artwork.templateParts ?? [];
   const extraParts =
     artwork.posterModel === 'destaque'
-      ? []
-      : (artwork.extraParts ?? []).filter(p => !isVirtualProductImageLayerId(p.layerId));
+      ? getDestaqueTopDividerParts(artwork)
+      : (artwork.extraParts ?? []).filter(
+          p => !isVirtualProductImageLayerId(p.layerId) && !isVirtualDestaqueDividerLayerId(p.layerId)
+        );
   const productImagePart = buildDynamicProductImagePart(artwork, boxContext?.productImage);
   let boxParts: ImportedPricePart[] = [];
   if (hasNativeBoxParts(artwork)) {
@@ -780,11 +1059,16 @@ export function getDestaqueLayoutTransform(
   const allParts = [...(artwork.priceParts ?? []), ...(artwork.templateParts ?? [])];
   const topParts = allParts.filter(p => isTopTextRole(p.role));
   const priceParts = allParts.filter(p => isPriceGroupRole(p.role));
+  const topDividers = getDestaqueTopDividerParts(artwork).filter(p => !p.hidden);
 
   const topMinY =
     topParts.length > 0 ? Math.min(...topParts.map(p => p.bounds.top)) : Math.round(canvasH * 0.28);
-  const topMaxY =
+  const textMaxY =
     topParts.length > 0 ? Math.max(...topParts.map(p => p.bounds.bottom)) : Math.round(canvasH * 0.45);
+  const topMaxY =
+    topDividers.length > 0
+      ? Math.max(textMaxY, ...topDividers.map(d => d.bounds.bottom))
+      : textMaxY;
   const targetTopY = Math.round(canvasH * 0.065);
   const topShiftY = topMinY > targetTopY ? targetTopY - topMinY : 0;
   const topOrigCenterY = (topMinY + topMaxY) / 2;
@@ -896,7 +1180,7 @@ function getVencimentoAdaptedPriceTransform(artwork?: ImportedArtwork | null): P
  * de preço do Modo Caixa Fechada e o rodapé dinâmico de Vencimento.
  */
 export function getPartLayoutTransform(
-  part: Pick<ImportedPricePart, 'role'>,
+  part: Pick<ImportedPricePart, 'role'> & Partial<Pick<ImportedPricePart, 'layerId' | 'bounds' | 'label'>>,
   artwork?: ImportedArtwork | null,
   hasBoxPrice?: boolean
 ): PartLayoutTransform | null {
@@ -904,7 +1188,9 @@ export function getPartLayoutTransform(
   if (artwork.posterModel === 'destaque') {
     const destaque = getDestaqueLayoutTransform(artwork, hasBoxPrice);
     if (!destaque) return null;
-    if (isTopTextRole(part.role)) return destaque.topTransform;
+    if (isTopTextRole(part.role) || isDestaqueTopDividerPart(part, artwork)) {
+      return destaque.topTransform;
+    }
     if (isPriceGroupRole(part.role)) return destaque.priceTransform;
     return null;
   }
@@ -1810,8 +2096,10 @@ export async function drawImported(
   const templateParts = preparedPlan?.templateParts ?? artwork.templateParts ?? [];
   const rawExtraParts =
     artwork.posterModel === 'destaque'
-      ? []
-      : (artwork.extraParts ?? []).filter(p => !isVirtualProductImageLayerId(p.layerId));
+      ? await resolveDestaqueExtraPartsAsync(artwork)
+      : (artwork.extraParts ?? []).filter(
+          p => !isVirtualProductImageLayerId(p.layerId) && !isVirtualDestaqueDividerLayerId(p.layerId)
+        );
   const extraParts = preparedPlan?.extraParts
     ? rawExtraParts.map(orig => {
         const clamped = preparedPlan.extraParts.find(ep => ep.layerId === orig.layerId);
@@ -1820,7 +2108,7 @@ export async function drawImported(
     : rawExtraParts;
   const wholeAdjustment = preparedPlan?.wholeAdjustment ?? computeWholePriceAdjustment(artwork, whole);
 
-  // Pré-carrega imagens raster de camadas extras visíveis (ex.: selo UN, logotipos)
+  // Pré-carrega imagens raster de camadas extras visíveis (ex.: selo UN, logotipos, divisor raster)
   const loadedExtraImages = new Map<string, HTMLImageElement>();
   for (const extra of extraParts) {
     if (extra.role === 'extraGraphic' && !extra.hidden && extra.imageDataUrl) {
@@ -1860,6 +2148,12 @@ export async function drawImported(
       if (img) {
         const b = extra.bounds;
         context.save();
+        const layoutTransform = getPartLayoutTransform(extra, artwork, dynamicTexts?.hasBoxPrice);
+        if (layoutTransform) {
+          context.translate(layoutTransform.centerX, layoutTransform.effectiveCenterY);
+          context.scale(layoutTransform.scale, layoutTransform.scale);
+          context.translate(-layoutTransform.centerX, -layoutTransform.origCenterY);
+        }
         applyPartAdjustmentTransform(context, extra);
         if (extra.shadow && (extra.shadow.dx !== 0 || extra.shadow.dy !== 0)) {
           context.shadowOffsetX = extra.shadow.dx;

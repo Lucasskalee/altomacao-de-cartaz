@@ -13,9 +13,11 @@ import {
   buildDynamicBoxParts,
   buildDynamicProductImagePart,
   clampPartAdjustment,
+  getDestaqueTopDividerParts,
   getPartKey,
   hasNativeBoxParts,
   isVirtualBoxLayerId,
+  isVirtualDestaqueDividerLayerId,
   isVirtualProductImageLayerId,
   repairInvertedPsdArtwork,
 } from '../components/editor/importedRenderer';
@@ -227,7 +229,10 @@ export function applyPartAdjustmentToDocument(
       let extraChanged = false;
       const cleaned: ImportedPricePart[] = [];
       for (const part of nextExtraParts) {
-        if (isVirtualProductImageLayerId(part.layerId)) {
+        if (
+          isVirtualProductImageLayerId(part.layerId) ||
+          isVirtualDestaqueDividerLayerId(part.layerId)
+        ) {
           extraChanged = true;
           continue;
         }
@@ -264,7 +269,12 @@ export function applyPartAdjustmentToDocument(
       }
     } else if (existingExtraIdx >= 0 && nextExtraParts) {
       const targetPart = nextExtraParts[existingExtraIdx];
-      if (isIdentity && isVirtualProductImageLayerId(targetPart.layerId) && !hasNonTransformOverride(targetPart)) {
+      if (
+        isIdentity &&
+        (isVirtualProductImageLayerId(targetPart.layerId) ||
+          isVirtualDestaqueDividerLayerId(targetPart.layerId)) &&
+        !hasNonTransformOverride(targetPart)
+      ) {
         const filtered = nextExtraParts.filter((_, idx) => idx !== existingExtraIdx);
         nextExtraParts = filtered.length > 0 ? filtered : undefined;
       } else {
@@ -302,6 +312,13 @@ export function applyPartAdjustmentToDocument(
         const prodPart = buildDynamicProductImagePart(doc.layout.artwork, doc.product.productImage);
         if (prodPart && getPartKey(prodPart) === partKey) {
           nextExtraParts = [...(nextExtraParts ?? []), { ...prodPart, adjustments: normalizedAdj }];
+        }
+      } else if (isVirtualDestaqueDividerLayerId(targetLayerId) && !isIdentity) {
+        const dividerPart = getDestaqueTopDividerParts(doc.layout.artwork).find(
+          part => getPartKey(part) === partKey
+        );
+        if (dividerPart) {
+          nextExtraParts = [...(nextExtraParts ?? []), { ...dividerPart, adjustments: normalizedAdj }];
         }
       }
     }
@@ -414,7 +431,12 @@ export function applyPartPropertyUpdateToDocument(
     if (idx >= 0) {
       matched = true;
       const updated = applyPatchToPart(nextExtraParts[idx]);
-      if (isVirtualProductImageLayerId(updated.layerId) && !updated.adjustments && !hasNonTransformOverride(updated)) {
+      if (
+        (isVirtualProductImageLayerId(updated.layerId) ||
+          isVirtualDestaqueDividerLayerId(updated.layerId)) &&
+        !updated.adjustments &&
+        !hasNonTransformOverride(updated)
+      ) {
         const filtered = nextExtraParts.filter((_, i) => i !== idx);
         nextExtraParts = filtered.length > 0 ? filtered : undefined;
       } else {
@@ -451,6 +473,17 @@ export function applyPartPropertyUpdateToDocument(
       const prodPart = buildDynamicProductImagePart(doc.layout.artwork, doc.product.productImage);
       if (prodPart && getPartKey(prodPart) === partKey) {
         const updated = applyPatchToPart(prodPart);
+        if (updated.adjustments || hasNonTransformOverride(updated)) {
+          nextExtraParts = [...(nextExtraParts ?? []), updated];
+          matched = true;
+        }
+      }
+    } else if (isVirtualDestaqueDividerLayerId(targetLayerId)) {
+      const dividerPart = getDestaqueTopDividerParts(doc.layout.artwork).find(
+        p => getPartKey(p) === partKey
+      );
+      if (dividerPart) {
+        const updated = applyPatchToPart(dividerPart);
         if (updated.adjustments || hasNonTransformOverride(updated)) {
           nextExtraParts = [...(nextExtraParts ?? []), updated];
           matched = true;

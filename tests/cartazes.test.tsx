@@ -3465,8 +3465,16 @@ test('Todos os elementos editáveis: extrai divisórias, selos, textos extras de
 
   const destaqueParts = getEditableParts({ ...vencArt, posterModel: 'destaque' });
   assert.ok(
-    !destaqueParts.some(p => p.role === 'extraText' || p.role === 'extraShape'),
-    'Modo Destaque não deve listar divisórias/avisos do PSD padrão'
+    !destaqueParts.some(p => p.role === 'extraText'),
+    'Modo Destaque não deve listar textos de aviso de vencimento do PSD padrão'
+  );
+  assert.ok(
+    !destaqueParts.some(p => p.role === 'extraShape' && /rodap[eé]/i.test(p.label ?? '')),
+    'Modo Destaque não deve listar divisórias de rodapé de vencimento'
+  );
+  assert.ok(
+    destaqueParts.some(p => p.role === 'extraShape' && p.bounds.top < vencArt.canvas.height * 0.65),
+    'Modo Destaque deve preservar o tracinho preto divisor superior editável'
   );
 
   // 5) Mover/editar texto/cor/ocultar em extraText e na imagem do produto via helpers puros
@@ -3767,6 +3775,101 @@ test('Nomeação exata de PSD exportado preserva nome original do PSD da loja e 
   assert.match(html, /Trocar nome/);
   assert.match(html, /Aplicar a mesma decisão/);
 });
+
+test('Modo Destaque: preserva o tracinho preto superior, recupera em cartazes antigos salvos, sobe com os textos e permite mover/editar', async () => {
+  const {
+    getDestaqueLayoutTransform,
+    getDestaqueTopDividerParts,
+    getEditableParts,
+    getEffectivePartBoundsInArtwork,
+    getPartKey,
+    getPartLayoutTransform,
+    isVirtualDestaqueDividerLayerId,
+  } = await import('../src/components/editor/importedRenderer');
+  const {
+    applyPartAdjustmentToDocument,
+    applyPartPropertyUpdateToDocument,
+  } = await import('../src/hooks/useCartaz');
+
+  // 1) Cartaz antigo salvo na biblioteca (sem extraParts, apenas metadata em artwork.layers)
+  const legacySavedArt: ImportedArtwork = {
+    ...importedArtwork(),
+    posterModel: 'destaque',
+    canvas: { width: 886, height: 1260, resolutionPpi: 150, fit: 'contain' },
+    layers: [
+      { id: 'bg-page', name: 'Rectangle 5', type: 'vector', visible: true, depth: 0, bounds: { left: 0, top: 0, right: 886, bottom: 1260 } },
+      { id: 'cat', name: 'ACHOCOLATADO EM PÓ', type: 'text', visible: true, depth: 0, text: 'ACHOCOLATADO EM PÓ', bounds: { left: 80, top: 320, right: 806, bottom: 390 } },
+      { id: 'title', name: '3 CORAÇÕES', type: 'text', visible: true, depth: 0, text: '3 CORAÇÕES', bounds: { left: 120, top: 398, right: 766, bottom: 472 } },
+      { id: 'bar-top', name: 'Rounded Rectangle 1', type: 'vector', visible: true, depth: 0, bounds: { left: 90, top: 482, right: 796, bottom: 498 } },
+      { id: 'comp', name: 'PACOTE', type: 'text', visible: true, depth: 0, text: 'PACOTE', bounds: { left: 260, top: 508, right: 626, bottom: 556 } },
+      { id: 'bar-footer', name: 'Linha divisoria rodape', type: 'vector', visible: true, depth: 0, bounds: { left: 70, top: 1120, right: 816, bottom: 1132 } },
+      { id: 'whole', name: '16', type: 'text', visible: true, depth: 0, text: '16', bounds: { left: 120, top: 610, right: 480, bottom: 1080 } },
+      { id: 'frac', name: '95', type: 'text', visible: true, depth: 0, text: '95', bounds: { left: 500, top: 620, right: 740, bottom: 840 } },
+    ],
+    templateParts: [
+      { layerId: 'cat', role: 'category', originalText: 'ACHOCOLATADO EM PÓ', bounds: { left: 80, top: 320, right: 806, bottom: 390 }, fontSize: 54, fontFamily: 'Arial', color: '#000000', alignment: 'center' },
+      { layerId: 'title', role: 'title', originalText: '3 CORAÇÕES', bounds: { left: 120, top: 398, right: 766, bottom: 472 }, fontSize: 70, fontFamily: 'Arial', color: '#000000', alignment: 'center' },
+      { layerId: 'comp', role: 'complement', originalText: 'PACOTE', bounds: { left: 260, top: 508, right: 626, bottom: 556 }, fontSize: 42, fontFamily: 'Arial', color: '#000000', alignment: 'center' },
+    ],
+    priceParts: [
+      { layerId: 'whole', role: 'whole', originalText: '16', bounds: { left: 120, top: 610, right: 480, bottom: 1080 }, fontSize: 380, fontFamily: 'Zullia', color: '#d8471f', alignment: 'right' },
+      { layerId: 'frac', role: 'fraction', originalText: '95', bounds: { left: 500, top: 620, right: 740, bottom: 840 }, fontSize: 180, fontFamily: 'Zullia', color: '#d8471f', alignment: 'left' },
+    ],
+  };
+
+  const recovered = getDestaqueTopDividerParts(legacySavedArt);
+  assert.equal(recovered.length, 1, 'Deve recuperar apenas o tracinho preto superior (ignorando fundo e rodapé)');
+  assert.equal(isVirtualDestaqueDividerLayerId(recovered[0].layerId), true);
+  assert.deepEqual(recovered[0].bounds, { left: 90, top: 482, right: 796, bottom: 498 });
+  assert.ok((recovered[0].shapeRadius ?? 0) > 0, 'Rounded Rectangle deve manter cantos arredondados');
+
+  // 2) Sobe exatamente o mesmo topShiftY que os textos superiores (mantendo o espaço entre 3 CORAÇÕES e PACOTE)
+  const destaqueTx = getDestaqueLayoutTransform(legacySavedArt, false)!;
+  const barTx = getPartLayoutTransform(recovered[0], legacySavedArt, false);
+  assert.deepEqual(barTx, destaqueTx.topTransform, 'Tracinho preto deve receber a mesma topTransform dos textos no Destaque');
+
+  const shiftedTitle = getEffectivePartBoundsInArtwork(legacySavedArt.templateParts![1], legacySavedArt, false);
+  const shiftedBar = getEffectivePartBoundsInArtwork(recovered[0], legacySavedArt, false);
+  const shiftedComp = getEffectivePartBoundsInArtwork(legacySavedArt.templateParts![2], legacySavedArt, false);
+  assert.ok(shiftedBar.top > shiftedTitle.bottom && shiftedBar.bottom < shiftedComp.top, 'Tracinho deve continuar exatamente entre Título e Complemento após subir');
+
+  // 3) Pode mover, girar, trocar cor e ocultar o tracinho recuperado e não duplica ao voltar para Oferta
+  let doc = createDocument();
+  doc = {
+    ...doc,
+    layout: { template: 'imported-psd', paper: 'A6', orientation: 'portrait', artwork: legacySavedArt },
+  };
+  const dividerKey = getPartKey(recovered[0]);
+  doc = applyPartAdjustmentToDocument(doc, dividerKey, { dx: 15, dy: -12, scale: 1, scaleX: 0.9, scaleY: 1.2, rotation: 3 });
+  doc = applyPartPropertyUpdateToDocument(doc, dividerKey, { customColor: '#222222', hidden: true });
+
+  assert.equal(doc.layout.template, 'imported-psd');
+  const editedPartsDestaque = getEditableParts(doc.layout.artwork);
+  const editedDivider = editedPartsDestaque.find(p => getPartKey(p) === dividerKey);
+  assert.ok(editedDivider, 'Tracinho editado deve continuar acessível em getEditableParts no Destaque');
+  assert.equal(editedDivider?.adjustments?.dx, 15);
+  assert.equal(editedDivider?.adjustments?.dy, -12);
+  assert.equal(editedDivider?.customColor, '#222222');
+  assert.equal(editedDivider?.hidden, true);
+
+  // Ao voltar para Oferta, o tracinho virtual NÃO deve duplicar sobre o staticBackground original
+  const ofertaParts = getEditableParts({ ...doc.layout.artwork, posterModel: 'oferta' });
+  assert.equal(
+    ofertaParts.some(p => isVirtualDestaqueDividerLayerId(p.layerId)),
+    false,
+    'Elemento virtual do Destaque não pode aparecer no modo Oferta'
+  );
+
+  // Reset limpa o override virtual
+  const resetDoc = applyPartAdjustmentToDocument(doc, '*', null);
+  assert.equal(resetDoc.layout.template, 'imported-psd');
+  assert.equal(
+    (resetDoc.layout.artwork.extraParts ?? []).some(p => isVirtualDestaqueDividerLayerId(p.layerId)),
+    false,
+    'Reset geral deve remover overrides virtuais do tracinho do Destaque'
+  );
+});
+
 
 
 
