@@ -1,5 +1,6 @@
-import type { Entry } from './types';
+import type { Cartaz, Entry } from './types';
 import type { PaperSize } from '../formatos/types';
+import { getPosterModel } from '../psd/templateService';
 
 export interface LibraryFolderPreset {
   name: string;
@@ -61,6 +62,12 @@ export const STANDARD_LIBRARY_FOLDERS: readonly LibraryFolderPreset[] = [
     paper: 'A5',
     order: 8,
   },
+  {
+    name: 'Caixas',
+    description: 'Cartazes com preço de caixa fechada / atacado',
+    paper: 'A5',
+    order: 9,
+  },
 ] as const;
 
 export function normalizeFolderNameKey(name: string): string {
@@ -76,12 +83,135 @@ const PRESET_BY_KEY = new Map<string, LibraryFolderPreset>(
   STANDARD_LIBRARY_FOLDERS.map(preset => [normalizeFolderNameKey(preset.name), preset])
 );
 
+const SPECIAL_MODEL_FOLDER_KEYS = new Set([
+  normalizeFolderNameKey('Vencimentos'),
+  normalizeFolderNameKey('Destaques'),
+  normalizeFolderNameKey('Caixas'),
+]);
+
+const FLV_CATEGORY_OR_PRODUCT_RE =
+  /\b(?:flv|hortifruti|horti\s*fruti|legumes?|verduras?|frutas?|abacate|abobora|abobrinha|alface|alho|ameixa|banana|batata|berinjela|beterraba|brocolis|caqui|cebola|cebolinha|cenoura|cheiro\s+verde|chuchu|coco\s+verde|coentro|couve|espinafre|goiaba|inhame|jilo|kiwi|laranja|limao|maca|mamao|mandioca|mandioquinha|manga|maracuja|melancia|melao|mexerica|milho\s+verde|morango|pepino|pera|pessego|pimentao|ponkan|quiabo|repolho|rucula|salsa|tangerina|tomate|uva|vagem|agriao|abacaxi)\b/i;
+
 export function findStandardFolderPreset(folderName: string): LibraryFolderPreset | undefined {
   return PRESET_BY_KEY.get(normalizeFolderNameKey(folderName));
 }
 
 export function getStandardFolderOrder(folderName: string): number {
   return findStandardFolderPreset(folderName)?.order ?? Number.POSITIVE_INFINITY;
+}
+
+export function isSpecialModelFolderName(folderName: string): boolean {
+  return SPECIAL_MODEL_FOLDER_KEYS.has(normalizeFolderNameKey(folderName));
+}
+
+function normalizePathForMatch(p: string): string {
+  return p.trim().replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
+}
+
+function getParentDirectoryPath(filePath: string): string {
+  const idx = Math.max(filePath.lastIndexOf('\\'), filePath.lastIndexOf('/'));
+  return idx >= 0 ? filePath.slice(0, idx) : '';
+}
+
+function isFlvCartaz(doc: Cartaz): boolean {
+  const haystack = [doc.product.category ?? '', doc.product.name ?? '', doc.product.complement ?? '']
+    .join(' ')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+  return FLV_CATEGORY_OR_PRODUCT_RE.test(haystack);
+}
+
+/**
+ * Determina automaticamente a pasta padrão de destino na biblioteca para um cartaz:
+ * - Modelos especiais têm prioridade: Vencimento -> Vencimentos, Destaque -> Destaques,
+ *   Caixa / Caixa Fechada -> Caixas.
+ * - Ofertas normais são organizadas pelo formato de papel (e FLV para A5 de hortifruti).
+ */
+export function resolveAutoSaveFolderName(doc: Cartaz): string {
+  const model = getPosterModel(doc);
+  if (model === 'vencimento') return 'Vencimentos';
+  if (model === 'destaque') return 'Destaques';
+  if (model === 'caixa' || Boolean(doc.product.hasBoxPrice)) return 'Caixas';
+
+  const paper = doc.layout.paper;
+  if (paper === 'A6') return 'Pequenos (A6)';
+  if (paper === 'A4') return 'Cartaz A4';
+  if (paper === 'A3') return 'Cartaz A3 Açougue';
+  if (paper === 'expositor-a3-2x2' || paper === 'custom') return 'Externos Gerais';
+  return isFlvCartaz(doc) ? 'FLV Médio (A5)' : 'Cartaz Médio (A5)';
+}
+
+export type AutoSaveTargetResolution = {
+  folderName: string;
+  folderPath: string;
+  targetSkPath: string;
+  targetPsdPath: string;
+  shouldRouteToFolder: boolean;
+};
+
+/**
+ * Resolve o destino automático ao apertar Salvar (Ctrl+S):
+ * - Cartaz novo (sem activePath): salva direto na pasta correspondente (Vencimentos, Destaques,
+ *   Caixas ou pasta do tamanho), sem exigir escolher pasta manualmente.
+ * - Cartaz aberto de outra pasta (ex.: Oferta na Principal) convertido em Vencimento, Destaque
+ *   ou Caixa: salva automaticamente na pasta especial correspondente SEM sobrescrever a Oferta original.
+ * - Cartaz já salvo dentro da pasta certa (ou Oferta editada onde já está): atualiza o próprio arquivo.
+ */
+export function resolveAutoSaveTargetPath(params: {
+  doc: Cartaz;
+  activePath: string | null;
+  libraryRoot: string | null;
+  suggestedFileName: string;
+}): AutoSaveTargetResolution | null {
+  const { doc, activePath, libraryRoot, suggestedFileName } = params;
+  if (!libraryRoot || !libraryRoot.trim()) return null;
+
+  const sep = libraryRoot.includes('\\') || !libraryRoot.includes('/') ? '\\' : '/';
+  const cleanRoot = libraryRoot.trim().replace(/[\\/]+$/, '');
+  const folderName = resolveAutoSaveFolderName(doc);
+  const folderPath = `${cleanRoot}${sep}${folderName}`;
+  const cleanBase = suggestedFileName.trim().replace(/\.(?:psd|skcartaz)$/i, '') || 'cartaz';
+  const targetSkPath = `${folderPath}${sep}${cleanBase}.skcartaz`;
+  const targetPsdPath = `${folderPath}${sep}${cleanBase}.psd`;
+
+  if (!activePath) {
+    return {
+      folderName,
+      folderPath,
+      targetSkPath,
+      targetPsdPath,
+      shouldRouteToFolder: true,
+    };
+  }
+
+  if (isSpecialModelFolderName(folderName)) {
+    const normActiveParent = normalizePathForMatch(getParentDirectoryPath(activePath));
+    const normTargetFolder = normalizePathForMatch(folderPath);
+    const alreadyInTargetFolder =
+      normActiveParent === normTargetFolder || normActiveParent.startsWith(`${normTargetFolder}\\`);
+    if (!alreadyInTargetFolder) {
+      return {
+        folderName,
+        folderPath,
+        targetSkPath,
+        targetPsdPath,
+        shouldRouteToFolder: true,
+      };
+    }
+  }
+
+  return {
+    folderName,
+    folderPath,
+    targetSkPath: activePath.toLowerCase().endsWith('.psd')
+      ? activePath.replace(/\.psd$/i, '.skcartaz')
+      : activePath,
+    targetPsdPath: activePath.toLowerCase().endsWith('.psd')
+      ? activePath
+      : activePath.replace(/\.skcartaz$/i, '.psd'),
+    shouldRouteToFolder: false,
+  };
 }
 
 function getRelativePathSegments(entryPath: string, root: string): string[] {
@@ -95,10 +225,46 @@ function getRelativePathSegments(entryPath: string, root: string): string[] {
 }
 
 /**
+ * Indica se uma pasta da biblioteca é uma das pastas padrão de primeiro nível (direto na raiz).
+ */
+export function isTopLevelStandardFolder(folderEntry: Entry, root: string): boolean {
+  if (!folderEntry.folder) return false;
+  const segs = getRelativePathSegments(folderEntry.path, root);
+  return segs.length === 1 && Boolean(findStandardFolderPreset(segs[0]));
+}
+
+/**
+ * Filtro inteligente combinado para Meus Cartazes:
+ * - Qualquer arquivo fisicamente dentro da pasta sempre aparece nela.
+ * - Para pastas padrão de primeiro nível (Pequenos A6, FLV Médio, Cartaz Médio, A4, A3,
+ *   Externos, Vencimentos, Destaques e Caixas), também inclui automaticamente os cartazes
+ *   salvos soltos na pasta Principal (raiz) que correspondem àquele formato/modelo,
+ *   organizando a biblioteca atual sem precisar mover arquivos no disco.
+ */
+export function doesCartazMatchLibraryFolder(
+  folderEntry: Entry,
+  entryPath: string,
+  doc: Cartaz | undefined,
+  root: string
+): boolean {
+  const normEntryParent = normalizePathForMatch(getParentDirectoryPath(entryPath));
+  const normFolderPath = normalizePathForMatch(folderEntry.path);
+  if (normEntryParent === normFolderPath) return true;
+
+  if (!doc || !isTopLevelStandardFolder(folderEntry, root)) return false;
+
+  const normRoot = normalizePathForMatch(root);
+  if (normEntryParent !== normRoot) return false;
+
+  const expectedFolder = resolveAutoSaveFolderName(doc);
+  return normalizeFolderNameKey(expectedFolder) === normalizeFolderNameKey(folderEntry.name);
+}
+
+/**
  * Ordena as pastas da biblioteca mantendo as pastas padrão por tamanho/finalidade
  * na sequência operacional (Pequenos -> FLV Médio -> Cartaz Médio -> A4 -> A3 Açougue
- * -> Externos Gerais -> Vencimentos -> Destaques), seguidas por pastas personalizadas em ordem A–Z,
- * preservando subpastas agrupadas imediatamente abaixo da respectiva pasta pai.
+ * -> Externos Gerais -> Vencimentos -> Destaques -> Caixas), seguidas por pastas personalizadas
+ * em ordem A–Z, preservando subpastas agrupadas imediatamente abaixo da respectiva pasta pai.
  */
 export function sortLibraryFolders(entries: Entry[], root: string): Entry[] {
   return entries

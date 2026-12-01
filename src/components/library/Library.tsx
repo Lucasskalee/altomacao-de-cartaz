@@ -17,8 +17,10 @@ import {
   isTextEditingElement,
 } from '../../features/cartazes/keyboard';
 import {
+  doesCartazMatchLibraryFolder,
   findStandardFolderPreset,
   getMissingStandardFolders,
+  isTopLevelStandardFolder,
   sortLibraryFolders,
 } from '../../features/cartazes/folders';
 
@@ -225,17 +227,28 @@ export function Library({
     }
   };
 
-  // Contagem real de cartazes por pasta
+  // Contagem combinada: pasta física + filtro inteligente automático dos cartazes soltos na Principal
   const folderCounts = useMemo(() => {
     const counts = new Map<string, number>();
+    const topStandardFolders = folders.filter(f => isTopLevelStandardFolder(f, data.root));
+    const normRoot = storage.normalizeLibraryPath(data.root).replace(/\\+$/, '');
     for (const e of data.entries) {
-      if (!e.folder) {
-        const parent = storage.parent(e.path);
-        counts.set(parent, (counts.get(parent) ?? 0) + 1);
+      if (e.folder) continue;
+      const parent = storage.parent(e.path);
+      counts.set(parent, (counts.get(parent) ?? 0) + 1);
+      if (storage.normalizeLibraryPath(parent).replace(/\\+$/, '') === normRoot && topStandardFolders.length > 0) {
+        const doc = byPath.get(e.path)?.document;
+        if (doc) {
+          for (const stdFolder of topStandardFolders) {
+            if (doesCartazMatchLibraryFolder(stdFolder, e.path, doc, data.root)) {
+              counts.set(stdFolder.path, (counts.get(stdFolder.path) ?? 0) + 1);
+            }
+          }
+        }
       }
     }
     return counts;
-  }, [data.entries]);
+  }, [data.entries, data.root, folders, byPath]);
 
   const totalCartazesCount = useMemo(
     () => data.entries.filter(e => !e.folder).length,
@@ -243,6 +256,10 @@ export function Library({
   );
 
   const active = folder === data.root || folders.some(e => e.path === folder) ? folder : data.root;
+  const activeFolderEntry = useMemo(
+    () => (active === data.root ? null : folders.find(e => e.path === active) ?? null),
+    [active, data.root, folders]
+  );
 
   const rows = useMemo(() => {
     const now = Date.now();
@@ -255,7 +272,13 @@ export function Library({
     const queryClean = query.trim().toLowerCase();
 
     return data.entries
-      .filter(e => !e.folder && (globalSearch || storage.parent(e.path) === active))
+      .filter(e => {
+        if (e.folder) return false;
+        if (globalSearch) return true;
+        if (!activeFolderEntry) return storage.parent(e.path) === active;
+        const doc = byPath.get(e.path)?.document;
+        return doesCartazMatchLibraryFolder(activeFolderEntry, e.path, doc, data.root);
+      })
       .filter(e => {
         const item = byPath.get(e.path);
         const doc = item?.document;
@@ -336,8 +359,10 @@ export function Library({
       });
   }, [
     data.entries,
+    data.root,
     globalSearch,
     active,
+    activeFolderEntry,
     onlyWithoutF7,
     uncodedPaths,
     f7Query,

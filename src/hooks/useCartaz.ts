@@ -9,6 +9,7 @@ import { formatCentsBr } from '../features/cartazes/presentation';
 import { priceToCents, fileName } from '../features/cartazes/validation';
 import * as storage from '../features/cartazes/storage';
 import { digitsOnly } from '../features/cartazes/f7';
+import { resolveAutoSaveTargetPath } from '../features/cartazes/folders';
 import {
   buildDynamicBoxParts,
   buildDynamicProductImagePart,
@@ -45,6 +46,7 @@ export type UseCartazOptions = {
 export type SaveCartazOptions = {
   skipOverwriteConfirm?: boolean;
   isAutoSave?: boolean;
+  libraryRoot?: string | null;
   onProgress?: (progress: AsyncSaveProgress) => void;
 };
 
@@ -938,8 +940,22 @@ export function useCartaz(options?: UseCartazOptions) {
 
       // Web Preview / Demo fallback so debounced async save and progress UI work seamlessly without freezing
       if (!isTauri()) {
-        const selected = as || !activePath
-          ? `C:\\Skalee\\Cartazes\\${cleanBase}${as ? ' (copia)' : ''}.skcartaz`
+        const webRoot = saveOpts?.libraryRoot || 'C:\\Skalee\\Cartazes';
+        const autoRoute =
+          !as && !isAutoSave
+            ? resolveAutoSaveTargetPath({
+                doc: d,
+                activePath,
+                libraryRoot: webRoot,
+                suggestedFileName: suggestedPsdName,
+              })
+            : null;
+        const selected = as
+          ? `${webRoot}\\${cleanBase} (copia).skcartaz`
+          : autoRoute?.shouldRouteToFolder
+          ? autoRoute.targetSkPath
+          : !activePath
+          ? `${webRoot}\\${cleanBase}.skcartaz`
           : activePath;
 
         report(55, 'Serializando alterações…');
@@ -977,11 +993,45 @@ export function useCartaz(options?: UseCartazOptions) {
         } catch {
           // Histórico de salvamento nunca bloqueia a gravação
         }
-        report(100, 'Salvo localmente');
-        return { path: selected, document: d };
+        report(100, autoRoute?.shouldRouteToFolder ? `Salvo em ${autoRoute.folderName}` : 'Salvo localmente');
+        return {
+          path: selected,
+          document: d,
+          autoSavedFolderName: autoRoute?.shouldRouteToFolder ? autoRoute.folderName : undefined,
+        };
       }
 
-      const selected = as || !activePath ? await storage.chooseSave(suggestedPsdName) : activePath;
+      let effectiveLibraryRoot = saveOpts?.libraryRoot ?? null;
+      if (!as && !isAutoSave && !effectiveLibraryRoot) {
+        try {
+          effectiveLibraryRoot = (await storage.listFiles()).root;
+        } catch {
+          effectiveLibraryRoot = null;
+        }
+      }
+      const autoRoute =
+        !as && !isAutoSave
+          ? resolveAutoSaveTargetPath({
+              doc: d,
+              activePath,
+              libraryRoot: effectiveLibraryRoot,
+              suggestedFileName: suggestedPsdName,
+            })
+          : null;
+
+      let selected: string | null = null;
+      let autoSavedFolderName: string | undefined;
+      if (autoRoute?.shouldRouteToFolder && effectiveLibraryRoot) {
+        try {
+          await storage.createFolder(effectiveLibraryRoot, autoRoute.folderName);
+        } catch {
+          // Pasta já existe no disco — segue normalmente
+        }
+        selected = autoRoute.targetSkPath;
+        autoSavedFolderName = autoRoute.folderName;
+      } else {
+        selected = as || !activePath ? await storage.chooseSave(suggestedPsdName) : activePath;
+      }
       if (!selected) return null;
 
       const isPsd = selected.toLowerCase().endsWith('.psd');
@@ -1159,7 +1209,21 @@ export function useCartaz(options?: UseCartazOptions) {
 
       report(84, 'Gravando arquivo no disco…');
       await yieldToMain();
-      await storage.saveDocument(destSkPath, d, isOverwritingActiveFile || allowSamePathExport);
+      const allowOverwriteAutoRouted = Boolean(autoSavedFolderName);
+      if (allowOverwriteAutoRouted) {
+        try {
+          const existingContent = await storage.files<string>({ action: 'read', path: destSkPath });
+          const backupPath = destSkPath.replace(/\.skcartaz$/i, '') + '.bak.skcartaz';
+          await storage.files<string>({ action: 'save', path: backupPath, content: existingContent, overwrite: true });
+        } catch {
+          // Arquivo ainda não existia na pasta de destino — segue sem backup
+        }
+      }
+      await storage.saveDocument(
+        destSkPath,
+        d,
+        isOverwritingActiveFile || allowSamePathExport || allowOverwriteAutoRouted
+      );
 
       // Reconcilia estado sem sobrescrever edições digitadas enquanto o arquivo gravava
       const sameDocStillOpen = documentRef.current.id === snapshotDocId;
@@ -1197,8 +1261,8 @@ export function useCartaz(options?: UseCartazOptions) {
         // Histórico de salvamento nunca bloqueia a gravação
       }
 
-      report(100, 'Salvo no computador');
-      return { path: resolvedSelected, document: d };
+      report(100, autoSavedFolderName ? `Salvo em ${autoSavedFolderName}` : 'Salvo no computador');
+      return { path: resolvedSelected, document: d, autoSavedFolderName };
     },
     async openSnapshot(snapshotDoc: Cartaz, filePath: string | null = null) {
       if (!await confirmDiscard()) return false;

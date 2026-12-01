@@ -2039,6 +2039,7 @@ test('Meus Cartazes: pastas organizadas por tamanho e finalidade (Pequenos, FLV 
     'Externos Gerais',
     'Vencimentos',
     'Destaques',
+    'Caixas',
   ];
   assert.deepEqual(STANDARD_LIBRARY_FOLDERS.map(f => f.name), expectedNames);
 
@@ -2046,6 +2047,7 @@ test('Meus Cartazes: pastas organizadas por tamanho e finalidade (Pequenos, FLV 
   const root = 'C:\\Skalee\\Cartazes';
   const shuffledEntries: Entry[] = [
     { name: 'Zebra', path: `${root}\\Zebra`, folder: true },
+    { name: 'Caixas', path: `${root}\\Caixas`, folder: true },
     { name: 'Destaques', path: `${root}\\Destaques`, folder: true },
     { name: 'Cartaz A4', path: `${root}\\Cartaz A4`, folder: true },
     { name: 'Sub B', path: `${root}\\Cartaz A4\\Sub B`, folder: true },
@@ -2058,7 +2060,7 @@ test('Meus Cartazes: pastas organizadas por tamanho e finalidade (Pequenos, FLV 
   const sorted = sortLibraryFolders(shuffledEntries, root);
   assert.deepEqual(
     sorted.map(e => e.name),
-    ['Pequenos (A6)', 'FLV Médio (A5)', 'Cartaz A4', 'Sub A', 'Sub B', 'Vencimentos', 'Destaques', 'Avulso', 'Zebra']
+    ['Pequenos (A6)', 'FLV Médio (A5)', 'Cartaz A4', 'Sub A', 'Sub B', 'Vencimentos', 'Destaques', 'Caixas', 'Avulso', 'Zebra']
   );
 
   // Detecta pastas padrão faltantes ignorando caixa e acentos
@@ -2067,11 +2069,12 @@ test('Meus Cartazes: pastas organizadas por tamanho e finalidade (Pequenos, FLV 
     { name: 'flv medio (a5)', path: `${root}\\flv medio (a5)`, folder: true },
   ];
   const missing = getMissingStandardFolders(partialEntries, root);
-  assert.equal(missing.length, 6);
+  assert.equal(missing.length, 7);
   assert.equal(missing.some(m => m.name === 'Pequenos (A6)'), false);
   assert.equal(missing.some(m => m.name === 'FLV Médio (A5)'), false);
   assert.equal(missing.some(m => m.name === 'Vencimentos'), true);
   assert.equal(missing.some(m => m.name === 'Destaques'), true);
+  assert.equal(missing.some(m => m.name === 'Caixas'), true);
 
   // Detecção de formato por pasta funciona com os novos nomes padrão
   assert.equal(detectPsdPaperFormat(`${root}\\Pequenos (A6)\\feijao.psd`), 'A6');
@@ -2093,7 +2096,7 @@ test('Meus Cartazes: pastas organizadas por tamanho e finalidade (Pequenos, FLV 
       removed={() => {}}
     />
   );
-  assert.ok(htmlPartial.includes('Criar pastas por tamanho (6)'));
+  assert.ok(htmlPartial.includes('Criar pastas por tamanho (7)'));
 
   const fullEntries: Entry[] = expectedNames.map(name => ({
     name,
@@ -3869,6 +3872,148 @@ test('Modo Destaque: preserva o tracinho preto superior, recupera em cartazes an
     'Reset geral deve remover overrides virtuais do tracinho do Destaque'
   );
 });
+
+test('Ctrl+S organizado + filtro inteligente combinado em Meus Cartazes (Vencimentos, Destaques, Caixas e tamanhos)', async () => {
+  const {
+    STANDARD_LIBRARY_FOLDERS,
+    doesCartazMatchLibraryFolder,
+    resolveAutoSaveFolderName,
+    resolveAutoSaveTargetPath,
+  } = await import('../src/features/cartazes/folders');
+  const { upsertLibraryEntry } = await import('../src/features/cartazes/storage');
+
+  const root = 'C:\\Users\\Supermercado Sol\\Documents\\Skalee Cartazes';
+
+  const docVenc = createDocument();
+  docVenc.product = { ...docVenc.product, name: 'IOGURTE NATURAL', posterModel: 'vencimento', validityText: '05/12' };
+
+  const docDest = createDocument();
+  docDest.product = { ...docDest.product, name: '3 CORAÇÕES', posterModel: 'destaque' };
+
+  const docCaixa = createDocument();
+  docCaixa.product = { ...docCaixa.product, name: 'CERVEJA SKOL', posterModel: 'caixa', hasBoxPrice: true };
+
+  const docA6 = createDocument();
+  docA6.product = { ...docA6.product, name: 'DESODORANTE ABOVE', posterModel: 'oferta' };
+  docA6.layout = { ...docA6.layout, paper: 'A6' };
+
+  const docFlv = createDocument();
+  docFlv.product = { ...docFlv.product, name: 'ABACATE', complement: '', posterModel: 'oferta' };
+  docFlv.layout = { ...docFlv.layout, paper: 'A5' };
+
+  const docA5 = createDocument();
+  docA5.product = { ...docA5.product, name: 'CAFÉ PILÃO 500G', complement: '', posterModel: 'oferta' };
+  docA5.layout = { ...docA5.layout, paper: 'A5' };
+
+  const docA4 = createDocument();
+  docA4.product = { ...docA4.product, name: 'ARROZ CAMIL 5KG', complement: '', posterModel: 'oferta' };
+  docA4.layout = { ...docA4.layout, paper: 'A4' };
+
+  const docA3 = createDocument();
+  docA3.product = { ...docA3.product, name: 'PICANHA BOVINA', complement: '', posterModel: 'oferta' };
+  docA3.layout = { ...docA3.layout, paper: 'A3' };
+
+  // 1) Roteamento por modelo e tamanho
+  assert.equal(resolveAutoSaveFolderName(docVenc), 'Vencimentos');
+  assert.equal(resolveAutoSaveFolderName(docDest), 'Destaques');
+  assert.equal(resolveAutoSaveFolderName(docCaixa), 'Caixas');
+  assert.equal(resolveAutoSaveFolderName(docA6), 'Pequenos (A6)');
+  assert.equal(resolveAutoSaveFolderName(docFlv), 'FLV Médio (A5)');
+  assert.equal(resolveAutoSaveFolderName(docA5), 'Cartaz Médio (A5)');
+  assert.equal(resolveAutoSaveFolderName(docA4), 'Cartaz A4');
+  assert.equal(resolveAutoSaveFolderName(docA3), 'Cartaz A3 Açougue');
+
+  // 2) Ctrl+S em cartaz novo salva direto na pasta certa sem diálogo
+  const newVencSave = resolveAutoSaveTargetPath({
+    doc: docVenc,
+    activePath: null,
+    libraryRoot: root,
+    suggestedFileName: 'IOGURTE NATURAL.psd',
+  });
+  assert.equal(newVencSave?.shouldRouteToFolder, true);
+  assert.equal(newVencSave?.folderName, 'Vencimentos');
+  assert.equal(newVencSave?.targetSkPath, `${root}\\Vencimentos\\IOGURTE NATURAL.skcartaz`);
+
+  // 3) Oferta aberta da Principal convertida em Destaque/Vencimento/Caixa salva na pasta especial SEM sobrescrever a Principal
+  const convertedDestSave = resolveAutoSaveTargetPath({
+    doc: docDest,
+    activePath: `${root}\\3 CORAÇÕES.skcartaz`,
+    libraryRoot: root,
+    suggestedFileName: '3 CORAÇÕES.psd',
+  });
+  assert.equal(convertedDestSave?.shouldRouteToFolder, true);
+  assert.equal(convertedDestSave?.folderName, 'Destaques');
+  assert.equal(convertedDestSave?.targetSkPath, `${root}\\Destaques\\3 CORAÇÕES.skcartaz`);
+
+  // 4) Vencimento já dentro de Vencimentos atualiza no próprio local sem duplicar
+  const existingVencSave = resolveAutoSaveTargetPath({
+    doc: docVenc,
+    activePath: `${root}\\Vencimentos\\IOGURTE NATURAL.skcartaz`,
+    libraryRoot: root,
+    suggestedFileName: 'IOGURTE NATURAL.psd',
+  });
+  assert.equal(existingVencSave?.shouldRouteToFolder, false);
+  assert.equal(existingVencSave?.targetSkPath, `${root}\\Vencimentos\\IOGURTE NATURAL.skcartaz`);
+
+  // 5) Oferta já existente na Principal continua atualizando no próprio arquivo
+  const existingOfertaSave = resolveAutoSaveTargetPath({
+    doc: docA6,
+    activePath: `${root}\\DESODORANTE ABOVE.skcartaz`,
+    libraryRoot: root,
+    suggestedFileName: 'DESODORANTE ABOVE.psd',
+  });
+  assert.equal(existingOfertaSave?.shouldRouteToFolder, false);
+  assert.equal(existingOfertaSave?.targetSkPath, `${root}\\DESODORANTE ABOVE.skcartaz`);
+
+  // 6) Filtro inteligente combinado: cartazes soltos na Principal aparecem nas pastas padrão correspondentes sem mover arquivos
+  const folderEntries: Entry[] = STANDARD_LIBRARY_FOLDERS.map(f => ({
+    name: f.name,
+    path: `${root}\\${f.name}`,
+    folder: true,
+  }));
+  const a6Folder = folderEntries.find(f => f.name === 'Pequenos (A6)')!;
+  const flvFolder = folderEntries.find(f => f.name === 'FLV Médio (A5)')!;
+  const caixasFolder = folderEntries.find(f => f.name === 'Caixas')!;
+  const customFolder: Entry = { name: 'Natal', path: `${root}\\Natal`, folder: true };
+
+  assert.equal(doesCartazMatchLibraryFolder(a6Folder, `${root}\\above.skcartaz`, docA6, root), true);
+  assert.equal(doesCartazMatchLibraryFolder(flvFolder, `${root}\\abacate.skcartaz`, docFlv, root), true);
+  assert.equal(doesCartazMatchLibraryFolder(caixasFolder, `${root}\\skol-cx.skcartaz`, docCaixa, root), true);
+  assert.equal(doesCartazMatchLibraryFolder(a6Folder, `${root}\\abacate.skcartaz`, docFlv, root), false);
+  assert.equal(doesCartazMatchLibraryFolder(customFolder, `${root}\\above.skcartaz`, docA6, root), false);
+
+  // 7) upsertLibraryEntry registra automaticamente a nova pasta Caixas na biblioteca em memória
+  const updatedLib = upsertLibraryEntry(
+    { root, entries: [] },
+    `${root}\\Caixas\\CERVEJA SKOL.skcartaz`,
+    docCaixa
+  );
+  assert.ok(updatedLib?.entries.some(e => e.folder && e.name === 'Caixas'));
+  assert.ok(updatedLib?.entries.some(e => !e.folder && e.path === `${root}\\Caixas\\CERVEJA SKOL.skcartaz`));
+
+  // 8) Library renderiza contagens combinadas imediatamente para cartazes soltos na Principal
+  const looseEntries: Entry[] = [
+    ...folderEntries,
+    { name: 'above.skcartaz', path: `${root}\\above.skcartaz`, folder: false, content: serialize(docA6) },
+    { name: 'abacate.skcartaz', path: `${root}\\abacate.skcartaz`, folder: false, content: serialize(docFlv) },
+    { name: 'skol-cx.skcartaz', path: `${root}\\skol-cx.skcartaz`, folder: false, content: serialize(docCaixa) },
+  ];
+  const htmlLib = renderToStaticMarkup(
+    <Library
+      data={{ root, entries: looseEntries }}
+      open={async () => {}}
+      newDocument={async () => {}}
+      run={() => {}}
+      refresh={async () => {}}
+      relocated={() => {}}
+      removed={() => {}}
+    />
+  );
+  assert.match(htmlLib, /Pequenos \(A6\)<\/span><span class="sk-lib-folder-badge">1<\/span>/);
+  assert.match(htmlLib, /FLV Médio \(A5\)<\/span><span class="sk-lib-folder-badge">1<\/span>/);
+  assert.match(htmlLib, /Caixas<\/span><span class="sk-lib-folder-badge">1<\/span>/);
+});
+
 
 
 

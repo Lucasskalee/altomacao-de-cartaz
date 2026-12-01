@@ -368,6 +368,8 @@ export default function App() {
   const isDemoMode = queryParams?.get('demo') === '1' || !isTauri();
   const [section, setSection] = useState(() => queryParams?.get('tab') || 'editor');
   const [data, setData] = useState<LibraryData | null>(() => (isDemoMode ? getDemoLibrary() : null));
+  const dataRef = useRef(data);
+  dataRef.current = data;
   const [demoCampaigns] = useState<OfferCampaign[]>(() => (isDemoMode && data ? getDemoCampaigns(data) : []));
   const f7Matches = useF7Matches(editor.document.product.productCode, editor.path, data?.entries);
   const [message, setMessage] = useState('');
@@ -974,11 +976,16 @@ export default function App() {
     const saved = await editor.save(Boolean(opts.as), {
       skipOverwriteConfirm: opts.skipOverwriteConfirm,
       isAutoSave: opts.isAutoSave,
+      libraryRoot: dataRef.current?.root ?? null,
       onProgress: opts.onProgress,
     });
     if (saved) {
       if (!opts.isAutoSave) {
-        setMessage('Cartaz salvo no computador.');
+        setMessage(
+          saved.autoSavedFolderName
+            ? `Cartaz salvo na pasta "${saved.autoSavedFolderName}".`
+            : 'Cartaz salvo no computador.'
+        );
       }
       // Incremental in-memory update avoids re-scanning 3,000+ files from disk on every save.
       setData(prev => upsertLibraryEntry(prev, saved.path, saved.document));

@@ -65,6 +65,21 @@ export function upsertLibraryEntry(
   if (!updatedPrimary) {
     const normRoot = normalizeLibraryPath(library.root);
     if (normSaved.startsWith(normRoot + '\\') || normSaved.startsWith(normRoot + '/')) {
+      const parentDir = parent(savedPath);
+      const normParent = normalizeLibraryPath(parentDir);
+      if (
+        normParent &&
+        normParent !== normRoot &&
+        normParent.startsWith(normRoot + '\\') &&
+        !nextEntries.some(e => e.folder && normalizeLibraryPath(e.path) === normParent)
+      ) {
+        const folderName = parentDir.split(/[\\/]/).pop() || parentDir;
+        nextEntries.push({
+          path: parentDir,
+          name: folderName,
+          folder: true,
+        });
+      }
       nextEntries.push({
         path: savedPath,
         name: fileNamePart,
