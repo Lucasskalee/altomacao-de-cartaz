@@ -26,6 +26,7 @@ import {
   getLockedGroupParts,
   getPartDisplayLabel,
   getPartKey,
+  getPartLayoutTransform,
   getUnionPartBounds,
   hasInvertedPsdPriceParts,
   importedPriceWarning,
@@ -1316,7 +1317,7 @@ export default function App() {
         if (!isTextField && imported) {
           if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'a' && editableParts.length > 0) {
             e.preventDefault();
-            setSelectedPartKeys(editableParts.map(getPartKey));
+            setSelectedPartKeys(editableParts.filter(p => !p.hidden).map(getPartKey));
             return;
           }
           if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'g') {
@@ -1341,11 +1342,19 @@ export default function App() {
                   for (const p of targetParts) {
                     initialMap[getPartKey(p)] = clampPartAdjustment(p.adjustments);
                   }
-                  const union = getUnionPartBounds(targetParts);
+                  const union = getUnionPartBounds(targetParts, poster.artwork, poster.hasBoxPrice);
                   const pivotX = union ? (union.left + union.right) / 2 : 0;
                   const pivotY = union ? (union.top + union.bottom) / 2 : 0;
                   editor.updateMultiplePartAdjustments(
-                    computeGroupScaleAdjustments(targetParts, initialMap, pivotX, pivotY, scaleRatio)
+                    computeGroupScaleAdjustments(
+                      targetParts,
+                      initialMap,
+                      pivotX,
+                      pivotY,
+                      scaleRatio,
+                      poster.artwork,
+                      poster.hasBoxPrice
+                    )
                   );
                 } else {
                   const batch: Record<string, ClampedPartAdjustment> = {};
@@ -2990,11 +2999,19 @@ export default function App() {
                             for (const p of activeTransformParts) {
                               initialMap[getPartKey(p)] = clampPartAdjustment(p.adjustments);
                             }
-                            const union = getUnionPartBounds(activeTransformParts);
+                            const union = getUnionPartBounds(activeTransformParts, poster.artwork, poster.hasBoxPrice);
                             const pivotX = union ? (union.left + union.right) / 2 : 0;
                             const pivotY = union ? (union.top + union.bottom) / 2 : 0;
                             editor.updateMultiplePartAdjustments(
-                              computeGroupScaleAdjustments(activeTransformParts, initialMap, pivotX, pivotY, ratio)
+                              computeGroupScaleAdjustments(
+                                activeTransformParts,
+                                initialMap,
+                                pivotX,
+                                pivotY,
+                                ratio,
+                                poster.artwork,
+                                poster.hasBoxPrice
+                              )
                             );
                           } else {
                             editor.updatePartAdjustment(selectedPartKey, {
@@ -3025,11 +3042,20 @@ export default function App() {
                             for (const p of activeTransformParts) {
                               initialMap[getPartKey(p)] = clampPartAdjustment(p.adjustments);
                             }
-                            const union = getUnionPartBounds(activeTransformParts);
+                            const union = getUnionPartBounds(activeTransformParts, poster.artwork, poster.hasBoxPrice);
                             const pivotX = union ? (union.left + union.right) / 2 : 0;
                             const pivotY = union ? (union.top + union.bottom) / 2 : 0;
                             editor.updateMultiplePartAdjustments(
-                              computeGroupAxisScaleAdjustments(activeTransformParts, initialMap, pivotX, pivotY, ratioX, 1)
+                              computeGroupAxisScaleAdjustments(
+                                activeTransformParts,
+                                initialMap,
+                                pivotX,
+                                pivotY,
+                                ratioX,
+                                1,
+                                poster.artwork,
+                                poster.hasBoxPrice
+                              )
                             );
                           } else {
                             editor.updatePartAdjustment(selectedPartKey, {
@@ -3060,11 +3086,20 @@ export default function App() {
                             for (const p of activeTransformParts) {
                               initialMap[getPartKey(p)] = clampPartAdjustment(p.adjustments);
                             }
-                            const union = getUnionPartBounds(activeTransformParts);
+                            const union = getUnionPartBounds(activeTransformParts, poster.artwork, poster.hasBoxPrice);
                             const pivotX = union ? (union.left + union.right) / 2 : 0;
                             const pivotY = union ? (union.top + union.bottom) / 2 : 0;
                             editor.updateMultiplePartAdjustments(
-                              computeGroupAxisScaleAdjustments(activeTransformParts, initialMap, pivotX, pivotY, 1, ratioY)
+                              computeGroupAxisScaleAdjustments(
+                                activeTransformParts,
+                                initialMap,
+                                pivotX,
+                                pivotY,
+                                1,
+                                ratioY,
+                                poster.artwork,
+                                poster.hasBoxPrice
+                              )
                             );
                           } else {
                             editor.updatePartAdjustment(selectedPartKey, {
@@ -3098,7 +3133,15 @@ export default function App() {
                             const pivotX = union ? (union.left + union.right) / 2 : 0;
                             const pivotY = union ? (union.top + union.bottom) / 2 : 0;
                             editor.updateMultiplePartAdjustments(
-                              computeGroupRotationAdjustments(activeTransformParts, initialMap, pivotX, pivotY, delta)
+                              computeGroupRotationAdjustments(
+                                activeTransformParts,
+                                initialMap,
+                                pivotX,
+                                pivotY,
+                                delta,
+                                poster.artwork,
+                                poster.hasBoxPrice
+                              )
                             );
                           } else {
                             editor.updatePartAdjustment(selectedPartKey, {
@@ -3116,14 +3159,16 @@ export default function App() {
                       onClick={() => {
                         if (!poster.artwork) return;
                         if (activeTransformParts.length > 1) {
-                          const union = getUnionPartBounds(activeTransformParts);
+                          const union = getUnionPartBounds(activeTransformParts, poster.artwork, poster.hasBoxPrice);
                           if (!union) return;
                           const groupCenter = (union.left + union.right) / 2;
-                          const delta = Math.round(poster.artwork.canvas.width / 2 - groupCenter);
+                          const delta = poster.artwork.canvas.width / 2 - groupCenter;
                           const batch: Record<string, ClampedPartAdjustment> = {};
                           for (const p of activeTransformParts) {
                             const cur = clampPartAdjustment(p.adjustments);
-                            batch[getPartKey(p)] = clampPartAdjustment({ ...cur, dx: cur.dx + delta });
+                            const lt = getPartLayoutTransform(p, poster.artwork, poster.hasBoxPrice);
+                            const s = lt && lt.scale > 0 ? lt.scale : 1;
+                            batch[getPartKey(p)] = clampPartAdjustment({ ...cur, dx: cur.dx + Math.round(delta / s) });
                           }
                           editor.updateMultiplePartAdjustments(batch);
                         } else {
@@ -3235,7 +3280,6 @@ export default function App() {
                 selectedPartKeys={selectedPartKeys}
                 lockPriceGroup={lockPriceGroup}
                 marqueeMode={canvasMarqueeMode}
-                onSelectPart={imported ? setSelectedPartKey : undefined}
                 onSelectParts={imported ? setSelectedPartKeys : undefined}
                 onDoubleClickPart={
                   imported

@@ -89,8 +89,15 @@ const SPECIAL_MODEL_FOLDER_KEYS = new Set([
   normalizeFolderNameKey('Caixas'),
 ]);
 
+const EXPLICIT_FLV_RE = /\b(?:flv|hortifruti|horti\s*fruti)\b/i;
+
+const NON_FLV_PROCESSED_RE =
+  /\b(?:extrato|molho|polpa|ketchup|catchup|passata|conserva|seleta|vinagre|azeite|oleo|caldo|tempero|pate|geleia|compota|suco|nectar|refresco|refrigerante|bebida|iogurte|leite|vitamina|achocolatado|sorvete|picole|balas?|chiclete|biscoito|bolacha|bolo|torta|farinha|amido|fuba|flocao|pure|sopa|sabonete|shampoo|condicionador|desodorante|detergente|amaciante|desinfetante|perfume|essencia|aromatizante|palito|palha|frita|pre[\s-]?frita|chips|ondulada|dadinho|carinha|sorriso|noisette|rustica|congelad[ao]s?|desidratad[ao]s?|enlatad[ao]s?|instantane[ao]s?|defumad[ao]s?|salgadinho|snack|sache|pote|lata|vidro|garrafa|pet|tetra|caixinha|bacon|queijo|requeijao|maionese|mostarda|shoyu|bem\s+brasil|mccain|ruffles|lays|pringles|elma\s+chips|doritos|cheetos|yoki|oderich|predilecta|elefante|heinz|fugini|quero|pomarola|bonare|knorr|maggi|sazon|newbraz)\b|\b(?:doce|pasta|creme)\s+de\b|\bem\s+(?:po|calda)\b/i;
+
+const NON_FLV_LIQUID_UNIT_RE = /^\s*(?:\d+(?:[.,]\d+)?\s*)?(?:ml|l|lt|litro|litros)\s*$/i;
+
 const FLV_CATEGORY_OR_PRODUCT_RE =
-  /\b(?:flv|hortifruti|horti\s*fruti|legumes?|verduras?|frutas?|abacate|abobora|abobrinha|alface|alho|ameixa|banana|batata|berinjela|beterraba|brocolis|caqui|cebola|cebolinha|cenoura|cheiro\s+verde|chuchu|coco\s+verde|coentro|couve|espinafre|goiaba|inhame|jilo|kiwi|laranja|limao|maca|mamao|mandioca|mandioquinha|manga|maracuja|melancia|melao|mexerica|milho\s+verde|morango|pepino|pera|pessego|pimentao|ponkan|quiabo|repolho|rucula|salsa|tangerina|tomate|uva|vagem|agriao|abacaxi)\b/i;
+  /\b(?:legumes?|verduras?|frutas?|abacate|abobora|abobrinha|alface|alho|ameixa|banana|batata|berinjela|beterraba|brocolis|caqui|cebola|cebolinha|cenoura|cheiro\s+verde|chuchu|coco\s+verde|coentro|couve|espinafre|goiaba|inhame|jilo|kiwi|laranja|limao|maca|mamao|mandioca|mandioquinha|manga|maracuja|melancia|melao|mexerica|milho\s+verde|morango|pepino|pera|pessego|pimentao|ponkan|quiabo|repolho|rucula|salsa|tangerina|tomate|uva|vagem|agriao|abacaxi)\b/i;
 
 export function findStandardFolderPreset(folderName: string): LibraryFolderPreset | undefined {
   return PRESET_BY_KEY.get(normalizeFolderNameKey(folderName));
@@ -119,6 +126,9 @@ function isFlvCartaz(doc: Cartaz): boolean {
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase();
+  if (EXPLICIT_FLV_RE.test(haystack)) return true;
+  if (NON_FLV_PROCESSED_RE.test(haystack)) return false;
+  if (NON_FLV_LIQUID_UNIT_RE.test(doc.product.unit ?? '')) return false;
   return FLV_CATEGORY_OR_PRODUCT_RE.test(haystack);
 }
 

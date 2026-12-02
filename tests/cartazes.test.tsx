@@ -3913,12 +3913,37 @@ test('Ctrl+S organizado + filtro inteligente combinado em Meus Cartazes (Vencime
   docA3.product = { ...docA3.product, name: 'PICANHA BOVINA', complement: '', posterModel: 'oferta' };
   docA3.layout = { ...docA3.layout, paper: 'A3' };
 
-  // 1) Roteamento por modelo e tamanho
+  const docBatataPalito = createDocument();
+  docBatataPalito.product = { ...docBatataPalito.product, name: 'BATATA PALITO RAP NEWBRAZ', complement: '', unit: 'UN', posterModel: 'oferta' };
+  docBatataPalito.layout = { ...docBatataPalito.layout, paper: 'A5' };
+
+  const docBatataBemBrasil = createDocument();
+  docBatataBemBrasil.product = { ...docBatataBemBrasil.product, category: 'BATATA', name: 'BEM BRASIL', complement: 'CARINHA', unit: '400G', posterModel: 'oferta' };
+  docBatataBemBrasil.layout = { ...docBatataBemBrasil.layout, paper: 'A5' };
+
+  const docExtratoTomate = createDocument();
+  docExtratoTomate.product = { ...docExtratoTomate.product, name: 'EXTRATO DE TOMATE', complement: 'ODERICH SACHE', unit: '300G', posterModel: 'oferta' };
+  docExtratoTomate.layout = { ...docExtratoTomate.layout, paper: 'A5' };
+
+  const docBatataFresca = createDocument();
+  docBatataFresca.product = { ...docBatataFresca.product, name: 'BATATA LAVADA', complement: '', unit: 'KG', posterModel: 'oferta' };
+  docBatataFresca.layout = { ...docBatataFresca.layout, paper: 'A5' };
+
+  const docFlvAbacaxi = createDocument();
+  docFlvAbacaxi.product = { ...docFlvAbacaxi.product, name: 'FLV.ABACAXI C/COROA PEROLA', complement: '', unit: 'UN', posterModel: 'oferta' };
+  docFlvAbacaxi.layout = { ...docFlvAbacaxi.layout, paper: 'A5' };
+
+  // 1) Roteamento por modelo e tamanho (e exclusão de industrializados/congelados do FLV)
   assert.equal(resolveAutoSaveFolderName(docVenc), 'Vencimentos');
   assert.equal(resolveAutoSaveFolderName(docDest), 'Destaques');
   assert.equal(resolveAutoSaveFolderName(docCaixa), 'Caixas');
   assert.equal(resolveAutoSaveFolderName(docA6), 'Pequenos (A6)');
   assert.equal(resolveAutoSaveFolderName(docFlv), 'FLV Médio (A5)');
+  assert.equal(resolveAutoSaveFolderName(docBatataFresca), 'FLV Médio (A5)');
+  assert.equal(resolveAutoSaveFolderName(docFlvAbacaxi), 'FLV Médio (A5)');
+  assert.equal(resolveAutoSaveFolderName(docBatataPalito), 'Cartaz Médio (A5)');
+  assert.equal(resolveAutoSaveFolderName(docBatataBemBrasil), 'Cartaz Médio (A5)');
+  assert.equal(resolveAutoSaveFolderName(docExtratoTomate), 'Cartaz Médio (A5)');
   assert.equal(resolveAutoSaveFolderName(docA5), 'Cartaz Médio (A5)');
   assert.equal(resolveAutoSaveFolderName(docA4), 'Cartaz A4');
   assert.equal(resolveAutoSaveFolderName(docA3), 'Cartaz A3 Açougue');
@@ -4012,6 +4037,140 @@ test('Ctrl+S organizado + filtro inteligente combinado em Meus Cartazes (Vencime
   assert.match(htmlLib, /Pequenos \(A6\)<\/span><span class="sk-lib-folder-badge">1<\/span>/);
   assert.match(htmlLib, /FLV Médio \(A5\)<\/span><span class="sk-lib-folder-badge">1<\/span>/);
   assert.match(htmlLib, /Caixas<\/span><span class="sk-lib-folder-badge">1<\/span>/);
+});
+
+test('Seleção em caixa (quadrado) mantém múltiplas camadas selecionadas e escala/rotaciona em conjunto no Destaque e Caixa', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { resolve } = await import('node:path');
+  const {
+    clampPartAdjustment,
+    computeGroupAxisScaleAdjustments,
+    computeGroupRotationAdjustments,
+    computeGroupScaleAdjustments,
+    computeGroupSnapAdjustment,
+    getEditableParts,
+    getEffectivePartBoundsInArtwork,
+    getPartKey,
+    getPartsIntersectingRect,
+    getUnionPartBounds,
+  } = await import('../src/components/editor/importedRenderer');
+
+  // 1) PosterView commitSelection NÃO deve chamar onSelectPart depois de onSelectParts (evita apagar a seleção múltipla ao soltar o quadrado)
+  const posterViewSrc = readFileSync(resolve(process.cwd(), 'src/components/editor/PosterView.tsx'), 'utf8');
+  assert.match(
+    posterViewSrc,
+    /if\s*\(\s*onSelectParts\s*\)\s*\{\s*onSelectParts\(unique\);\s*\}\s*else\s*\{\s*onSelectPart\?\.\(unique\[0\]\s*\?\?\s*null\);\s*\}/
+  );
+
+  // 2) Em Destaque + Caixa Fechada, arrastar o quadrado sobre os valores da caixa seleciona as 4 camadas (203, ,, 40, _)
+  const destaqueBoxArt: ImportedArtwork = {
+    ...importedArtwork(),
+    posterModel: 'destaque',
+    canvas: { width: 886, height: 1260, resolutionPpi: 150, fit: 'contain' },
+    templateParts: [
+      { layerId: 'cat', role: 'category', originalText: 'ACHOCOLATADO EM PÓ', bounds: { left: 80, top: 320, right: 806, bottom: 390 }, fontSize: 54, fontFamily: 'Arial', color: '#000000', alignment: 'center' },
+      { layerId: 'title', role: 'title', originalText: '3 CORAÇÕES', bounds: { left: 120, top: 398, right: 766, bottom: 472 }, fontSize: 70, fontFamily: 'Arial', color: '#000000', alignment: 'center' },
+      { layerId: 'comp', role: 'complement', originalText: 'PACOTE', bounds: { left: 260, top: 508, right: 626, bottom: 556 }, fontSize: 42, fontFamily: 'Arial', color: '#000000', alignment: 'center' },
+    ],
+    priceParts: [
+      { layerId: 'whole', role: 'whole', originalText: '16', bounds: { left: 120, top: 610, right: 480, bottom: 1080 }, fontSize: 380, fontFamily: 'Zullia', color: '#d8471f', alignment: 'right' },
+      { layerId: 'frac', role: 'fraction', originalText: '95', bounds: { left: 500, top: 620, right: 740, bottom: 840 }, fontSize: 180, fontFamily: 'Zullia', color: '#d8471f', alignment: 'left' },
+    ],
+  };
+
+  const parts = getEditableParts(destaqueBoxArt, {
+    hasBoxPrice: true,
+    boxPrice: '203,40',
+    boxQuantity: 12,
+    boxUnitLabel: 'UND.',
+  });
+
+  // Seleciona os textos superiores no Destaque (que sofrem topTransform para cima) e redimensiona em conjunto sem salto vertical
+  const topParts = parts.filter(p => p.role === 'category' || p.role === 'title' || p.role === 'complement');
+  assert.equal(topParts.length, 3);
+  const topUnionBefore = getUnionPartBounds(topParts, destaqueBoxArt, true)!;
+  const topCenterBeforeX = (topUnionBefore.left + topUnionBefore.right) / 2;
+  const topCenterBeforeY = (topUnionBefore.top + topUnionBefore.bottom) / 2;
+
+  const initTopMap: Record<string, ReturnType<typeof clampPartAdjustment>> = {};
+  for (const p of topParts) initTopMap[getPartKey(p)] = clampPartAdjustment(p.adjustments);
+
+  const scaledTop = computeGroupScaleAdjustments(
+    topParts,
+    initTopMap,
+    topCenterBeforeX,
+    topCenterBeforeY,
+    1.25,
+    destaqueBoxArt,
+    true
+  );
+  const scaledTopParts = topParts.map(p => ({ ...p, adjustments: scaledTop[getPartKey(p)] }));
+  const topUnionAfter = getUnionPartBounds(scaledTopParts, destaqueBoxArt, true)!;
+  const topCenterAfterY = (topUnionAfter.top + topUnionAfter.bottom) / 2;
+  assert.ok(
+    Math.abs(topCenterAfterY - topCenterBeforeY) <= 4,
+    `Centro vertical do grupo no Destaque deve permanecer ancorado ao escalar (antes=${topCenterBeforeY.toFixed(1)}, depois=${topCenterAfterY.toFixed(1)})`
+  );
+
+  // Seleciona as 4 camadas de valor da caixa (203,40) via retângulo de seleção e verifica escala/eixo/rotação/snap
+  const boxValueParts = parts.filter(p =>
+    p.role === 'boxWhole' || p.role === 'boxFraction' || p.role === 'boxDecimal' || p.role === 'boxFractionRule'
+  );
+  assert.equal(boxValueParts.length, 4);
+  const boxUnion = getUnionPartBounds(boxValueParts, destaqueBoxArt, true)!;
+  const marqueeMatched = getPartsIntersectingRect(parts, boxUnion, destaqueBoxArt, true);
+  for (const bp of boxValueParts) {
+    assert.ok(marqueeMatched.some(m => getPartKey(m) === getPartKey(bp)), `${bp.role} deve ser selecionado pelo quadrado`);
+  }
+
+  const initBoxMap: Record<string, ReturnType<typeof clampPartAdjustment>> = {};
+  for (const p of boxValueParts) initBoxMap[getPartKey(p)] = clampPartAdjustment(p.adjustments);
+
+  const axisBatch = computeGroupAxisScaleAdjustments(
+    boxValueParts,
+    initBoxMap,
+    boxUnion.left,
+    (boxUnion.top + boxUnion.bottom) / 2,
+    1.2,
+    1,
+    destaqueBoxArt,
+    true
+  );
+  for (const p of boxValueParts) {
+    assert.equal(axisBatch[getPartKey(p)].scaleX, 1.2);
+  }
+
+  const rotBatch = computeGroupRotationAdjustments(
+    boxValueParts,
+    initBoxMap,
+    (boxUnion.left + boxUnion.right) / 2,
+    (boxUnion.top + boxUnion.bottom) / 2,
+    15,
+    destaqueBoxArt,
+    true
+  );
+  for (const p of boxValueParts) {
+    assert.equal(rotBatch[getPartKey(p)].rotation, 15);
+  }
+
+  const snapRes = computeGroupSnapAdjustment(
+    boxValueParts,
+    -50,
+    -20,
+    initBoxMap,
+    destaqueBoxArt,
+    parts.filter(p => !boxValueParts.some(bp => getPartKey(bp) === getPartKey(p))),
+    false,
+    true
+  );
+  assert.equal(typeof snapRes.deltaX, 'number');
+  assert.equal(typeof snapRes.deltaY, 'number');
+  const movedWholeEff = getEffectivePartBoundsInArtwork(
+    { ...boxValueParts[0], adjustments: { dx: snapRes.deltaX, dy: snapRes.deltaY, scale: 1 } },
+    destaqueBoxArt,
+    true
+  );
+  assert.ok(movedWholeEff.left < getEffectivePartBoundsInArtwork(boxValueParts[0], destaqueBoxArt, true).left);
 });
 
 

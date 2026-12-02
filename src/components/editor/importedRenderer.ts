@@ -1419,6 +1419,30 @@ export function getUnionPartBounds(
   return { left, top, right, bottom };
 }
 
+function partCenterToArtwork(
+  cx: number,
+  cy: number,
+  lt: PartLayoutTransform | null
+): { x: number; y: number } {
+  if (!lt) return { x: cx, y: cy };
+  return {
+    x: lt.centerX + (cx - lt.centerX) * lt.scale,
+    y: lt.effectiveCenterY + (cy - lt.origCenterY) * lt.scale,
+  };
+}
+
+function artworkCenterToPart(
+  artX: number,
+  artY: number,
+  lt: PartLayoutTransform | null
+): { x: number; y: number } {
+  if (!lt || lt.scale === 0) return { x: artX, y: artY };
+  return {
+    x: lt.centerX + (artX - lt.centerX) / lt.scale,
+    y: lt.origCenterY + (artY - lt.effectiveCenterY) / lt.scale,
+  };
+}
+
 /**
  * Escala um conjunto de camadas proporcionalmente em torno de um pivô (pivotX, pivotY),
  * preservando o espaçamento relativo entre elas exatamente como a Transformação Livre do Photoshop.
@@ -1428,7 +1452,9 @@ export function computeGroupScaleAdjustments(
   initialMap: Record<string, ClampedPartAdjustment>,
   pivotX: number,
   pivotY: number,
-  ratio: number
+  ratio: number,
+  artwork?: ImportedArtwork | null,
+  hasBoxPrice?: boolean
 ): Record<string, PartAdjustment> {
   if (parts.length === 0 || !Number.isFinite(ratio) || ratio <= 0) return {};
 
@@ -1468,11 +1494,14 @@ export function computeGroupScaleAdjustments(
     const baseCy = (part.bounds.top + part.bounds.bottom) / 2;
     const origCx = baseCx + init.dx;
     const origCy = baseCy + init.dy;
-    const nextCx = pivotX + (origCx - pivotX) * appliedRatio;
-    const nextCy = pivotY + (origCy - pivotY) * appliedRatio;
+    const lt = getPartLayoutTransform(part, artwork, hasBoxPrice);
+    const artOrig = partCenterToArtwork(origCx, origCy, lt);
+    const artNextX = pivotX + (artOrig.x - pivotX) * appliedRatio;
+    const artNextY = pivotY + (artOrig.y - pivotY) * appliedRatio;
+    const nextLocal = artworkCenterToPart(artNextX, artNextY, lt);
     batch[key] = clampPartAdjustment({
-      dx: Math.round(nextCx - baseCx),
-      dy: Math.round(nextCy - baseCy),
+      dx: Math.round(nextLocal.x - baseCx),
+      dy: Math.round(nextLocal.y - baseCy),
       scale: Number((init.scale * appliedRatio).toFixed(2)),
       scaleX: init.scaleX,
       scaleY: init.scaleY,
@@ -1492,7 +1521,9 @@ export function computeGroupAxisScaleAdjustments(
   pivotX: number,
   pivotY: number,
   ratioX: number,
-  ratioY: number
+  ratioY: number,
+  artwork?: ImportedArtwork | null,
+  hasBoxPrice?: boolean
 ): Record<string, PartAdjustment> {
   if (parts.length === 0 || !Number.isFinite(ratioX) || !Number.isFinite(ratioY) || ratioX <= 0 || ratioY <= 0) {
     return {};
@@ -1525,11 +1556,14 @@ export function computeGroupAxisScaleAdjustments(
     const baseCy = (part.bounds.top + part.bounds.bottom) / 2;
     const origCx = baseCx + init.dx;
     const origCy = baseCy + init.dy;
-    const nextCx = pivotX + (origCx - pivotX) * appliedX;
-    const nextCy = pivotY + (origCy - pivotY) * appliedY;
+    const lt = getPartLayoutTransform(part, artwork, hasBoxPrice);
+    const artOrig = partCenterToArtwork(origCx, origCy, lt);
+    const artNextX = pivotX + (artOrig.x - pivotX) * appliedX;
+    const artNextY = pivotY + (artOrig.y - pivotY) * appliedY;
+    const nextLocal = artworkCenterToPart(artNextX, artNextY, lt);
     batch[key] = clampPartAdjustment({
-      dx: Math.round(nextCx - baseCx),
-      dy: Math.round(nextCy - baseCy),
+      dx: Math.round(nextLocal.x - baseCx),
+      dy: Math.round(nextLocal.y - baseCy),
       scale: init.scale,
       scaleX: Number(((init.scaleX ?? 1) * appliedX).toFixed(2)),
       scaleY: Number(((init.scaleY ?? 1) * appliedY).toFixed(2)),
@@ -1548,7 +1582,9 @@ export function computeGroupRotationAdjustments(
   initialMap: Record<string, ClampedPartAdjustment>,
   pivotX: number,
   pivotY: number,
-  deltaDegrees: number
+  deltaDegrees: number,
+  artwork?: ImportedArtwork | null,
+  hasBoxPrice?: boolean
 ): Record<string, PartAdjustment> {
   if (parts.length === 0 || !Number.isFinite(deltaDegrees)) return {};
 
@@ -1579,13 +1615,16 @@ export function computeGroupRotationAdjustments(
     const baseCy = (part.bounds.top + part.bounds.bottom) / 2;
     const origCx = baseCx + init.dx;
     const origCy = baseCy + init.dy;
-    const relX = origCx - pivotX;
-    const relY = origCy - pivotY;
-    const nextCx = pivotX + relX * cos - relY * sin;
-    const nextCy = pivotY + relX * sin + relY * cos;
+    const lt = getPartLayoutTransform(part, artwork, hasBoxPrice);
+    const artOrig = partCenterToArtwork(origCx, origCy, lt);
+    const relX = artOrig.x - pivotX;
+    const relY = artOrig.y - pivotY;
+    const artNextX = pivotX + relX * cos - relY * sin;
+    const artNextY = pivotY + relX * sin + relY * cos;
+    const nextLocal = artworkCenterToPart(artNextX, artNextY, lt);
     batch[key] = clampPartAdjustment({
-      dx: Math.round(nextCx - baseCx),
-      dy: Math.round(nextCy - baseCy),
+      dx: Math.round(nextLocal.x - baseCx),
+      dy: Math.round(nextLocal.y - baseCy),
       scale: init.scale,
       scaleX: init.scaleX,
       scaleY: init.scaleY,
@@ -1713,7 +1752,8 @@ export function computeGroupSnapAdjustment(
   initialMap: Record<string, ClampedPartAdjustment>,
   artwork: ImportedArtwork,
   siblingParts: ImportedPricePart[],
-  snapToGrid: boolean
+  snapToGrid: boolean,
+  hasBoxPrice?: boolean
 ): { deltaX: number; deltaY: number; guides: SnapGuides } {
   if (selectedParts.length === 0) {
     return { deltaX: rawDeltaX, deltaY: rawDeltaY, guides: { verticalX: null, horizontalY: null } };
@@ -1725,16 +1765,15 @@ export function computeGroupSnapAdjustment(
   for (const part of selectedParts) {
     const key = getPartKey(part);
     const init = initialMap[key] ?? clampPartAdjustment(part.adjustments);
-    const { sx, sy } = getEffectivePartScales(init);
-    const b = part.bounds;
-    const cx = (b.left + b.right) / 2 + init.dx;
-    const cy = (b.top + b.bottom) / 2 + init.dy;
-    const hw = ((b.right - b.left) / 2) * sx;
-    const hh = ((b.bottom - b.top) / 2) * sy;
-    origLeft = Math.min(origLeft, cx - hw);
-    origRight = Math.max(origRight, cx + hw);
-    origTop = Math.min(origTop, cy - hh);
-    origBottom = Math.max(origBottom, cy + hh);
+    const eff = getEffectivePartBoundsInArtwork(
+      { ...part, adjustments: init },
+      artwork,
+      hasBoxPrice
+    );
+    origLeft = Math.min(origLeft, eff.left);
+    origRight = Math.max(origRight, eff.right);
+    origTop = Math.min(origTop, eff.top);
+    origBottom = Math.max(origBottom, eff.bottom);
   }
 
   const w = artwork.canvas.width;
@@ -1778,7 +1817,8 @@ export function computeGroupSnapAdjustment(
 
   const siblingThreshold = Math.max(6, Math.round(w * 0.009));
   for (const sib of siblingParts) {
-    const sb = getEffectivePartBounds(sib);
+    if (sib.hidden) continue;
+    const sb = getEffectivePartBoundsInArtwork(sib, artwork, hasBoxPrice);
     const sibCx = (sb.left + sb.right) / 2;
     const sibCy = (sb.top + sb.bottom) / 2;
     trySnapX(candCx, sibCx, siblingThreshold);
@@ -2597,8 +2637,9 @@ function drawMarqueeOverlay(
 
   context.save();
 
-  // Live highlight on every layer currently touched by the marquee box
-  const intersecting = getPartsIntersectingRect(allParts, rect, artwork, dynamicTexts?.hasBoxPrice);
+  // Live highlight on every visible layer currently touched by the marquee box
+  const visibleParts = allParts.filter(part => !part.hidden);
+  const intersecting = getPartsIntersectingRect(visibleParts, rect, artwork, dynamicTexts?.hasBoxPrice);
   for (const part of intersecting) {
     const eff = getEffectivePartBoundsInArtwork(part, artwork, dynamicTexts?.hasBoxPrice);
     context.fillStyle = 'rgba(37, 99, 235, 0.12)';

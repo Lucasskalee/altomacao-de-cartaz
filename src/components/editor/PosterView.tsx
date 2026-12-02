@@ -320,8 +320,11 @@ function ImportedPosterView({
 
   const commitSelection = (keys: string[]) => {
     const unique = Array.from(new Set(keys));
-    onSelectParts?.(unique);
-    onSelectPart?.(unique[0] ?? null);
+    if (onSelectParts) {
+      onSelectParts(unique);
+    } else {
+      onSelectPart?.(unique[0] ?? null);
+    }
   };
 
   const isExpositorPanel = Boolean(poster.expositorPanel);
@@ -840,33 +843,29 @@ function ImportedPosterView({
       };
 
       if (drag.mode === 'move') {
-        const layoutTransform = draggedPart
-          ? getPartLayoutTransform(draggedPart, poster.artwork, poster.hasBoxPrice)
-          : null;
-        const moveScale = layoutTransform ? layoutTransform.scale : 1;
-        const rawDeltaX = Math.round((pt.x - drag.startArtX) / moveScale);
-        const rawDeltaY = Math.round((pt.y - drag.startArtY) / moveScale);
-
         if (drag.groupInitial && onUpdateMultiplePartAdjustments) {
           const groupKeys = new Set(Object.keys(drag.groupInitial));
           const groupParts = parts.filter(p => groupKeys.has(getPartKey(p)));
           const siblings = parts.filter(p => !groupKeys.has(getPartKey(p)));
+          const rawArtDeltaX = Math.round(pt.x - drag.startArtX);
+          const rawArtDeltaY = Math.round(pt.y - drag.startArtY);
 
-          let deltaX = rawDeltaX;
-          let deltaY = rawDeltaY;
+          let artDeltaX = rawArtDeltaX;
+          let artDeltaY = rawArtDeltaY;
           let guides: SnapGuides | null = null;
           if (!event.altKey) {
             const snapped = computeGroupSnapAdjustment(
               groupParts,
-              rawDeltaX,
-              rawDeltaY,
+              rawArtDeltaX,
+              rawArtDeltaY,
               drag.groupInitial,
               poster.artwork,
               siblings,
-              showGrid
+              showGrid,
+              poster.hasBoxPrice
             );
-            deltaX = snapped.deltaX;
-            deltaY = snapped.deltaY;
+            artDeltaX = snapped.deltaX;
+            artDeltaY = snapped.deltaY;
             guides =
               snapped.guides.verticalX !== null || snapped.guides.horizontalY !== null
                 ? snapped.guides
@@ -874,16 +873,28 @@ function ImportedPosterView({
           }
           setActiveSnapGuides(guides);
 
+          const partByKey = new Map(groupParts.map(p => [getPartKey(p), p] as const));
           const batch: Record<string, PartAdjustment> = {};
           for (const [k, init] of Object.entries(drag.groupInitial)) {
+            const targetPart = partByKey.get(k);
+            const lt = targetPart
+              ? getPartLayoutTransform(targetPart, poster.artwork, poster.hasBoxPrice)
+              : null;
+            const partScale = lt && lt.scale > 0 ? lt.scale : 1;
             batch[k] = clampPartAdjustment({
               ...init,
-              dx: init.dx + deltaX,
-              dy: init.dy + deltaY,
+              dx: init.dx + Math.round(artDeltaX / partScale),
+              dy: init.dy + Math.round(artDeltaY / partScale),
             });
           }
           onUpdateMultiplePartAdjustments(batch);
         } else {
+          const layoutTransform = draggedPart
+            ? getPartLayoutTransform(draggedPart, poster.artwork, poster.hasBoxPrice)
+            : null;
+          const moveScale = layoutTransform ? layoutTransform.scale : 1;
+          const rawDeltaX = Math.round((pt.x - drag.startArtX) / moveScale);
+          const rawDeltaY = Math.round((pt.y - drag.startArtY) / moveScale);
           const rawDx = Math.round(drag.origAdj.dx + rawDeltaX);
           const rawDy = Math.round(drag.origAdj.dy + rawDeltaY);
           let finalDx = rawDx;
@@ -937,7 +948,9 @@ function ImportedPosterView({
           drag.groupInitial,
           drag.centerX,
           drag.centerY,
-          appliedDeltaDeg
+          appliedDeltaDeg,
+          poster.artwork,
+          poster.hasBoxPrice
         );
         applyBatchOrSingle(batch);
         const angleLabel = Number.isInteger(snapped.angle)
@@ -974,7 +987,9 @@ function ImportedPosterView({
           drag.pivotX,
           drag.pivotY,
           ratioX,
-          ratioY
+          ratioY,
+          poster.artwork,
+          poster.hasBoxPrice
         );
         applyBatchOrSingle(batch);
         setTransformReadout({
@@ -1029,7 +1044,9 @@ function ImportedPosterView({
           drag.centerX,
           drag.centerY,
           ratioX,
-          ratioY
+          ratioY,
+          poster.artwork,
+          poster.hasBoxPrice
         );
         applyBatchOrSingle(batch);
         setTransformReadout({
@@ -1064,7 +1081,9 @@ function ImportedPosterView({
           drag.pivotX,
           drag.pivotY,
           ratioX,
-          ratioY
+          ratioY,
+          poster.artwork,
+          poster.hasBoxPrice
         );
         applyBatchOrSingle(batch);
         setTransformReadout({
@@ -1087,7 +1106,9 @@ function ImportedPosterView({
           drag.groupInitial,
           drag.centerX,
           drag.centerY,
-          ratio
+          ratio,
+          poster.artwork,
+          poster.hasBoxPrice
         );
         applyBatchOrSingle(batch);
         setTransformReadout({
@@ -1308,7 +1329,9 @@ function ImportedPosterView({
             initialMap,
             (union.left + union.right) / 2,
             (union.top + union.bottom) / 2,
-            ratio
+            ratio,
+            state.artwork,
+            state.boxContext.hasBoxPrice
           );
           state.onUpdateMultiplePartAdjustments(batch);
           return;
@@ -1328,7 +1351,9 @@ function ImportedPosterView({
             initialMap,
             (union.left + union.right) / 2,
             (union.top + union.bottom) / 2,
-            ratio
+            ratio,
+            state.artwork,
+            state.boxContext.hasBoxPrice
           );
           state.onUpdateMultiplePartAdjustments(batch);
           return;
