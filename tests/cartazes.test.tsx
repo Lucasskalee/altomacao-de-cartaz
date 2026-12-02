@@ -4173,6 +4173,292 @@ test('Seleção em caixa (quadrado) mantém múltiplas camadas selecionadas e es
   assert.ok(movedWholeEff.left < getEffectivePartBoundsInArtwork(boxValueParts[0], destaqueBoxArt, true).left);
 });
 
+test('Modal de Histórico: barra de pesquisa filtra Fila de Produtos por nome (sem acentos/múltiplos termos) e código F7', async () => {
+  const {
+    clearProductQueueHistory,
+    filterPrintHistory,
+    filterProductQueueHistory,
+    recordProductQueueEntry,
+  } = await import('../src/features/history/service');
+  const { PrintHistoryModal } = await import('../src/components/history/PrintHistoryModal');
+
+  clearProductQueueHistory();
+
+  const docCafe = createDocument();
+  docCafe.id = 'hist-cafe';
+  docCafe.product = {
+    ...docCafe.product,
+    name: 'CAFÉ 3 CORAÇÕES',
+    complement: 'TRADICIONAL 500G',
+    productCode: '006055',
+    priceCents: 1695,
+  };
+
+  const docAcucar = createDocument();
+  docAcucar.id = 'hist-acucar';
+  docAcucar.product = {
+    ...docAcucar.product,
+    name: 'AÇÚCAR CRISTAL UNIÃO',
+    complement: 'PACOTE 1KG',
+    productCode: '48113',
+    priceCents: 499,
+  };
+
+  const docBatata = createDocument();
+  docBatata.id = 'hist-batata';
+  docBatata.product = {
+    ...docBatata.product,
+    name: 'BATATA PALITO BEM BRASIL',
+    complement: 'CONGELADA 2KG',
+    productCode: '27691',
+    priceCents: 2395,
+  };
+
+  const e1 = recordProductQueueEntry({ document: docCafe, action: 'saved', timestamp: 1700000001000 });
+  const e2 = recordProductQueueEntry({ document: docAcucar, action: 'edited', timestamp: 1700000002000 });
+  const e3 = recordProductQueueEntry({ document: docBatata, action: 'opened', timestamp: 1700000003000 });
+  const queue = [e3, e2, e1];
+
+  // Busca por nome ignorando acentos e múltiplos termos fora de ordem
+  assert.deepEqual(
+    filterProductQueueHistory(queue, 'cafe coracoes').map(e => e.documentId),
+    ['hist-cafe']
+  );
+  assert.deepEqual(
+    filterProductQueueHistory(queue, 'acucar uniao').map(e => e.documentId),
+    ['hist-acucar']
+  );
+
+  // Busca por código F7 (exato, sem zeros à esquerda, com prefixo F7 e parcial)
+  assert.deepEqual(
+    filterProductQueueHistory(queue, '6055').map(e => e.documentId),
+    ['hist-cafe']
+  );
+  assert.deepEqual(
+    filterProductQueueHistory(queue, '006055').map(e => e.documentId),
+    ['hist-cafe']
+  );
+  assert.deepEqual(
+    filterProductQueueHistory(queue, 'F7 48113').map(e => e.documentId),
+    ['hist-acucar']
+  );
+  assert.deepEqual(
+    filterProductQueueHistory(queue, '2769').map(e => e.documentId),
+    ['hist-batata']
+  );
+
+  // Busca sem resultados retorna lista vazia
+  assert.equal(filterProductQueueHistory(queue, 'inexistente-99999').length, 0);
+
+  // filterPrintHistory também suporta acento e F7 com zeros à esquerda
+  const printRes = filterPrintHistory(
+    [
+      {
+        id: 'p1',
+        timestamp: Date.now(),
+        formattedDate: '02/12/2026 10:00',
+        productName: 'CAFÉ 3 CORAÇÕES',
+        f7: '006055',
+        paper: 'A6',
+        formatLabel: 'A6',
+        copies: 2,
+        status: 'confirmed',
+      },
+    ],
+    { period: 'all', query: 'cafe 6055' }
+  );
+  assert.equal(printRes.length, 1);
+
+  // PrintHistoryModal renderiza a barra de pesquisa na aba Fila de Produtos e exibe os cartazes
+  const modalHtml = renderToStaticMarkup(
+    <PrintHistoryModal isOpen={true} onClose={() => {}} />
+  );
+  assert.match(modalHtml, /id="history-product-search"/);
+  assert.match(modalHtml, /Pesquisar na fila por nome do produto ou código F7/);
+  assert.match(modalHtml, /CAFÉ 3 CORAÇÕES/);
+  assert.match(modalHtml, /48113/);
+
+  clearProductQueueHistory();
+});
+
+test('Edição em lote: atalhos globais ↑/↓ alternam Nome, Complemento e Preço com foco travado apenas durante o lote', async () => {
+  const {
+    resolveBatchFieldTarget,
+    resolveNextBatchField,
+    getBatchFieldArrowDirection,
+  } = await import('../src/features/cartazes/keyboard');
+  const { ShortcutsModal } = await import('../src/components/common/ShortcutsModal');
+
+  const allAvailable = { name: true, complement: true, price: true };
+
+  // Ciclo circular para baixo e para cima
+  assert.equal(resolveNextBatchField('name', 'next', allAvailable), 'complement');
+  assert.equal(resolveNextBatchField('complement', 'next', allAvailable), 'price');
+  assert.equal(resolveNextBatchField('price', 'next', allAvailable), 'name');
+  assert.equal(resolveNextBatchField('name', 'prev', allAvailable), 'price');
+  assert.equal(resolveNextBatchField('price', 'prev', allAvailable), 'complement');
+  assert.equal(resolveNextBatchField('complement', 'prev', allAvailable), 'name');
+
+  // Quando PSD desabilita Complemento (ou Nome), pula automaticamente o campo indisponível
+  const noComplement = { name: true, complement: false, price: true };
+  assert.equal(resolveNextBatchField('name', 'next', noComplement), 'price');
+  assert.equal(resolveNextBatchField('price', 'prev', noComplement), 'name');
+  assert.equal(resolveBatchFieldTarget(noComplement, 'complement'), 'name');
+
+  const onlyPrice = { name: false, complement: false, price: true };
+  assert.equal(resolveBatchFieldTarget(onlyPrice, 'name'), 'price');
+  assert.equal(resolveNextBatchField('price', 'next', onlyPrice), 'price');
+  assert.equal(resolveNextBatchField(null, 'next', onlyPrice, 'name'), 'price');
+
+  const baseCtx = {
+    isBatchActive: true,
+    isEditorSection: true,
+    isSurgicalOpen: false,
+    hasModalOpen: false,
+    focusedField: 'name' as const,
+    hasCanvasSelection: false,
+    isOtherTextFieldFocused: false,
+  };
+  const keyEvent = (
+    key: string,
+    mods?: Partial<{ altKey: boolean; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }>
+  ) => ({
+    key,
+    altKey: Boolean(mods?.altKey),
+    ctrlKey: Boolean(mods?.ctrlKey),
+    metaKey: Boolean(mods?.metaKey),
+    shiftKey: Boolean(mods?.shiftKey),
+  });
+
+  // Setas Cima/Baixo ativas no lote; Esquerda/Direita permanecem livres no texto
+  assert.equal(getBatchFieldArrowDirection(keyEvent('ArrowDown'), baseCtx), 'next');
+  assert.equal(getBatchFieldArrowDirection(keyEvent('ArrowUp'), baseCtx), 'prev');
+  assert.equal(getBatchFieldArrowDirection(keyEvent('ArrowLeft'), baseCtx), null);
+  assert.equal(getBatchFieldArrowDirection(keyEvent('ArrowRight'), baseCtx), null);
+
+  // Modificadores (Alt+Arrow, Ctrl+Arrow, Shift+Arrow) não disparam troca de campo
+  assert.equal(getBatchFieldArrowDirection(keyEvent('ArrowDown', { altKey: true }), baseCtx), null);
+  assert.equal(getBatchFieldArrowDirection(keyEvent('ArrowUp', { shiftKey: true }), baseCtx), null);
+  assert.equal(getBatchFieldArrowDirection(keyEvent('ArrowDown', { ctrlKey: true }), baseCtx), null);
+
+  // Desativado fora da edição em lote, fora da aba editor, com modal aberto ou editor cirúrgico aberto
+  assert.equal(getBatchFieldArrowDirection(keyEvent('ArrowDown'), { ...baseCtx, isBatchActive: false }), null);
+  assert.equal(getBatchFieldArrowDirection(keyEvent('ArrowDown'), { ...baseCtx, isEditorSection: false }), null);
+  assert.equal(getBatchFieldArrowDirection(keyEvent('ArrowDown'), { ...baseCtx, hasModalOpen: true }), null);
+  assert.equal(getBatchFieldArrowDirection(keyEvent('ArrowDown'), { ...baseCtx, isSurgicalOpen: true }), null);
+
+  // Sem foco em um dos 3 campos: respeita camada selecionada no canvas ou outro input focado, mas puxa o foco quando neutro
+  assert.equal(
+    getBatchFieldArrowDirection(keyEvent('ArrowDown'), {
+      ...baseCtx,
+      focusedField: null,
+      hasCanvasSelection: true,
+    }),
+    null
+  );
+  assert.equal(
+    getBatchFieldArrowDirection(keyEvent('ArrowDown'), {
+      ...baseCtx,
+      focusedField: null,
+      isOtherTextFieldFocused: true,
+    }),
+    null
+  );
+  assert.equal(
+    getBatchFieldArrowDirection(keyEvent('ArrowDown'), {
+      ...baseCtx,
+      focusedField: null,
+      hasCanvasSelection: false,
+      isOtherTextFieldFocused: false,
+    }),
+    'next'
+  );
+
+  // ShortcutsModal documenta o atalho de edição em lote
+  const shortcutsHtml = renderToStaticMarkup(
+    <ShortcutsModal isOpen={true} onClose={() => {}} />
+  );
+  assert.match(shortcutsHtml, /Na edição em lote, alternar entre Nome, Complemento e Preço com foco travado/);
+
+  // App.tsx integra refs, atributos data-batch-field, badge visual e handler de teclado
+  const appSource = readFileSync('src/App.tsx', 'utf-8');
+  assert.match(appSource, /data-batch-field="name"/);
+  assert.match(appSource, /data-batch-field="complement"/);
+  assert.match(appSource, /data-batch-field="price"/);
+  assert.match(appSource, /sk-batch-kbd-badge/);
+  assert.match(appSource, /getBatchFieldArrowDirection/);
+  assert.match(appSource, /resolveNextBatchField/);
+});
+
+test('Menu lateral: atalhos F1 a F6 alternam entre as abas do programa sem conflitar com modificadores do sistema', async () => {
+  const { SECTION_SHORTCUTS, getSectionShortcutTarget } = await import(
+    '../src/features/cartazes/keyboard'
+  );
+  const { ShortcutsModal } = await import('../src/components/common/ShortcutsModal');
+
+  const ev = (
+    key: string,
+    mods?: Partial<{ altKey: boolean; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }>
+  ) => ({
+    key,
+    altKey: Boolean(mods?.altKey),
+    ctrlKey: Boolean(mods?.ctrlKey),
+    metaKey: Boolean(mods?.metaKey),
+    shiftKey: Boolean(mods?.shiftKey),
+  });
+
+  // F1..F6 mapeados na ordem exata do menu lateral
+  assert.deepEqual(
+    SECTION_SHORTCUTS.map(s => `${s.key}:${s.section}`),
+    [
+      'F1:editor',
+      'F2:library',
+      'F3:import',
+      'F4:offers',
+      'F5:scantech',
+      'F6:conductor',
+    ]
+  );
+
+  assert.equal(getSectionShortcutTarget(ev('F1'))?.section, 'editor');
+  assert.equal(getSectionShortcutTarget(ev('F2'))?.section, 'library');
+  assert.equal(getSectionShortcutTarget(ev('F3'))?.section, 'import');
+  assert.equal(getSectionShortcutTarget(ev('F4'))?.section, 'offers');
+  assert.equal(getSectionShortcutTarget(ev('F5'))?.section, 'scantech');
+  assert.equal(getSectionShortcutTarget(ev('F6'))?.section, 'conductor');
+
+  // Abas dependentes da biblioteca pedem refresh quando ainda não carregada
+  assert.equal(getSectionShortcutTarget(ev('F2'))?.needsLibraryRefresh, true);
+  assert.equal(getSectionShortcutTarget(ev('F4'))?.needsLibraryRefresh, true);
+  assert.equal(getSectionShortcutTarget(ev('F5'))?.needsLibraryRefresh, true);
+  assert.equal(getSectionShortcutTarget(ev('F6'))?.needsLibraryRefresh, true);
+
+  // Não interfere com Alt+F4, Ctrl+F5, Shift+F3 ou F7+
+  assert.equal(getSectionShortcutTarget(ev('F4', { altKey: true })), null);
+  assert.equal(getSectionShortcutTarget(ev('F5', { ctrlKey: true })), null);
+  assert.equal(getSectionShortcutTarget(ev('F3', { shiftKey: true })), null);
+  assert.equal(getSectionShortcutTarget(ev('F1', { metaKey: true })), null);
+  assert.equal(getSectionShortcutTarget(ev('F7')), null);
+  assert.equal(getSectionShortcutTarget(ev('F12')), null);
+
+  // ShortcutsModal exibe a seção Navegação (Menu Lateral) com F1..F6
+  const shortcutsHtml = renderToStaticMarkup(
+    <ShortcutsModal isOpen={true} onClose={() => {}} />
+  );
+  assert.match(shortcutsHtml, /Navegação \(Menu Lateral\)/);
+  assert.match(shortcutsHtml, /Abrir Editor de Cartazes/);
+  assert.match(shortcutsHtml, /Abrir Meus Cartazes/);
+  assert.match(shortcutsHtml, /Abrir Condutor de Impressão/);
+
+  // App.tsx exibe os indicadores F1..F6 e conecta o handler global
+  const appSource = readFileSync('src/App.tsx', 'utf-8');
+  assert.match(appSource, /getSectionShortcutTarget/);
+  for (const key of ['F1', 'F2', 'F3', 'F4', 'F5', 'F6']) {
+    assert.match(appSource, new RegExp(`aria-keyshortcuts="${key}"`));
+    assert.match(appSource, new RegExp(`<kbd className="sk-sidebar-kbd">${key}</kbd>`));
+  }
+});
+
 
 
 

@@ -196,16 +196,131 @@ export function filterPrintHistory(
       if (item.paper !== filters.format) return false;
     }
 
-    // 3. Filtro por descrição ou F7
+    // 3. Filtro por nome do produto ou código F7 (sem diferenciar acentos, com suporte a múltiplos termos e zeros à esquerda)
     if (filters.query && filters.query.trim()) {
-      const q = filters.query.trim().toLowerCase();
-      const matchName = item.productName.toLowerCase().includes(q);
-      const matchF7 = Boolean(item.f7 && item.f7.toLowerCase().includes(q));
-      if (!matchName && !matchF7) return false;
+      return matchesHistorySearch(
+        {
+          productName: item.productName,
+          f7: item.f7,
+          sourcePath: item.sourcePath,
+        },
+        filters.query
+      );
     }
 
     return true;
   });
+}
+
+function normalizeHistorySearchText(value?: string | null): string {
+  if (!value) return '';
+  return value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function stripLeadingZerosDigits(value: string): string {
+  const digits = value.replace(/\D/g, '');
+  if (!digits) return '';
+  return digits.replace(/^0+/, '') || '0';
+}
+
+function matchesF7Token(entryF7: string | null | undefined, rawToken: string): 'exact' | 'partial' | null {
+  if (!entryF7) return null;
+  const cleanEntry = entryF7.trim().toLowerCase();
+  const token = rawToken.replace(/^f7[:\-\s]*/i, '').trim().toLowerCase();
+  if (!token) return null;
+
+  if (cleanEntry === token) return 'exact';
+  const entryNum = stripLeadingZerosDigits(cleanEntry);
+  const tokenNum = stripLeadingZerosDigits(token);
+  const tokenIsDigitsOnly = /^\d+$/.test(token);
+
+  if (tokenIsDigitsOnly && entryNum && tokenNum) {
+    if (entryNum === tokenNum) return 'exact';
+    if (cleanEntry.includes(token) || entryNum.includes(tokenNum)) return 'partial';
+  }
+  if (cleanEntry.includes(token)) return 'partial';
+  return null;
+}
+
+function scoreHistorySearchMatch(
+  fields: {
+    productName?: string | null;
+    complement?: string | null;
+    category?: string | null;
+    unit?: string | null;
+    f7?: string | null;
+    sourcePsdName?: string | null;
+    sourcePath?: string | null;
+  },
+  query?: string
+): number {
+  const normalizedQuery = normalizeHistorySearchText(query);
+  if (!normalizedQuery) return 1;
+
+  // Permite buscas do tipo "f7 6055" ou "f7:6055" tratando o prefixo "f7" como indicador de código
+  const cleanedQuery = normalizedQuery.replace(/^f7[:\-\s]+(?=\d)/i, '');
+  const tokens = cleanedQuery.split(' ').filter(Boolean);
+  if (tokens.length === 0) return 1;
+
+  const normName = normalizeHistorySearchText(fields.productName);
+  const normComplement = normalizeHistorySearchText(fields.complement);
+  const normCategory = normalizeHistorySearchText(fields.category);
+  const normUnit = normalizeHistorySearchText(fields.unit);
+  const normF7 = normalizeHistorySearchText(fields.f7);
+  const normPsd = normalizeHistorySearchText(fields.sourcePsdName);
+  const normPath = normalizeHistorySearchText(fields.sourcePath);
+
+  const primaryHaystack = [normName, normComplement, normCategory, normUnit, normF7]
+    .filter(Boolean)
+    .join(' ');
+  const fullHaystack = [primaryHaystack, normPsd, normPath].filter(Boolean).join(' ');
+
+  let score = 0;
+  for (const token of tokens) {
+    const f7Match = matchesF7Token(fields.f7, token);
+    if (f7Match === 'exact') {
+      score += 120;
+      continue;
+    }
+    if (normName.startsWith(token)) {
+      score += 80;
+      continue;
+    }
+    if (normName.includes(token)) {
+      score += 60;
+      continue;
+    }
+    if (f7Match === 'partial') {
+      score += 55;
+      continue;
+    }
+    if (primaryHaystack.includes(token)) {
+      score += 40;
+      continue;
+    }
+    if (fullHaystack.includes(token)) {
+      score += 20;
+      continue;
+    }
+    return 0;
+  }
+
+  if (normName === cleanedQuery) score += 100;
+  else if (normName.startsWith(cleanedQuery)) score += 45;
+
+  return score;
+}
+
+function matchesHistorySearch(
+  fields: Parameters<typeof scoreHistorySearchMatch>[0],
+  query?: string
+): boolean {
+  return scoreHistorySearchMatch(fields, query) > 0;
 }
 
 // ============================================================================
@@ -364,21 +479,30 @@ export function filterProductQueueHistory(
   entries: ProductQueueHistoryEntry[],
   query?: string
 ): ProductQueueHistoryEntry[] {
-  const q = (query || '').trim().toLowerCase();
-  if (!q) return entries;
-  return entries.filter(entry => {
-    const haystack = [
-      entry.productName,
-      entry.complement,
-      entry.category,
-      entry.f7,
-      entry.sourcePsdName,
-      entry.sourcePath,
-    ]
-      .filter(Boolean)
-      .join(' ')
-      .toLowerCase();
-    return haystack.includes(q);
-  });
+  const normalizedQuery = normalizeHistorySearchText(query);
+  if (!normalizedQuery) return entries;
+
+  const scored: Array<{ entry: ProductQueueHistoryEntry; score: number; index: number }> = [];
+  for (let index = 0; index < entries.length; index++) {
+    const entry = entries[index];
+    const score = scoreHistorySearchMatch(
+      {
+        productName: entry.productName,
+        complement: entry.complement,
+        category: entry.category,
+        unit: entry.unit,
+        f7: entry.f7,
+        sourcePsdName: entry.sourcePsdName,
+        sourcePath: entry.sourcePath,
+      },
+      normalizedQuery
+    );
+    if (score > 0) {
+      scored.push({ entry, score, index });
+    }
+  }
+
+  scored.sort((a, b) => (b.score !== a.score ? b.score - a.score : a.index - b.index));
+  return scored.map(item => item.entry);
 }
 

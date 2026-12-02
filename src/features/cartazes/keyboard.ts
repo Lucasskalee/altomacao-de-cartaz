@@ -109,3 +109,142 @@ export function buildBatchDeleteConfirmation(
     tone: 'danger',
   };
 }
+
+export type BatchQuickFieldKey = 'name' | 'complement' | 'price';
+
+export const BATCH_QUICK_FIELD_ORDER: readonly BatchQuickFieldKey[] = [
+  'name',
+  'complement',
+  'price',
+] as const;
+
+export type BatchFieldAvailability = Record<BatchQuickFieldKey, boolean>;
+
+/**
+ * Resolves the best enabled field in the batch-edit focus cycle, preferring `preferredField`
+ * when available and falling back in order (`name -> complement -> price`).
+ */
+export function resolveBatchFieldTarget(
+  availability: BatchFieldAvailability,
+  preferredField?: BatchQuickFieldKey | null
+): BatchQuickFieldKey | null {
+  if (preferredField && availability[preferredField]) {
+    return preferredField;
+  }
+  for (const key of BATCH_QUICK_FIELD_ORDER) {
+    if (availability[key]) return key;
+  }
+  return null;
+}
+
+/**
+ * Circularly resolves the next or previous enabled field in `['name', 'complement', 'price']`,
+ * automatically skipping fields disabled by the current PSD layout.
+ */
+export function resolveNextBatchField(
+  currentField: BatchQuickFieldKey | null,
+  direction: 'next' | 'prev',
+  availability: BatchFieldAvailability,
+  fallbackField?: BatchQuickFieldKey | null
+): BatchQuickFieldKey | null {
+  if (!currentField) {
+    return resolveBatchFieldTarget(availability, fallbackField);
+  }
+  const startIndex = BATCH_QUICK_FIELD_ORDER.indexOf(currentField);
+  if (startIndex < 0) {
+    return resolveBatchFieldTarget(availability, fallbackField);
+  }
+  const step = direction === 'next' ? 1 : -1;
+  const total = BATCH_QUICK_FIELD_ORDER.length;
+  for (let offset = 1; offset <= total; offset++) {
+    const idx = (startIndex + step * offset + total) % total;
+    const candidate = BATCH_QUICK_FIELD_ORDER[idx];
+    if (availability[candidate]) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+export type BatchFieldArrowContext = {
+  isBatchActive: boolean;
+  isEditorSection: boolean;
+  isSurgicalOpen: boolean;
+  hasModalOpen: boolean;
+  focusedField: BatchQuickFieldKey | null;
+  hasCanvasSelection: boolean;
+  isOtherTextFieldFocused: boolean;
+};
+
+/**
+ * Determines whether an ArrowUp / ArrowDown keypress should cycle focus across
+ * `Nome`, `Complemento`, and `Preço` during an active batch-edit session.
+ * Left/Right arrows always return null so horizontal text cursor editing stays free.
+ */
+export function getBatchFieldArrowDirection(
+  event: Pick<KeyboardEvent, 'key' | 'altKey' | 'ctrlKey' | 'metaKey' | 'shiftKey'>,
+  context: BatchFieldArrowContext
+): 'next' | 'prev' | null {
+  if (
+    !context.isBatchActive ||
+    !context.isEditorSection ||
+    context.isSurgicalOpen ||
+    context.hasModalOpen
+  ) {
+    return null;
+  }
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
+    return null;
+  }
+  if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') {
+    return null;
+  }
+  if (context.focusedField) {
+    return event.key === 'ArrowDown' ? 'next' : 'prev';
+  }
+  if (context.isOtherTextFieldFocused || context.hasCanvasSelection) {
+    return null;
+  }
+  return event.key === 'ArrowDown' ? 'next' : 'prev';
+}
+
+export type AppSectionId =
+  | 'editor'
+  | 'library'
+  | 'import'
+  | 'offers'
+  | 'scantech'
+  | 'conductor';
+
+export type SectionShortcutKey = 'F1' | 'F2' | 'F3' | 'F4' | 'F5' | 'F6';
+
+export type SectionShortcutConfig = {
+  section: AppSectionId;
+  key: SectionShortcutKey;
+  label: string;
+  needsLibraryRefresh?: boolean;
+};
+
+export const SECTION_SHORTCUTS: readonly SectionShortcutConfig[] = [
+  { section: 'editor', key: 'F1', label: 'Editor de Cartazes' },
+  { section: 'library', key: 'F2', label: 'Meus Cartazes', needsLibraryRefresh: true },
+  { section: 'import', key: 'F3', label: 'Importação de Preços' },
+  { section: 'offers', key: 'F4', label: 'Pastas de Ofertas', needsLibraryRefresh: true },
+  { section: 'scantech', key: 'F5', label: 'Criar Cartaz Scantech', needsLibraryRefresh: true },
+  { section: 'conductor', key: 'F6', label: 'Condutor de Impressão', needsLibraryRefresh: true },
+] as const;
+
+/**
+ * Matches unmodified F1–F6 function keys to their corresponding sidebar navigation section.
+ * Ignores combinations with Alt/Ctrl/Meta/Shift so OS/browser chords like Alt+F4 or Ctrl+F5 remain untouched.
+ */
+export function getSectionShortcutTarget(
+  event: Pick<KeyboardEvent, 'key' | 'altKey' | 'ctrlKey' | 'metaKey' | 'shiftKey'>
+): SectionShortcutConfig | null {
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
+    return null;
+  }
+  const normalized = event.key.toUpperCase();
+  return SECTION_SHORTCUTS.find(item => item.key === normalized) ?? null;
+}
+

@@ -1804,7 +1804,11 @@ header:not(.sk-header){height:78px;padding:0 36px;background:#101b33;color:white
 }
 
 .sk-sidebar.collapsed .sk-sidebar-item {
-  gap: 0;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  padding: 7px 4px 6px;
+  gap: 3px;
 }
 
 .sk-sidebar-item:hover:not(:disabled) {
@@ -1883,6 +1887,61 @@ header:not(.sk-header){height:78px;padding:0 36px;background:#101b33;color:white
 .sk-sidebar-item.active .sk-sidebar-badge {
   background: rgba(255, 255, 255, 0.3);
   color: #ffffff;
+}
+
+.sk-sidebar-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: 0.02em;
+  color: #64748b;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid #1e293b;
+  flex-shrink: 0;
+  transition: color 0.15s ease, background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.sk-sidebar-item:hover:not(:disabled) .sk-sidebar-kbd {
+  color: #cbd5e1;
+  border-color: #334155;
+  background: rgba(30, 41, 59, 0.9);
+}
+
+.sk-sidebar-item.active .sk-sidebar-kbd {
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.2);
+  border-color: rgba(255, 255, 255, 0.32);
+}
+
+.sk-sidebar.collapsed .sk-sidebar-kbd {
+  min-width: auto;
+  height: auto;
+  padding: 1px 4px;
+  font-size: 9px;
+  border-radius: 4px;
+  background: transparent;
+  border-color: transparent;
+  color: #64748b;
+}
+
+.sk-sidebar.collapsed .sk-sidebar-item:hover:not(:disabled) .sk-sidebar-kbd {
+  color: #cbd5e1;
+  background: transparent;
+  border-color: transparent;
+}
+
+.sk-sidebar.collapsed .sk-sidebar-item.active .sk-sidebar-kbd {
+  color: rgba(255, 255, 255, 0.92);
+  background: rgba(255, 255, 255, 0.16);
+  border-color: transparent;
 }
 
 /* Área Central de Conteúdo (Scroll vertical independente e largura invariável durante colapso do sidebar) */
@@ -2042,6 +2101,42 @@ header:not(.sk-header){height:78px;padding:0 36px;background:#101b33;color:white
   background: #2563eb !important;
   color: #ffffff !important;
   box-shadow: 0 4px 12px rgba(37, 99, 235, 0.25) !important;
+}
+
+[data-theme="light"] .sk-sidebar-kbd {
+  color: #64748b;
+  background: #f1f5f9;
+  border-color: #cbd5e1;
+}
+
+[data-theme="light"] .sk-sidebar-item:hover:not(:disabled) .sk-sidebar-kbd {
+  color: #1e293b;
+  background: #e2e8f0;
+  border-color: #94a3b8;
+}
+
+[data-theme="light"] .sk-sidebar-item.active .sk-sidebar-kbd {
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.22);
+  border-color: rgba(255, 255, 255, 0.36);
+}
+
+[data-theme="light"] .sk-sidebar.collapsed .sk-sidebar-kbd {
+  background: transparent;
+  border-color: transparent;
+  color: #64748b;
+}
+
+[data-theme="light"] .sk-sidebar.collapsed .sk-sidebar-item:hover:not(:disabled) .sk-sidebar-kbd {
+  color: #0f172a;
+  background: transparent;
+  border-color: transparent;
+}
+
+[data-theme="light"] .sk-sidebar.collapsed .sk-sidebar-item.active .sk-sidebar-kbd {
+  color: rgba(255, 255, 255, 0.95);
+  background: rgba(255, 255, 255, 0.2);
+  border-color: transparent;
 }
 
 [data-theme="light"] .sk-main-content {
@@ -3400,6 +3495,24 @@ header:not(.sk-header){height:78px;padding:0 36px;background:#101b33;color:white
   color: #475569;
 }
 
+.sk-batch-kbd-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  background: #dbeafe;
+  color: #1e40af;
+  border: 1px solid #93c5fd;
+}
+
+.sk-batch-locked-input:focus {
+  border-color: #2563eb !important;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.22) !important;
+}
+
 .sk-batch-bar-actions {
   display: flex;
   align-items: center;
@@ -3632,6 +3745,17 @@ header:not(.sk-header){height:78px;padding:0 36px;background:#101b33;color:white
 
 [data-theme="dark"] .sk-batch-f7 {
   color: #cbd5e1;
+}
+
+[data-theme="dark"] .sk-batch-kbd-badge {
+  background: rgba(37, 99, 235, 0.28);
+  color: #bfdbfe;
+  border-color: rgba(96, 165, 250, 0.45);
+}
+
+[data-theme="dark"] .sk-batch-locked-input:focus {
+  border-color: #60a5fa !important;
+  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.32) !important;
 }
 
 [data-theme="dark"] .import-table tbody tr.sk-row-selected {
@@ -7671,6 +7795,97 @@ header:not(.sk-header){height:78px;padding:0 36px;background:#101b33;color:white
 
 [data-theme="dark"] .sk-save-history-psd-name {
   color: #94a3b8;
+}
+
+/* Barra de pesquisa aprimorada no Modal de Histórico e Fila de Produtos */
+.sk-history-search-box {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+}
+
+.sk-history-search-icon {
+  position: absolute;
+  left: 11px;
+  color: #64748b;
+  pointer-events: none;
+  flex-shrink: 0;
+}
+
+.sk-history-search-input {
+  width: 100%;
+  padding-left: 34px !important;
+  padding-right: 116px !important;
+}
+
+.sk-history-search-input::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.sk-history-search-meta {
+  position: absolute;
+  right: 34px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #1d4ed8;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  border-radius: 5px;
+  padding: 2px 7px;
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.sk-history-search-clear {
+  position: absolute;
+  right: 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: #64748b;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.sk-history-search-clear:hover {
+  background: #e2e8f0;
+  color: #0f172a;
+}
+
+.sk-history-empty p {
+  margin: 0;
+}
+
+.sk-history-empty-reset {
+  margin-top: 10px;
+}
+
+[data-theme="dark"] .sk-history-search-icon {
+  color: #94a3b8;
+}
+
+[data-theme="dark"] .sk-history-search-meta {
+  color: #93c5fd;
+  background: rgba(37, 99, 235, 0.22);
+  border-color: rgba(96, 165, 250, 0.42);
+}
+
+[data-theme="dark"] .sk-history-search-clear {
+  color: #94a3b8;
+}
+
+[data-theme="dark"] .sk-history-search-clear:hover {
+  background: #1e293b;
+  color: #f8fafc;
 }
 
 

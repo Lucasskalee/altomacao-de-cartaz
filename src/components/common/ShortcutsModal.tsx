@@ -7,6 +7,17 @@ type ShortcutGroup = {
 
 const SHORTCUT_GROUPS: ShortcutGroup[] = [
   {
+    title: 'Navegação (Menu Lateral)',
+    items: [
+      { keys: ['F1'], description: 'Abrir Editor de Cartazes' },
+      { keys: ['F2'], description: 'Abrir Meus Cartazes' },
+      { keys: ['F3'], description: 'Abrir Importação de Preços' },
+      { keys: ['F4'], description: 'Abrir Pastas de Ofertas' },
+      { keys: ['F5'], description: 'Abrir Criar Cartaz Scantech' },
+      { keys: ['F6'], description: 'Abrir Condutor de Impressão' },
+    ],
+  },
+  {
     title: 'Editor de Cartazes',
     items: [
       { keys: ['Ctrl', 'K'], description: 'Buscar produto rapidamente na biblioteca pelo nome ou código F7' },
@@ -18,6 +29,7 @@ const SHORTCUT_GROUPS: ShortcutGroup[] = [
       { keys: ['G'], description: 'Ativar ou ocultar a grade de alinhamento na prévia' },
       { keys: ['Alt', '→'], description: 'Salvar e ir para o próximo item na edição em lote' },
       { keys: ['Alt', '←'], description: 'Voltar ao item anterior na edição em lote' },
+      { keys: ['↑', '↓'], description: 'Na edição em lote, alternar entre Nome, Complemento e Preço com foco travado e texto selecionado' },
     ],
   },
   {

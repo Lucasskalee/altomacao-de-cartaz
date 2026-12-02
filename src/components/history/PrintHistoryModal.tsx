@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   clearPrintHistory,
   clearProductQueueHistory,
@@ -7,6 +7,7 @@ import {
   getPrintHistory,
   getProductQueueHistory,
   removeProductQueueEntry,
+  subscribeProductQueue,
   updatePrintHistoryStatus,
 } from '../../features/history/service';
 import {
@@ -59,6 +60,9 @@ export function PrintHistoryModal({
   const [query, setQuery] = useState('');
   const [confirmClearPrints, setConfirmClearPrints] = useState(false);
 
+  const productSearchInputRef = useRef<HTMLInputElement | null>(null);
+  const printSearchInputRef = useRef<HTMLInputElement | null>(null);
+
   const refreshAll = () => {
     setProductQueue(getProductQueueHistory());
     setHistory(getPrintHistory());
@@ -69,19 +73,45 @@ export function PrintHistoryModal({
     refreshAll();
     setConfirmClearProducts(false);
     setConfirmClearPrints(false);
+    const unsub = subscribeProductQueue(() => {
+      setProductQueue(getProductQueueHistory());
+    });
+    return () => {
+      unsub();
+    };
   }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    if (activeTab === 'products') {
+      const id = window.requestAnimationFrame(() => {
+        productSearchInputRef.current?.focus();
+      });
+      return () => window.cancelAnimationFrame(id);
+    }
+  }, [isOpen, activeTab]);
 
   useEffect(() => {
     if (!isOpen) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.preventDefault();
+        if (activeTab === 'products' && productQuery.trim()) {
+          setProductQuery('');
+          productSearchInputRef.current?.focus();
+          return;
+        }
+        if (activeTab === 'prints' && query.trim()) {
+          setQuery('');
+          printSearchInputRef.current?.focus();
+          return;
+        }
         onClose();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isOpen, onClose]);
+  }, [isOpen, onClose, activeTab, productQuery, query]);
 
   const filteredProducts = useMemo(
     () => filterProductQueueHistory(productQueue, productQuery),
@@ -182,25 +212,79 @@ export function PrintHistoryModal({
             <div className="sk-history-filters sk-history-filters-single">
               <div>
                 <label htmlFor="history-product-search" className="sk-history-filter-label">
-                  Buscar na fila (produto, F7 ou arquivo PSD):
+                  Pesquisar na fila por nome do produto ou código F7:
                 </label>
-                <input
-                  id="history-product-search"
-                  type="search"
-                  placeholder="Ex: Cerveja, 48113 ou CERVEJA ANTARTICA.psd..."
-                  value={productQuery}
-                  onChange={e => setProductQuery(e.target.value)}
-                  className="editor-input sk-history-input"
-                />
+                <div className="sk-history-search-box">
+                  <svg
+                    className="sk-history-search-icon"
+                    width="15"
+                    height="15"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <circle cx="11" cy="11" r="8" />
+                    <path d="m21 21-4.3-4.3" />
+                  </svg>
+                  <input
+                    ref={productSearchInputRef}
+                    id="history-product-search"
+                    type="search"
+                    placeholder="Digite o nome do produto ou código F7 (ex: Café 3 Corações ou 6055)..."
+                    value={productQuery}
+                    onChange={e => setProductQuery(e.target.value)}
+                    className="editor-input sk-history-input sk-history-search-input"
+                    autoComplete="off"
+                    spellCheck={false}
+                  />
+                  {productQuery.trim() && (
+                    <span className="sk-history-search-meta sk-tabular" aria-live="polite">
+                      {filteredProducts.length}{' '}
+                      {filteredProducts.length === 1 ? 'resultado' : 'resultados'}
+                    </span>
+                  )}
+                  {productQuery && (
+                    <button
+                      type="button"
+                      className="sk-history-search-clear"
+                      onClick={() => {
+                        setProductQuery('');
+                        productSearchInputRef.current?.focus();
+                      }}
+                      aria-label="Limpar pesquisa da fila de produtos"
+                      title="Limpar pesquisa (Esc)"
+                    >
+                      ✕
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
 
             <div className="sk-history-table-wrap">
               {filteredProducts.length === 0 ? (
                 <div className="sk-history-empty">
-                  {productQueue.length === 0
-                    ? 'Nenhum produto na fila ainda. Abra ou edite qualquer cartaz para registrá-lo automaticamente aqui.'
-                    : 'Nenhum produto encontrado na fila para o filtro digitado.'}
+                  <p>
+                    {productQueue.length === 0
+                      ? 'Nenhum produto na fila ainda. Abra ou edite qualquer cartaz para registrá-lo automaticamente aqui.'
+                      : `Nenhum cartaz encontrado para "${productQuery.trim()}".`}
+                  </p>
+                  {productQueue.length > 0 && productQuery.trim() && (
+                    <button
+                      type="button"
+                      className="editor-btn subtle sk-history-empty-reset"
+                      onClick={() => {
+                        setProductQuery('');
+                        productSearchInputRef.current?.focus();
+                      }}
+                    >
+                      Limpar pesquisa
+                    </button>
+                  )}
                 </div>
               ) : (
                 <table className="conductor-table sk-history-table">
@@ -373,14 +457,48 @@ export function PrintHistoryModal({
                 <label htmlFor="history-print-search" className="sk-history-filter-label">
                   Buscar produto / F7:
                 </label>
-                <input
-                  id="history-print-search"
-                  type="search"
-                  placeholder="Ex: Arroz ou 001245..."
-                  value={query}
-                  onChange={e => setQuery(e.target.value)}
-                  className="editor-input sk-history-input"
-                />
+                <div className="sk-history-search-box">
+                  <svg
+                    className="sk-history-search-icon"
+                    width="15"
+                    height="15"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <circle cx="11" cy="11" r="8" />
+                    <path d="m21 21-4.3-4.3" />
+                  </svg>
+                  <input
+                    ref={printSearchInputRef}
+                    id="history-print-search"
+                    type="search"
+                    placeholder="Ex: Arroz ou 001245..."
+                    value={query}
+                    onChange={e => setQuery(e.target.value)}
+                    className="editor-input sk-history-input sk-history-search-input"
+                    autoComplete="off"
+                    spellCheck={false}
+                  />
+                  {query && (
+                    <button
+                      type="button"
+                      className="sk-history-search-clear"
+                      onClick={() => {
+                        setQuery('');
+                        printSearchInputRef.current?.focus();
+                      }}
+                      aria-label="Limpar pesquisa de impressões"
+                      title="Limpar pesquisa (Esc)"
+                    >
+                      ✕
+                    </button>
+                  )}
+                </div>
               </div>
 
               <div>

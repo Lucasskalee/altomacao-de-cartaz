@@ -98,9 +98,15 @@ import {
 } from './features/cartazes/asyncSave';
 import { useMarqueeSelection } from './hooks/useMarqueeSelection';
 import {
+  getBatchFieldArrowDirection,
   getEditorSaveShortcutAction,
+  getSectionShortcutTarget,
   hasActiveModalDialog,
   isOpenReferencePsdShortcut,
+  resolveBatchFieldTarget,
+  resolveNextBatchField,
+  type BatchFieldAvailability,
+  type BatchQuickFieldKey,
 } from './features/cartazes/keyboard';
 import {
   clearDocumentSaveVersions,
@@ -402,6 +408,23 @@ export default function App() {
   const [offerSelectedItemIds, setOfferSelectedItemIds] = useState<Set<string>>(new Set());
   const mainContentRef = useRef<HTMLDivElement | null>(null);
   const quickSearchInputRef = useRef<HTMLInputElement | null>(null);
+  const batchNameInputRef = useRef<HTMLInputElement | null>(null);
+  const batchComplementInputRef = useRef<HTMLInputElement | null>(null);
+  const batchPriceInputRef = useRef<HTMLInputElement | null>(null);
+  const lastBatchFieldRef = useRef<BatchQuickFieldKey>('name');
+  const prevBatchLockStateRef = useRef<{
+    active: boolean;
+    index: number;
+    docId: string;
+    busy: boolean;
+    modalOpen: boolean;
+  }>({
+    active: false,
+    index: -1,
+    docId: '',
+    busy: false,
+    modalOpen: false,
+  });
   const [autoSaveEnabled, setAutoSaveEnabled] = useState<boolean>(() => {
     if (typeof window !== 'undefined') {
       const savedPref = localStorage.getItem('skalee_autosave_enabled');
@@ -799,6 +822,89 @@ export default function App() {
   };
   const hasTextRole = (role: 'category' | 'title' | 'complement' | 'packaging') =>
     Boolean(poster.artwork?.templateParts?.some(part => part.role === role));
+  const batchNameAvailable = !(imported && !hasTextRole('title'));
+  const batchComplementAvailable = !(imported && !hasTextRole('complement'));
+  const hasBatchBlockingModal = Boolean(
+    confirmState ||
+      psdConflictState ||
+      showShortcutsModal ||
+      showCustomModal ||
+      showHistoryModal ||
+      showSaveHistoryPanel ||
+      linkedArtworkEdit ||
+      confirmationModal
+  );
+
+  const getFocusedBatchField = useCallback((el: EventTarget | null): BatchQuickFieldKey | null => {
+    if (!el) return null;
+    if (el === batchNameInputRef.current) return 'name';
+    if (el === batchComplementInputRef.current) return 'complement';
+    if (el === batchPriceInputRef.current) return 'price';
+    return null;
+  }, []);
+
+  const focusBatchField = useCallback(
+    (preferred?: BatchQuickFieldKey | null) => {
+      const availability: BatchFieldAvailability = {
+        name: batchNameAvailable,
+        complement: batchComplementAvailable,
+        price: true,
+      };
+      const targetKey = resolveBatchFieldTarget(availability, preferred ?? lastBatchFieldRef.current);
+      if (!targetKey) return;
+      const targetInput =
+        targetKey === 'name'
+          ? batchNameInputRef.current
+          : targetKey === 'complement'
+            ? batchComplementInputRef.current
+            : batchPriceInputRef.current;
+      if (!targetInput || targetInput.disabled) return;
+      lastBatchFieldRef.current = targetKey;
+      targetInput.focus();
+      targetInput.select();
+    },
+    [batchNameAvailable, batchComplementAvailable]
+  );
+
+  useEffect(() => {
+    const isActive = Boolean(batchEditSession) && section === 'editor' && !isSurgicalOpen;
+    const currentIndex = batchEditSession?.index ?? -1;
+    const currentDocId = editor.document.id;
+    const prev = prevBatchLockStateRef.current;
+
+    const shouldRestoreFocus =
+      isActive &&
+      !busy &&
+      !hasBatchBlockingModal &&
+      (!prev.active ||
+        prev.index !== currentIndex ||
+        prev.docId !== currentDocId ||
+        (prev.busy && !busy) ||
+        (prev.modalOpen && !hasBatchBlockingModal));
+
+    prevBatchLockStateRef.current = {
+      active: isActive,
+      index: currentIndex,
+      docId: currentDocId,
+      busy,
+      modalOpen: hasBatchBlockingModal,
+    };
+
+    if (!shouldRestoreFocus || typeof window === 'undefined') return;
+    const rafId = window.requestAnimationFrame(() => {
+      focusBatchField(lastBatchFieldRef.current);
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [
+    batchEditSession,
+    section,
+    isSurgicalOpen,
+    editor.document.id,
+    busy,
+    hasBatchBlockingModal,
+    focusBatchField,
+  ]);
+
   const invertedLayers = poster.artwork ? hasInvertedPsdPriceParts(poster.artwork) : false;
   const priceWarning = poster.artwork ? (invertedLayers ? 'As camadas de Reais e Centavos estão invertidas nesta arte PSD. Clique em "Corrigir inversão Reais/Centavos" abaixo antes de salvar ou imprimir.' : importedPriceWarning(poster.artwork, poster.price)) : '';
   const resolutionCheck = poster.artwork?.canvas?.width && poster.artwork?.canvas?.height
@@ -1252,7 +1358,8 @@ export default function App() {
         showCustomModal ||
         showHistoryModal ||
         showSaveHistoryPanel ||
-        Boolean(linkedArtworkEdit)
+        Boolean(linkedArtworkEdit) ||
+        Boolean(confirmationModal)
       ) {
         return;
       }
@@ -1269,6 +1376,19 @@ export default function App() {
 
       if (showShortcutsModal) return;
 
+      const sectionShortcut = getSectionShortcutTarget(e);
+      if (sectionShortcut && !isSurgicalOpen && !hasActiveModalDialog()) {
+        e.preventDefault();
+        if (!busy) {
+          setShowFormatMenu(false);
+          setSection(sectionShortcut.section);
+          if (sectionShortcut.needsLibraryRefresh && !data) {
+            run(refresh);
+          }
+        }
+        return;
+      }
+
       if (!isSurgicalOpen && !hasActiveModalDialog() && isOpenReferencePsdShortcut(e, section)) {
         e.preventDefault();
         run(openReferencePsdInEditor);
@@ -1276,6 +1396,49 @@ export default function App() {
       }
 
       if (section === 'editor' && !isSurgicalOpen) {
+        if (batchEditSession) {
+          const focusedBatchField = getFocusedBatchField(target);
+          const batchAvailability: BatchFieldAvailability = {
+            name: batchNameAvailable,
+            complement: batchComplementAvailable,
+            price: true,
+          };
+          const batchArrowDir = getBatchFieldArrowDirection(e, {
+            isBatchActive: true,
+            isEditorSection: true,
+            isSurgicalOpen,
+            hasModalOpen: hasBatchBlockingModal,
+            focusedField: focusedBatchField,
+            hasCanvasSelection: selectedPartKeys.length > 0,
+            isOtherTextFieldFocused: isTextField && !focusedBatchField,
+          });
+          if (batchArrowDir) {
+            e.preventDefault();
+            const nextField = resolveNextBatchField(
+              focusedBatchField,
+              batchArrowDir,
+              batchAvailability,
+              lastBatchFieldRef.current
+            );
+            if (nextField) {
+              focusBatchField(nextField);
+            }
+            return;
+          }
+          if (e.key === 'Tab' && !e.ctrlKey && !e.altKey && !e.metaKey && focusedBatchField) {
+            e.preventDefault();
+            const nextField = resolveNextBatchField(
+              focusedBatchField,
+              e.shiftKey ? 'prev' : 'next',
+              batchAvailability,
+              lastBatchFieldRef.current
+            );
+            if (nextField) {
+              focusBatchField(nextField);
+            }
+            return;
+          }
+        }
         if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k') {
           e.preventDefault();
           quickSearchInputRef.current?.focus();
@@ -1445,8 +1608,14 @@ export default function App() {
     activeTransformParts,
     selectedPart,
     selectedPartKey,
+    selectedPartKeys.length,
     selectedPartAdj,
     batchEditSession,
+    batchNameAvailable,
+    batchComplementAvailable,
+    hasBatchBlockingModal,
+    getFocusedBatchField,
+    focusBatchField,
     priceWarning,
     confirmState,
     psdConflictState,
@@ -1455,9 +1624,12 @@ export default function App() {
     showHistoryModal,
     showSaveHistoryPanel,
     linkedArtworkEdit,
+    confirmationModal,
     editor,
     activeFormat,
     openReferencePsdInEditor,
+    busy,
+    data,
   ]);
 
   const handleExportOrOpenPsd = async (openPhotoshop = false) => {
@@ -1905,7 +2077,8 @@ export default function App() {
             className={`sk-sidebar-item ${section === 'editor' ? 'active' : ''}`}
             disabled={busy}
             onClick={() => setSection('editor')}
-            title="Editor de Cartazes"
+            title="Editor de Cartazes (F1)"
+            aria-keyshortcuts="F1"
           >
             <div className="sk-sidebar-icon">
               <svg viewBox="0 0 20 20" fill="currentColor" width="18" height="18">
@@ -1913,6 +2086,7 @@ export default function App() {
               </svg>
             </div>
             <span className="sk-sidebar-label">Editor de Cartazes</span>
+            <kbd className="sk-sidebar-kbd">F1</kbd>
           </button>
 
           <button
@@ -1920,7 +2094,8 @@ export default function App() {
             className={`sk-sidebar-item ${section === 'library' ? 'active' : ''}`}
             disabled={busy}
             onClick={() => { setSection('library'); if (!data) run(refresh); }}
-            title="Meus Cartazes"
+            title="Meus Cartazes (F2)"
+            aria-keyshortcuts="F2"
           >
             <div className="sk-sidebar-icon">
               <svg viewBox="0 0 20 20" fill="currentColor" width="18" height="18">
@@ -1928,6 +2103,7 @@ export default function App() {
               </svg>
             </div>
             <span className="sk-sidebar-label">Meus Cartazes</span>
+            <kbd className="sk-sidebar-kbd">F2</kbd>
           </button>
 
           <button
@@ -1935,7 +2111,8 @@ export default function App() {
             className={`sk-sidebar-item ${section === 'import' ? 'active' : ''}`}
             disabled={busy}
             onClick={() => setSection('import')}
-            title="Importação de Preços"
+            title="Importação de Preços (F3)"
+            aria-keyshortcuts="F3"
           >
             <div className="sk-sidebar-icon">
               <svg viewBox="0 0 20 20" fill="currentColor" width="18" height="18">
@@ -1943,6 +2120,7 @@ export default function App() {
               </svg>
             </div>
             <span className="sk-sidebar-label">Importação de Preços</span>
+            <kbd className="sk-sidebar-kbd">F3</kbd>
           </button>
 
           <button
@@ -1950,7 +2128,8 @@ export default function App() {
             className={`sk-sidebar-item ${section === 'offers' ? 'active' : ''}`}
             disabled={busy}
             onClick={() => { setSection('offers'); if (!data) run(refresh); }}
-            title="Pastas de Ofertas"
+            title="Pastas de Ofertas (F4)"
+            aria-keyshortcuts="F4"
           >
             <div className="sk-sidebar-icon">
               <svg viewBox="0 0 20 20" fill="currentColor" width="18" height="18">
@@ -1958,6 +2137,7 @@ export default function App() {
               </svg>
             </div>
             <span className="sk-sidebar-label">Pastas de Ofertas</span>
+            <kbd className="sk-sidebar-kbd">F4</kbd>
           </button>
 
           <button
@@ -1965,7 +2145,8 @@ export default function App() {
             className={`sk-sidebar-item ${section === 'scantech' ? 'active' : ''}`}
             disabled={busy}
             onClick={() => { setSection('scantech'); if (!data) run(refresh); }}
-            title="Criar Cartaz Scantech"
+            title="Criar Cartaz Scantech (F5)"
+            aria-keyshortcuts="F5"
           >
             <div className="sk-sidebar-icon">
               <svg viewBox="0 0 20 20" fill="currentColor" width="18" height="18">
@@ -1973,6 +2154,7 @@ export default function App() {
               </svg>
             </div>
             <span className="sk-sidebar-label">Criar Cartaz Scantech</span>
+            <kbd className="sk-sidebar-kbd">F5</kbd>
           </button>
 
           <button
@@ -1980,7 +2162,8 @@ export default function App() {
             className={`sk-sidebar-item ${section === 'conductor' ? 'active' : ''}`}
             disabled={busy}
             onClick={() => { setSection('conductor'); if (!data) run(refresh); }}
-            title="Condutor de Impressão"
+            title="Condutor de Impressão (F6)"
+            aria-keyshortcuts="F6"
           >
             <div className="sk-sidebar-icon">
               <svg viewBox="0 0 20 20" fill="currentColor" width="18" height="18">
@@ -1991,6 +2174,7 @@ export default function App() {
             {conductorQueue.length > 0 && (
               <span className="sk-sidebar-badge">{conductorQueue.length}</span>
             )}
+            <kbd className="sk-sidebar-kbd">F6</kbd>
           </button>
         </nav>
       </aside>
@@ -2022,12 +2206,19 @@ export default function App() {
                   F7 {batchEditSession.items[batchEditSession.index].f7}
                 </span>
               )}
+              <span
+                className="sk-batch-kbd-badge"
+                title="Durante a edição em lote, use ↑ e ↓ para alternar entre Nome, Complemento e Preço com foco travado nos campos"
+              >
+                ↑↓ Campos · Foco travado
+              </span>
             </div>
             <div className="sk-batch-bar-actions">
               <button
                 type="button"
                 className="editor-btn subtle"
                 disabled={batchEditSession.index === 0}
+                onMouseDown={e => e.preventDefault()}
                 onClick={() => run(() => navigateBatchEdit(batchEditSession.index - 1, false))}
                 title="Voltar ao produto anterior (Alt+←)"
               >
@@ -2036,6 +2227,7 @@ export default function App() {
               <button
                 type="button"
                 className="editor-btn subtle"
+                onMouseDown={e => e.preventDefault()}
                 onClick={() => run(() => navigateBatchEdit(batchEditSession.index + 1, false))}
                 title="Ir para o próximo sem salvar alterações"
               >
@@ -2044,6 +2236,7 @@ export default function App() {
               <button
                 type="button"
                 className="editor-btn primary"
+                onMouseDown={e => e.preventDefault()}
                 onClick={() => run(() => navigateBatchEdit(batchEditSession.index + 1, true))}
                 title="Salvar este cartaz e abrir o próximo (Alt+→)"
               >
@@ -2417,10 +2610,15 @@ export default function App() {
               <div className="editor-field">
                 <label>Nome Principal</label>
                 <input
-                  className="editor-input sk-input-strong"
+                  ref={batchNameInputRef}
+                  data-batch-field="name"
+                  className={`editor-input sk-input-strong${batchEditSession ? ' sk-batch-locked-input' : ''}`}
                   disabled={imported && !hasTextRole('title')}
                   value={poster.name}
                   maxLength={100}
+                  onFocus={() => {
+                    lastBatchFieldRef.current = 'name';
+                  }}
                   onChange={e => editor.change('name', e.target.value.toUpperCase())}
                 />
               </div>
@@ -2428,10 +2626,15 @@ export default function App() {
               <div className="editor-field">
                 <label>Complemento / Detalhe</label>
                 <input
-                  className="editor-input"
+                  ref={batchComplementInputRef}
+                  data-batch-field="complement"
+                  className={`editor-input${batchEditSession ? ' sk-batch-locked-input' : ''}`}
                   disabled={imported && !hasTextRole('complement')}
                   value={poster.detail}
                   maxLength={100}
+                  onFocus={() => {
+                    lastBatchFieldRef.current = 'complement';
+                  }}
                   onChange={e => editor.change('complement', e.target.value.toUpperCase())}
                 />
               </div>
@@ -2447,9 +2650,14 @@ export default function App() {
                 <div className="editor-field">
                   <label>Preço (R$)</label>
                   <input
-                    className="editor-input price-input sk-tabular"
+                    ref={batchPriceInputRef}
+                    data-batch-field="price"
+                    className={`editor-input price-input sk-tabular${batchEditSession ? ' sk-batch-locked-input' : ''}`}
                     inputMode="decimal"
                     value={poster.price}
+                    onFocus={() => {
+                      lastBatchFieldRef.current = 'price';
+                    }}
                     onChange={e => editor.change('price', e.target.value)}
                   />
                 </div>

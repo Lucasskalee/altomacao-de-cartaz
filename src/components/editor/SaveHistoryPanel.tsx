@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Cartaz } from '../../features/cartazes/types';
 import { formatCentsBr } from '../../features/cartazes/presentation';
 import {
@@ -111,6 +111,7 @@ export function SaveHistoryPanel({
   const [productQueue, setProductQueue] = useState<ProductQueueHistoryEntry[]>(() =>
     getProductQueueHistory()
   );
+  const queueSearchInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (!isOpen) {
@@ -126,6 +127,11 @@ export function SaveHistoryPanel({
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
+        if (activeTab === 'queue' && queueQuery.trim()) {
+          setQueueQuery('');
+          queueSearchInputRef.current?.focus();
+          return;
+        }
         onClose();
       }
     };
@@ -134,7 +140,7 @@ export function SaveHistoryPanel({
       unsub();
       window.removeEventListener('keydown', onKeyDown, true);
     };
-  }, [isOpen, onClose]);
+  }, [isOpen, onClose, activeTab, queueQuery]);
 
   const currentSignature = useMemo(
     () => computeDocumentVersionSignature(currentDocument),
@@ -295,14 +301,53 @@ export function SaveHistoryPanel({
         {activeTab === 'queue' ? (
           <>
             <div className="sk-save-history-search-wrap">
-              <input
-                type="search"
-                className="editor-input sk-save-history-search-input"
-                placeholder="Buscar na fila (produto, F7 ou nome do PSD)..."
-                value={queueQuery}
-                onChange={e => setQueueQuery(e.target.value)}
-                aria-label="Buscar na fila de produtos"
-              />
+              <div className="sk-history-search-box">
+                <svg
+                  className="sk-history-search-icon"
+                  width="15"
+                  height="15"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <circle cx="11" cy="11" r="8" />
+                  <path d="m21 21-4.3-4.3" />
+                </svg>
+                <input
+                  ref={queueSearchInputRef}
+                  type="search"
+                  className="editor-input sk-save-history-search-input sk-history-search-input"
+                  placeholder="Pesquisar por produto ou código F7..."
+                  value={queueQuery}
+                  onChange={e => setQueueQuery(e.target.value)}
+                  aria-label="Pesquisar na fila de produtos por nome ou código F7"
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+                {queueQuery.trim() && (
+                  <span className="sk-history-search-meta sk-tabular" aria-live="polite">
+                    {filteredQueue.length}
+                  </span>
+                )}
+                {queueQuery && (
+                  <button
+                    type="button"
+                    className="sk-history-search-clear"
+                    onClick={() => {
+                      setQueueQuery('');
+                      queueSearchInputRef.current?.focus();
+                    }}
+                    aria-label="Limpar pesquisa da fila de produtos"
+                    title="Limpar pesquisa (Esc)"
+                  >
+                    ✕
+                  </button>
+                )}
+              </div>
             </div>
 
             <div className="sk-save-history-body">
@@ -316,8 +361,20 @@ export function SaveHistoryPanel({
                   <p className="sk-save-history-empty-desc">
                     {productQueue.length === 0
                       ? 'Sempre que você abrir, criar ou editar qualquer cartaz, ele entra automaticamente nesta fila para acesso rápido.'
-                      : 'Tente limpar a busca para ver todos os produtos adicionados recentemente.'}
+                      : `Nenhum cartaz encontrado para "${queueQuery.trim()}".`}
                   </p>
+                  {productQueue.length > 0 && queueQuery.trim() && (
+                    <button
+                      type="button"
+                      className="editor-btn subtle sk-history-empty-reset"
+                      onClick={() => {
+                        setQueueQuery('');
+                        queueSearchInputRef.current?.focus();
+                      }}
+                    >
+                      Limpar pesquisa
+                    </button>
+                  )}
                 </div>
               ) : (
                 <ul className="sk-save-history-list" aria-label="Fila de produtos abertos e editados">
