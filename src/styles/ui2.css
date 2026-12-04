@@ -1,0 +1,4671 @@
+/* ==========================================================================
+   SKALEE CARTAZ — UI 2.0 (FOLHA ISOLADA)
+   Escopo atual:
+   - Fase 1 + 1.1: Tokens (--sk-ui2-*), Header (73px) e Sidebar Interativa
+   - Fase 2 + 2.1: Componentes Compartilhados (Botões, Inputs, Numéricos, Selects,
+                   Checkboxes, Badges, Alertas, Tooltips, Modais e Estados)
+   - Fase 3: Editor de Cartazes (F1 — Chrome da Barra de Documento, Busca Ctrl+K,
+             Painéis do Formulário, Seletor de Modelo, Caixa Fechada, Impressão,
+             Toolbar do Canvas e Drawer SaveHistoryPanel Alt+H)
+   - Fase 4: Biblioteca Meus Cartazes (F2 — Chrome de Cabeçalho, Sidebar de Pastas,
+             Filtros, Cards, Tabela, Batch Dock) e Chrome dos Modais PSD (sem tocar
+             miniaturas, .sk-lib-card-thumb*, .sk-lib-table-thumb-* ou .psd-workspace*)
+   - Fase 5: Condutor de Impressão (F6 — Cabeçalho, Estado Vazio Light/Dark, Toolbar,
+             Tabela/Grade, Metadados Laterais e Controles — sem tocar .conductor-thumb-wrap*,
+             .conductor-card-preview*, .conductor-side-panel .paper-wrap/.poster ou Prévia Ampliada)
+   - Fase 6: Importação de Preços (F3 — Cabeçalho, Área de Importação/Opções, Estado Vazio,
+             KPIs, Avisos/Erros, Filtros, Seleção, Tabela DBF, Paginação, Histórico e Modal)
+   - Fase 7: Pastas de Ofertas (F4 — Chrome de Cabeçalho, Sidebar de Campanhas, KPIs,
+             Estágios de Produção, Barra de Lote, Tabela, Gavetas, Chrome da Prévia Lateral,
+             Dock Flutuante e Modal de Envio ao Condutor — sem tocar .offer-preview-box .paper-wrap,
+             .poster, .imported-poster, canvas ou dimensões reservadas à prévia)
+   - Fase 8: Scantech (F5 — Banner de Status, Sidebar de Campanhas, Formulário de Criação,
+             Cabeçalho, KPIs, Filtros, Tabela, Chrome da Prévia Lateral e Modais Excel/Mapeamento
+             — sem tocar .offers-preview-pane .paper-wrap, .poster, .imported-poster ou canvas)
+   - Fase 9: Editor Cirúrgico (Estúdio Escuro Preservado — Topbar, Controles de Zoom,
+             Sidebar de Camadas, Cards Bloqueados/Editáveis, Inputs, Selects e Rodapé de Ações
+             — sem tocar .sk-surgical-viewport, .sk-surgical-canvas-wrap, .poster ou canvas)
+
+   REGRAS DE ISOLAMENTO:
+   - Encapsulado integralmente em @media screen (zero aplicação em @media print).
+   - Todos os tokens usam prefixo exclusivo --sk-ui2-* (zero alteração em --sk-*).
+   - Todos os seletores são estritamente escopados em html[data-ui="2"].
+   - Nenhum seletor global genérico (*, body, button, input, select, div, span, canvas, img).
+   - Nenhuma referência a .poster, .imported-poster, canvas, miniaturas, molduras ou
+     ancestrais de prévias (descartado .panel.modal por uso na prévia ampliada do Condutor).
+   - Dimensões externas preservadas (acentos de borda via inset box-shadow onde original não tinha borda).
+   ========================================================================== */
+
+@media screen {
+  :root[data-ui="2"] {
+    /* Superfícies neutras (Light) */
+    --sk-ui2-bg-app: #f4f6f9;
+    --sk-ui2-bg-header: #ffffff;
+    --sk-ui2-bg-sidebar: #f8fafc;
+    --sk-ui2-bg-surface: #ffffff;
+    --sk-ui2-bg-control: #f8fafc;
+    --sk-ui2-bg-control-hover: #eef2f7;
+    --sk-ui2-bg-subtle: #f1f5f9;
+    --sk-ui2-bg-input: #ffffff;
+    --sk-ui2-bg-input-disabled: #f1f5f9;
+    --sk-ui2-bg-backdrop: rgba(15, 23, 42, 0.48);
+
+    /* Bordas discretas (Light) */
+    --sk-ui2-border-subtle: #e5e9f0;
+    --sk-ui2-border-default: #d4dbe6;
+    --sk-ui2-border-strong: #b8c4d6;
+
+    /* Tipografia (Light) */
+    --sk-ui2-text-primary: #0f172a;
+    --sk-ui2-text-secondary: #475569;
+    --sk-ui2-text-muted: #64748b;
+
+    /* Identidade Azul Cobalto & Secundário (Light) */
+    --sk-ui2-cobalt: #1d4ed8;
+    --sk-ui2-cobalt-hover: #1e40af;
+    --sk-ui2-cobalt-soft: #eff4ff;
+    --sk-ui2-cobalt-border: #bfdbfe;
+    --sk-ui2-cobalt-text: #1d4ed8;
+    --sk-ui2-secondary-bg: #1e293b;
+    --sk-ui2-secondary-hover: #0f172a;
+
+    /* Semântica (Light) */
+    --sk-ui2-success-solid: #15803d;
+    --sk-ui2-success-bg: #f0fdf4;
+    --sk-ui2-success-border: #bbf7d0;
+    --sk-ui2-success-text: #15803d;
+    --sk-ui2-gold-solid: #a16207;
+    --sk-ui2-gold-bg: #fefce8;
+    --sk-ui2-gold-border: #fde047;
+    --sk-ui2-gold-text: #854d0e;
+    --sk-ui2-danger: #dc2626;
+    --sk-ui2-danger-hover: #b91c1c;
+    --sk-ui2-danger-bg: #fef2f2;
+    --sk-ui2-danger-border: #fecaca;
+    --sk-ui2-danger-text: #b91c1c;
+    --sk-ui2-warning: #d97706;
+    --sk-ui2-warning-hover: #b45309;
+    --sk-ui2-warning-bg: #fffbeb;
+    --sk-ui2-warning-border: #fde68a;
+    --sk-ui2-warning-text: #92400e;
+    --sk-ui2-info-bg: #eff4ff;
+    --sk-ui2-info-border: #bfdbfe;
+    --sk-ui2-info-text: #1e40af;
+    --sk-ui2-badge-alert-bg: #dc2626;
+
+    /* Tooltip e Seleção (Light) */
+    --sk-ui2-tooltip-bg: #0f172a;
+    --sk-ui2-tooltip-border: #334155;
+    --sk-ui2-tooltip-text: #f8fafc;
+    --sk-ui2-selected-bg: #eff4ff;
+    --sk-ui2-selected-border: #93c5fd;
+
+    /* Geometria e elevação contidas */
+    --sk-ui2-header-height: 73px;
+    --sk-ui2-radius-sm: 4px;
+    --sk-ui2-radius-md: 6px;
+    --sk-ui2-radius-lg: 8px;
+    --sk-ui2-shadow-popover: 0 8px 20px rgba(15, 23, 42, 0.10);
+    --sk-ui2-shadow-sidebar: 4px 0 14px rgba(15, 23, 42, 0.08);
+    --sk-ui2-shadow-modal: 0 16px 36px rgba(15, 23, 42, 0.16);
+    --sk-ui2-focus-ring: 0 0 0 2px rgba(29, 78, 216, 0.28);
+  }
+
+  :root[data-ui="2"][data-theme="dark"] {
+    /* Superfícies neutras (Dark) */
+    --sk-ui2-bg-app: #0b0f17;
+    --sk-ui2-bg-header: #111622;
+    --sk-ui2-bg-sidebar: #0e131e;
+    --sk-ui2-bg-surface: #141b28;
+    --sk-ui2-bg-control: #172030;
+    --sk-ui2-bg-control-hover: #1f2a3d;
+    --sk-ui2-bg-subtle: #182233;
+    --sk-ui2-bg-input: #0f1521;
+    --sk-ui2-bg-input-disabled: #121926;
+    --sk-ui2-bg-backdrop: rgba(2, 6, 15, 0.72);
+
+    /* Bordas discretas (Dark) */
+    --sk-ui2-border-subtle: #1e2738;
+    --sk-ui2-border-default: #2a364d;
+    --sk-ui2-border-strong: #3b4b68;
+
+    /* Tipografia (Dark) */
+    --sk-ui2-text-primary: #eef2f8;
+    --sk-ui2-text-secondary: #9aa7bc;
+    --sk-ui2-text-muted: #6e7d96;
+
+    /* Identidade Azul Cobalto & Secundário (Dark) */
+    --sk-ui2-cobalt: #2563eb;
+    --sk-ui2-cobalt-hover: #3b82f6;
+    --sk-ui2-cobalt-soft: rgba(59, 130, 246, 0.14);
+    --sk-ui2-cobalt-border: rgba(59, 130, 246, 0.35);
+    --sk-ui2-cobalt-text: #93c5fd;
+    --sk-ui2-secondary-bg: #243147;
+    --sk-ui2-secondary-hover: #2f3f5c;
+
+    /* Semântica (Dark) */
+    --sk-ui2-success-solid: #059669;
+    --sk-ui2-success-bg: rgba(34, 197, 94, 0.12);
+    --sk-ui2-success-border: rgba(34, 197, 94, 0.30);
+    --sk-ui2-success-text: #4ade80;
+    --sk-ui2-gold-solid: #ca8a04;
+    --sk-ui2-gold-bg: rgba(234, 179, 8, 0.12);
+    --sk-ui2-gold-border: rgba(250, 204, 21, 0.32);
+    --sk-ui2-gold-text: #fde047;
+    --sk-ui2-danger: #dc2626;
+    --sk-ui2-danger-hover: #ef4444;
+    --sk-ui2-danger-bg: rgba(239, 68, 68, 0.12);
+    --sk-ui2-danger-border: rgba(239, 68, 68, 0.34);
+    --sk-ui2-danger-text: #fca5a5;
+    --sk-ui2-warning: #d97706;
+    --sk-ui2-warning-hover: #f59e0b;
+    --sk-ui2-warning-bg: rgba(245, 158, 11, 0.12);
+    --sk-ui2-warning-border: rgba(245, 158, 11, 0.32);
+    --sk-ui2-warning-text: #fcd34d;
+    --sk-ui2-info-bg: rgba(59, 130, 246, 0.12);
+    --sk-ui2-info-border: rgba(59, 130, 246, 0.32);
+    --sk-ui2-info-text: #93c5fd;
+    --sk-ui2-badge-alert-bg: #dc2626;
+
+    /* Tooltip e Seleção (Dark) */
+    --sk-ui2-tooltip-bg: #1e293b;
+    --sk-ui2-tooltip-border: #3b4b68;
+    --sk-ui2-tooltip-text: #f8fafc;
+    --sk-ui2-selected-bg: rgba(59, 130, 246, 0.16);
+    --sk-ui2-selected-border: rgba(59, 130, 246, 0.45);
+
+    /* Elevação calibrada para modo escuro */
+    --sk-ui2-shadow-popover: 0 10px 24px rgba(0, 0, 0, 0.45);
+    --sk-ui2-shadow-sidebar: 4px 0 18px rgba(0, 0, 0, 0.32);
+    --sk-ui2-shadow-modal: 0 20px 44px rgba(0, 0, 0, 0.55);
+    --sk-ui2-focus-ring: 0 0 0 2px rgba(59, 130, 246, 0.38);
+  }
+
+  /* ==========================================================================
+     1. FASE 1 — HEADER (BARRA SUPERIOR COMPACTA DE ALTA DENSIDADE)
+     ========================================================================== */
+
+  html[data-ui="2"] header.sk-header {
+    min-height: var(--sk-ui2-header-height);
+    height: var(--sk-ui2-header-height);
+    padding: 0 18px;
+    background: var(--sk-ui2-bg-header) !important;
+    color: var(--sk-ui2-text-primary) !important;
+    border-bottom: 1px solid var(--sk-ui2-border-subtle) !important;
+    box-shadow: none;
+    flex-wrap: nowrap;
+    gap: 12px;
+  }
+
+  html[data-ui="2"] header.sk-header .brand {
+    gap: 10px;
+  }
+
+  html[data-ui="2"] header.sk-header .brand-logo {
+    width: 34px;
+    height: 34px;
+    border-radius: var(--sk-ui2-radius-md);
+    border: 1px solid var(--sk-ui2-border-subtle);
+    box-shadow: none;
+  }
+
+  html[data-ui="2"] header.sk-header .brand strong {
+    font-size: 15px;
+    font-weight: 700;
+    color: var(--sk-ui2-text-primary) !important;
+    letter-spacing: -0.015em;
+    line-height: 1.2;
+  }
+
+  html[data-ui="2"] header.sk-header .brand small {
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--sk-ui2-text-muted) !important;
+    margin-top: 1px;
+    line-height: 1.2;
+  }
+
+  html[data-ui="2"] header.sk-header .sk-header-tools {
+    gap: 6px;
+    flex-wrap: nowrap;
+  }
+
+  html[data-ui="2"] header.sk-header .sk-format-btn {
+    height: 32px;
+    padding: 0 10px;
+    background: var(--sk-ui2-bg-control);
+    border: 1px solid var(--sk-ui2-border-default);
+    border-radius: var(--sk-ui2-radius-md);
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--sk-ui2-text-primary);
+    gap: 6px;
+    transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+  }
+
+  html[data-ui="2"] header.sk-header .sk-format-btn:hover {
+    background: var(--sk-ui2-bg-control-hover);
+    border-color: var(--sk-ui2-border-strong);
+    color: var(--sk-ui2-text-primary);
+    filter: none;
+  }
+
+  html[data-ui="2"] header.sk-header .sk-format-btn:focus-visible {
+    outline: none;
+    box-shadow: var(--sk-ui2-focus-ring);
+    border-color: var(--sk-ui2-cobalt);
+  }
+
+  html[data-ui="2"] header.sk-header .sk-format-sheet-tag {
+    color: var(--sk-ui2-success-text);
+    font-weight: 600;
+    font-size: 11px;
+  }
+
+  html[data-ui="2"] header.sk-header .sk-format-caret {
+    font-size: 10px;
+    color: var(--sk-ui2-text-muted);
+    opacity: 0.85;
+    margin-left: 2px;
+  }
+
+  html[data-ui="2"] header.sk-header .editor-btn.subtle {
+    height: 32px;
+    padding: 0 11px;
+    background: var(--sk-ui2-bg-control) !important;
+    border: 1px solid var(--sk-ui2-border-default) !important;
+    border-radius: var(--sk-ui2-radius-md);
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--sk-ui2-text-secondary) !important;
+    box-shadow: none;
+    transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+  }
+
+  html[data-ui="2"] header.sk-header .editor-btn.subtle:hover:not(:disabled) {
+    background: var(--sk-ui2-bg-control-hover) !important;
+    border-color: var(--sk-ui2-border-strong) !important;
+    color: var(--sk-ui2-text-primary) !important;
+    filter: none;
+  }
+
+  html[data-ui="2"] header.sk-header .editor-btn.subtle:focus-visible {
+    outline: none;
+    box-shadow: var(--sk-ui2-focus-ring);
+    border-color: var(--sk-ui2-cobalt) !important;
+  }
+
+  html[data-ui="2"] header.sk-header .sk-theme-btn {
+    height: 32px;
+    padding: 0 11px;
+    background: var(--sk-ui2-bg-control);
+    border: 1px solid var(--sk-ui2-border-default);
+    border-radius: var(--sk-ui2-radius-md);
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--sk-ui2-text-primary);
+    box-shadow: none;
+    transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+  }
+
+  html[data-ui="2"] header.sk-header .sk-theme-btn:hover {
+    background: var(--sk-ui2-bg-control-hover);
+    border-color: var(--sk-ui2-border-strong);
+    color: var(--sk-ui2-text-primary);
+    filter: none;
+  }
+
+  html[data-ui="2"] header.sk-header .sk-theme-btn:focus-visible {
+    outline: none;
+    box-shadow: var(--sk-ui2-focus-ring);
+    border-color: var(--sk-ui2-cobalt);
+  }
+
+  /* Dropdown do seletor de formatos */
+  html[data-ui="2"] header.sk-header .sk-format-dropdown {
+    top: calc(100% + 6px);
+    width: 336px;
+    background: var(--sk-ui2-bg-surface);
+    border: 1px solid var(--sk-ui2-border-default);
+    border-radius: var(--sk-ui2-radius-lg);
+    box-shadow: var(--sk-ui2-shadow-popover);
+    padding: 6px;
+    gap: 2px;
+  }
+
+  html[data-ui="2"] header.sk-header .sk-format-dropdown-heading {
+    font-size: 10px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--sk-ui2-text-muted);
+    padding: 6px 8px 4px;
+  }
+
+  html[data-ui="2"] header.sk-header .sk-format-option {
+    padding: 8px 10px;
+    border-radius: var(--sk-ui2-radius-md);
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--sk-ui2-text-primary);
+    background: transparent;
+    border: none;
+    box-shadow: none;
+    transition: background-color 0.1s ease, color 0.1s ease;
+  }
+
+  html[data-ui="2"] header.sk-header .sk-format-option:not(:disabled):hover {
+    background: var(--sk-ui2-bg-control-hover);
+    color: var(--sk-ui2-text-primary);
+    filter: none;
+  }
+
+  html[data-ui="2"] header.sk-header .sk-format-option.active {
+    background: var(--sk-ui2-cobalt-soft);
+    box-shadow: inset 0 0 0 1px var(--sk-ui2-cobalt-border);
+    color: var(--sk-ui2-cobalt-text);
+    font-weight: 600;
+  }
+
+  html[data-ui="2"] header.sk-header .sk-format-option-sub {
+    font-size: 11px;
+    color: var(--sk-ui2-text-muted);
+    margin-top: 1px;
+  }
+
+  html[data-ui="2"] header.sk-header .sk-format-active-label {
+    font-size: 10.5px;
+    font-weight: 700;
+    color: var(--sk-ui2-cobalt-text);
+  }
+
+  html[data-ui="2"] header.sk-header .sk-format-sheet-card {
+    border-radius: var(--sk-ui2-radius-md);
+    background: var(--sk-ui2-bg-control);
+    border: 1px solid var(--sk-ui2-border-subtle);
+    padding: 8px 9px;
+  }
+
+  html[data-ui="2"] header.sk-header .sk-format-sheet-card.is-checked {
+    background: var(--sk-ui2-success-bg);
+    border-color: var(--sk-ui2-success-border);
+  }
+
+  html[data-ui="2"] header.sk-header .sk-format-sheet-copy strong {
+    color: var(--sk-ui2-text-primary);
+    font-weight: 600;
+  }
+
+  html[data-ui="2"] header.sk-header .sk-format-sheet-copy span {
+    color: var(--sk-ui2-text-secondary);
+  }
+
+  /* ==========================================================================
+     2. FASE 1.1 — SIDEBAR FIXA INTERATIVA (AUTO-EXPAND NO HOVER + FOCO)
+     Contratos preservados em src/styles.css: position: fixed, height: 100vh,
+     width, z-index >= 50, transition e largura constante de .sk-main-content.
+     ========================================================================== */
+
+  html[data-ui="2"] aside.sk-sidebar {
+    background: var(--sk-ui2-bg-sidebar);
+    border-right: 1px solid var(--sk-ui2-border-subtle);
+    padding: calc(var(--sk-ui2-header-height) + 10px) 8px 12px 8px;
+    box-shadow: var(--sk-ui2-shadow-sidebar);
+    transition: width 200ms cubic-bezier(0.22, 1, 0.36, 1) 0ms, box-shadow 200ms ease 0ms;
+  }
+
+  html[data-ui="2"] aside.sk-sidebar.collapsed {
+    width: var(--sk-sidebar-collapsed-width, 64px);
+    box-shadow: none;
+    transition: width 200ms cubic-bezier(0.22, 1, 0.36, 1) 250ms, box-shadow 200ms ease 250ms;
+  }
+
+  html[data-ui="2"] aside.sk-sidebar.collapsed:hover,
+  html[data-ui="2"] aside.sk-sidebar.collapsed:has(:focus-visible) {
+    width: var(--sk-sidebar-width, 232px);
+    box-shadow: var(--sk-ui2-shadow-sidebar);
+    transition: width 200ms cubic-bezier(0.22, 1, 0.36, 1) 0ms, box-shadow 200ms ease 0ms;
+  }
+
+  html[data-ui="2"] aside.sk-sidebar .sk-sidebar-header {
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 0;
+    padding: 0 10px 10px 10px;
+    margin-bottom: 6px;
+    border-bottom: 1px solid var(--sk-ui2-border-subtle);
+    height: 38px;
+    min-height: 38px;
+  }
+
+  html[data-ui="2"] aside.sk-sidebar.collapsed .sk-sidebar-header {
+    justify-content: flex-start;
+    gap: 0;
+    padding: 0 10px 10px 10px;
+  }
+
+  html[data-ui="2"] aside.sk-sidebar .sk-sidebar-title {
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    color: var(--sk-ui2-text-muted);
+    transition: opacity 160ms ease 40ms, max-width 200ms cubic-bezier(0.22, 1, 0.36, 1) 0ms;
+  }
+
+  html[data-ui="2"] aside.sk-sidebar.collapsed .sk-sidebar-title {
+    opacity: 0;
+    max-width: 0;
+    pointer-events: none;
+    transition: opacity 130ms ease 250ms, max-width 200ms cubic-bezier(0.22, 1, 0.36, 1) 250ms;
+  }
+
+  html[data-ui="2"] aside.sk-sidebar.collapsed:hover .sk-sidebar-title,
+  html[data-ui="2"] aside.sk-sidebar.collapsed:has(:focus-visible) .sk-sidebar-title {
+    opacity: 1;
+    max-width: 150px;
+    pointer-events: auto;
+    transition: opacity 160ms ease 40ms, max-width 200ms cubic-bezier(0.22, 1, 0.36, 1) 0ms;
+  }
+
+  html[data-ui="2"] aside.sk-sidebar .sk-sidebar-toggle {
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    margin-left: auto;
+    background: transparent;
+    border: 1px solid var(--sk-ui2-border-default);
+    border-radius: var(--sk-ui2-radius-md);
+    color: var(--sk-ui2-text-secondary);
+    transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+  }
+
+  html[data-ui="2"] aside.sk-sidebar .sk-sidebar-toggle:hover {
+    background: var(--sk-ui2-bg-control-hover);
+    border-color: var(--sk-ui2-border-strong);
+    color: var(--sk-ui2-text-primary);
+    filter: none;
+  }
+
+  html[data-ui="2"] aside.sk-sidebar .sk-sidebar-toggle:focus-visible {
+    outline: none;
+    box-shadow: var(--sk-ui2-focus-ring);
+    border-color: var(--sk-ui2-cobalt);
+  }
+
+  html[data-ui="2"] aside.sk-sidebar .sk-sidebar-nav {
+    gap: 2px;
+  }
+
+  html[data-ui="2"] aside.sk-sidebar .sk-sidebar-item {
+    flex-direction: row;
+    justify-content: flex-start;
+    align-items: center;
+    height: 36px;
+    padding: 0 8px 0 14px;
+    gap: 8px;
+    border-radius: var(--sk-ui2-radius-md);
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--sk-ui2-text-secondary);
+    background: transparent;
+    border: 1px solid transparent;
+    transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+  }
+
+  html[data-ui="2"] aside.sk-sidebar .sk-sidebar-item:hover:not(:disabled) {
+    background: var(--sk-ui2-bg-control-hover);
+    color: var(--sk-ui2-text-primary);
+    border-color: var(--sk-ui2-border-subtle);
+    filter: none;
+  }
+
+  html[data-ui="2"] aside.sk-sidebar .sk-sidebar-item:focus-visible {
+    outline: none;
+    box-shadow: var(--sk-ui2-focus-ring);
+  }
+
+  html[data-ui="2"] aside.sk-sidebar .sk-sidebar-item.active {
+    background: var(--sk-ui2-cobalt) !important;
+    color: #ffffff !important;
+    border-color: var(--sk-ui2-cobalt) !important;
+    box-shadow: none !important;
+    font-weight: 600 !important;
+  }
+
+  html[data-ui="2"] aside.sk-sidebar .sk-sidebar-icon {
+    width: 18px;
+    height: 18px;
+    flex-shrink: 0;
+  }
+
+  html[data-ui="2"] aside.sk-sidebar .sk-sidebar-label {
+    max-width: 175px;
+    letter-spacing: -0.005em;
+    transition: opacity 160ms ease 40ms, max-width 200ms cubic-bezier(0.22, 1, 0.36, 1) 0ms;
+  }
+
+  html[data-ui="2"] aside.sk-sidebar .sk-sidebar-badge {
+    min-width: 18px;
+    height: 18px;
+    padding: 0 5px;
+    border-radius: var(--sk-ui2-radius-sm);
+    font-size: 10px;
+    font-weight: 700;
+    background: var(--sk-ui2-badge-alert-bg);
+    color: #ffffff;
+  }
+
+  html[data-ui="2"] aside.sk-sidebar .sk-sidebar-item.active .sk-sidebar-badge {
+    background: rgba(255, 255, 255, 0.22);
+    color: #ffffff;
+  }
+
+  html[data-ui="2"] aside.sk-sidebar .sk-sidebar-kbd {
+    min-width: 22px;
+    height: 18px;
+    padding: 0 4px;
+    border-radius: var(--sk-ui2-radius-sm);
+    font-size: 10px;
+    font-weight: 600;
+    color: var(--sk-ui2-text-muted);
+    background: var(--sk-ui2-bg-subtle);
+    border: 1px solid var(--sk-ui2-border-subtle);
+    transition: opacity 160ms ease 50ms, color 0.12s ease, background-color 0.12s ease, border-color 0.12s ease;
+  }
+
+  html[data-ui="2"] aside.sk-sidebar .sk-sidebar-item:hover:not(:disabled) .sk-sidebar-kbd {
+    color: var(--sk-ui2-text-primary);
+    background: var(--sk-ui2-bg-surface);
+    border-color: var(--sk-ui2-border-default);
+  }
+
+  html[data-ui="2"] aside.sk-sidebar .sk-sidebar-item.active .sk-sidebar-kbd {
+    color: rgba(255, 255, 255, 0.94);
+    background: rgba(255, 255, 255, 0.16);
+    border-color: rgba(255, 255, 255, 0.26);
+  }
+
+  html[data-ui="2"] aside.sk-sidebar.collapsed .sk-sidebar-item {
+    flex-direction: row;
+    justify-content: flex-start;
+    align-items: center;
+    height: 36px;
+    padding: 0 8px 0 14px;
+    gap: 8px;
+  }
+
+  html[data-ui="2"] aside.sk-sidebar.collapsed .sk-sidebar-label {
+    opacity: 0;
+    max-width: 0;
+    flex: 0 0 0;
+    pointer-events: none;
+    transition: opacity 130ms ease 250ms, max-width 200ms cubic-bezier(0.22, 1, 0.36, 1) 250ms;
+  }
+
+  html[data-ui="2"] aside.sk-sidebar.collapsed:hover .sk-sidebar-label,
+  html[data-ui="2"] aside.sk-sidebar.collapsed:has(:focus-visible) .sk-sidebar-label {
+    opacity: 1;
+    max-width: 175px;
+    flex: 1 1 auto;
+    pointer-events: auto;
+    transition: opacity 160ms ease 40ms, max-width 200ms cubic-bezier(0.22, 1, 0.36, 1) 0ms;
+  }
+
+  html[data-ui="2"] aside.sk-sidebar.collapsed .sk-sidebar-kbd {
+    opacity: 0;
+    max-width: 0;
+    min-width: 0;
+    height: 18px;
+    padding: 0;
+    border-width: 0;
+    overflow: hidden;
+    pointer-events: none;
+    background: var(--sk-ui2-bg-subtle);
+    border-color: transparent;
+    color: var(--sk-ui2-text-muted);
+    transition: opacity 120ms ease 250ms, max-width 200ms cubic-bezier(0.22, 1, 0.36, 1) 250ms;
+  }
+
+  html[data-ui="2"] aside.sk-sidebar.collapsed:hover .sk-sidebar-kbd,
+  html[data-ui="2"] aside.sk-sidebar.collapsed:has(:focus-visible) .sk-sidebar-kbd {
+    opacity: 1;
+    max-width: 28px;
+    min-width: 22px;
+    height: 18px;
+    padding: 0 4px;
+    border: 1px solid var(--sk-ui2-border-subtle);
+    background: var(--sk-ui2-bg-subtle);
+    color: var(--sk-ui2-text-muted);
+    pointer-events: auto;
+    transition: opacity 160ms ease 60ms, max-width 200ms cubic-bezier(0.22, 1, 0.36, 1) 0ms, color 0.12s ease, background-color 0.12s ease, border-color 0.12s ease;
+  }
+
+  html[data-ui="2"] aside.sk-sidebar.collapsed:hover .sk-sidebar-item:hover:not(:disabled) .sk-sidebar-kbd,
+  html[data-ui="2"] aside.sk-sidebar.collapsed:has(:focus-visible) .sk-sidebar-item:hover:not(:disabled) .sk-sidebar-kbd {
+    color: var(--sk-ui2-text-primary);
+    background: var(--sk-ui2-bg-surface);
+    border-color: var(--sk-ui2-border-default);
+  }
+
+  html[data-ui="2"] aside.sk-sidebar.collapsed:hover .sk-sidebar-item.active .sk-sidebar-kbd,
+  html[data-ui="2"] aside.sk-sidebar.collapsed:has(:focus-visible) .sk-sidebar-item.active .sk-sidebar-kbd {
+    background: rgba(255, 255, 255, 0.16);
+    border-color: rgba(255, 255, 255, 0.26);
+    color: rgba(255, 255, 255, 0.95);
+  }
+
+  html[data-ui="2"] aside.sk-sidebar.collapsed:hover .sk-sidebar-badge,
+  html[data-ui="2"] aside.sk-sidebar.collapsed:has(:focus-visible) .sk-sidebar-badge {
+    position: static;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 5px;
+    font-size: 10px;
+  }
+
+  /* ==========================================================================
+     3. FASE 2 — BOTÕES COMPARTILHADOS (PRIMÁRIOS, SECUNDÁRIOS, SUTIS E PERIGO)
+     ========================================================================== */
+
+  html[data-ui="2"] .editor-btn {
+    border-radius: var(--sk-ui2-radius-md);
+    font-weight: 600;
+    transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease, box-shadow 0.12s ease;
+  }
+
+  html[data-ui="2"] .editor-btn:hover:not(:disabled) {
+    filter: none;
+  }
+
+  html[data-ui="2"] .editor-btn.primary {
+    background: var(--sk-ui2-cobalt);
+    color: #ffffff;
+    border-color: var(--sk-ui2-cobalt);
+    box-shadow: none;
+  }
+
+  html[data-ui="2"] .editor-btn.primary:hover:not(:disabled) {
+    background: var(--sk-ui2-cobalt-hover);
+    border-color: var(--sk-ui2-cobalt-hover);
+    color: #ffffff;
+  }
+
+  html[data-ui="2"] .editor-btn.secondary {
+    background: var(--sk-ui2-secondary-bg);
+    color: #ffffff;
+    border-color: var(--sk-ui2-secondary-bg);
+    box-shadow: none;
+  }
+
+  html[data-ui="2"] .editor-btn.secondary:hover:not(:disabled) {
+    background: var(--sk-ui2-secondary-hover);
+    border-color: var(--sk-ui2-secondary-hover);
+    color: #ffffff;
+  }
+
+  html[data-ui="2"] .editor-btn.subtle {
+    background: var(--sk-ui2-bg-control) !important;
+    color: var(--sk-ui2-text-primary) !important;
+    border-color: var(--sk-ui2-border-default) !important;
+    box-shadow: none;
+  }
+
+  html[data-ui="2"] .editor-btn.subtle:hover:not(:disabled) {
+    background: var(--sk-ui2-bg-control-hover) !important;
+    border-color: var(--sk-ui2-border-strong) !important;
+    color: var(--sk-ui2-text-primary) !important;
+  }
+
+  html[data-ui="2"] .editor-btn.outline-blue {
+    background: var(--sk-ui2-bg-surface);
+    color: var(--sk-ui2-cobalt-text);
+    border-color: var(--sk-ui2-cobalt-border);
+    box-shadow: none;
+  }
+
+  html[data-ui="2"] .editor-btn.outline-blue:hover:not(:disabled) {
+    background: var(--sk-ui2-cobalt-soft);
+    border-color: var(--sk-ui2-cobalt);
+    color: var(--sk-ui2-cobalt-text);
+  }
+
+  html[data-ui="2"] .editor-btn.sk-btn-danger {
+    background: var(--sk-ui2-danger);
+    color: #ffffff;
+    border-color: var(--sk-ui2-danger);
+    box-shadow: none;
+  }
+
+  html[data-ui="2"] .editor-btn.sk-btn-danger:hover:not(:disabled) {
+    background: var(--sk-ui2-danger-hover);
+    border-color: var(--sk-ui2-danger-hover);
+    color: #ffffff;
+  }
+
+  html[data-ui="2"] .editor-btn.sk-btn-warning {
+    background: var(--sk-ui2-warning);
+    color: #ffffff;
+    border-color: var(--sk-ui2-warning);
+    box-shadow: none;
+  }
+
+  html[data-ui="2"] .editor-btn.sk-btn-warning:hover:not(:disabled) {
+    background: var(--sk-ui2-warning-hover);
+    border-color: var(--sk-ui2-warning-hover);
+    color: #ffffff;
+  }
+
+  html[data-ui="2"] .editor-btn.sk-btn-surgical {
+    background: var(--sk-ui2-cobalt-soft);
+    color: var(--sk-ui2-cobalt-text);
+    border-color: var(--sk-ui2-cobalt-border);
+    font-weight: 600;
+  }
+
+  html[data-ui="2"] .editor-btn.sk-btn-surgical:hover:not(:disabled) {
+    background: var(--sk-ui2-selected-bg);
+    border-color: var(--sk-ui2-cobalt);
+    color: var(--sk-ui2-cobalt-text);
+  }
+
+  html[data-ui="2"] .editor-btn.sk-btn-psd {
+    background: var(--sk-ui2-success-bg);
+    color: var(--sk-ui2-success-text);
+    border-color: var(--sk-ui2-success-border);
+    font-weight: 600;
+  }
+
+  html[data-ui="2"] .editor-btn.sk-btn-psd:hover:not(:disabled) {
+    border-color: var(--sk-ui2-success-text);
+    color: var(--sk-ui2-success-text);
+  }
+
+  html[data-ui="2"] .editor-btn.sk-btn-photoshop {
+    background: var(--sk-ui2-info-bg);
+    color: var(--sk-ui2-info-text);
+    border-color: var(--sk-ui2-info-border);
+    font-weight: 600;
+  }
+
+  html[data-ui="2"] .editor-btn.sk-btn-photoshop:hover:not(:disabled) {
+    border-color: var(--sk-ui2-cobalt);
+    color: var(--sk-ui2-info-text);
+  }
+
+  html[data-ui="2"] .conductor-btn-print {
+    background: var(--sk-ui2-cobalt) !important;
+    color: #ffffff !important;
+    border: 1px solid var(--sk-ui2-cobalt) !important;
+    border-radius: var(--sk-ui2-radius-md);
+    box-shadow: none !important;
+    transition: background-color 0.12s ease, border-color 0.12s ease;
+  }
+
+  html[data-ui="2"] .conductor-btn-print:hover:not(:disabled) {
+    background: var(--sk-ui2-cobalt-hover) !important;
+    border-color: var(--sk-ui2-cobalt-hover) !important;
+    box-shadow: none !important;
+    filter: none;
+  }
+
+  html[data-ui="2"] .conductor-action-btn {
+    background: var(--sk-ui2-bg-control) !important;
+    border: 1px solid var(--sk-ui2-border-default) !important;
+    border-radius: var(--sk-ui2-radius-md);
+    color: var(--sk-ui2-text-secondary) !important;
+    transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+  }
+
+  html[data-ui="2"] .conductor-action-btn:hover:not(:disabled) {
+    background: var(--sk-ui2-bg-control-hover) !important;
+    border-color: var(--sk-ui2-border-strong) !important;
+    color: var(--sk-ui2-text-primary) !important;
+    filter: none;
+  }
+
+  html[data-ui="2"] .conductor-action-btn.danger:hover:not(:disabled) {
+    background: var(--sk-ui2-danger-bg) !important;
+    border-color: var(--sk-ui2-danger-border) !important;
+    color: var(--sk-ui2-danger-text) !important;
+  }
+
+  html[data-ui="2"] .sk-view-mode-toggle {
+    background: var(--sk-ui2-bg-subtle) !important;
+    border: 1px solid var(--sk-ui2-border-subtle) !important;
+    border-radius: var(--sk-ui2-radius-md);
+  }
+
+  html[data-ui="2"] .sk-view-toggle-btn {
+    border-radius: var(--sk-ui2-radius-sm) !important;
+    color: var(--sk-ui2-text-secondary) !important;
+    transition: background-color 0.12s ease, color 0.12s ease !important;
+  }
+
+  html[data-ui="2"] .sk-view-toggle-btn:hover:not(.active) {
+    color: var(--sk-ui2-text-primary) !important;
+    background: var(--sk-ui2-bg-control-hover) !important;
+  }
+
+  html[data-ui="2"] .sk-view-toggle-btn.active {
+    background: var(--sk-ui2-cobalt) !important;
+    color: #ffffff !important;
+    box-shadow: none !important;
+  }
+
+  /* ==========================================================================
+     4. FASE 2 — CAMPOS DE TEXTO COMPARTILHADOS
+     ========================================================================== */
+
+  html[data-ui="2"] .editor-input {
+    background: var(--sk-ui2-bg-input) !important;
+    border-color: var(--sk-ui2-border-default) !important;
+    border-radius: var(--sk-ui2-radius-md);
+    color: var(--sk-ui2-text-primary) !important;
+    box-shadow: none;
+    transition: border-color 0.12s ease, box-shadow 0.12s ease, background-color 0.12s ease;
+  }
+
+  html[data-ui="2"] .editor-input:hover:not(:disabled):not(:focus) {
+    border-color: var(--sk-ui2-border-strong) !important;
+  }
+
+  html[data-ui="2"] .editor-input:focus {
+    outline: none;
+    border-color: var(--sk-ui2-cobalt) !important;
+    box-shadow: var(--sk-ui2-focus-ring) !important;
+  }
+
+  html[data-ui="2"] .editor-input.price-input {
+    background: var(--sk-ui2-bg-input) !important;
+    border-color: var(--sk-ui2-cobalt-border) !important;
+    color: var(--sk-ui2-cobalt-text) !important;
+    box-shadow: none;
+  }
+
+  html[data-ui="2"] .editor-input.price-input:hover:not(:disabled):not(:focus) {
+    border-color: var(--sk-ui2-cobalt) !important;
+    box-shadow: none;
+  }
+
+  html[data-ui="2"] .editor-input.price-input:focus {
+    border-color: var(--sk-ui2-cobalt) !important;
+    box-shadow: var(--sk-ui2-focus-ring) !important;
+  }
+
+  /* Preserva integralmente font-family Arial e font-weight 700 em .sk-validity-input */
+  html[data-ui="2"] .sk-validity-input:focus {
+    border-color: var(--sk-ui2-warning) !important;
+    box-shadow: 0 0 0 2px var(--sk-ui2-warning-border) !important;
+  }
+
+  html[data-ui="2"] .f7-field input {
+    background: var(--sk-ui2-bg-input) !important;
+    border-color: var(--sk-ui2-border-default) !important;
+    border-radius: var(--sk-ui2-radius-md);
+    color: var(--sk-ui2-text-primary) !important;
+    box-shadow: none;
+    transition: border-color 0.12s ease, box-shadow 0.12s ease;
+  }
+
+  html[data-ui="2"] .f7-field input:hover:not(:disabled):not(:focus) {
+    border-color: var(--sk-ui2-border-strong) !important;
+  }
+
+  html[data-ui="2"] .f7-field input:focus {
+    outline: none;
+    border-color: var(--sk-ui2-cobalt) !important;
+    box-shadow: var(--sk-ui2-focus-ring) !important;
+  }
+
+  html[data-ui="2"] .sk-lib-search-box {
+    border-radius: var(--sk-ui2-radius-md);
+  }
+
+  html[data-ui="2"] .sk-lib-search-box input {
+    background: var(--sk-ui2-bg-input);
+    border-color: var(--sk-ui2-border-default);
+    border-radius: var(--sk-ui2-radius-md);
+    color: var(--sk-ui2-text-primary);
+  }
+
+  html[data-ui="2"] .sk-lib-search-box input:focus {
+    outline: none;
+    border-color: var(--sk-ui2-cobalt);
+    box-shadow: var(--sk-ui2-focus-ring);
+  }
+
+  html[data-ui="2"] .sk-psd-conflict-rename-input {
+    background: var(--sk-ui2-bg-input);
+    border-color: var(--sk-ui2-border-default);
+    border-radius: var(--sk-ui2-radius-md);
+    color: var(--sk-ui2-text-primary);
+  }
+
+  html[data-ui="2"] .sk-psd-conflict-rename-input:focus {
+    outline: none;
+    border-color: var(--sk-ui2-cobalt);
+    box-shadow: var(--sk-ui2-focus-ring);
+  }
+
+  /* ==========================================================================
+     5. FASE 2 — CAMPOS NUMÉRICOS (MARGENS E STEPPERS COMPARTILHADOS)
+     ========================================================================== */
+
+  html[data-ui="2"] .sk-print-margins-box {
+    background: var(--sk-ui2-bg-control);
+    border-color: var(--sk-ui2-border-subtle);
+    border-radius: var(--sk-ui2-radius-md);
+  }
+
+  html[data-ui="2"] .sk-print-margins-title {
+    color: var(--sk-ui2-text-secondary);
+  }
+
+  html[data-ui="2"] .sk-print-margins-reset {
+    background: var(--sk-ui2-bg-surface);
+    border-color: var(--sk-ui2-border-default);
+    border-radius: var(--sk-ui2-radius-sm);
+    color: var(--sk-ui2-text-secondary);
+    transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+  }
+
+  html[data-ui="2"] .sk-print-margins-reset:hover {
+    background: var(--sk-ui2-bg-control-hover);
+    border-color: var(--sk-ui2-border-strong);
+    color: var(--sk-ui2-text-primary);
+    filter: none;
+  }
+
+  html[data-ui="2"] .sk-print-margin-label {
+    color: var(--sk-ui2-text-muted);
+  }
+
+  html[data-ui="2"] .sk-print-margin-input {
+    background: var(--sk-ui2-bg-input) !important;
+    border-color: var(--sk-ui2-border-default) !important;
+    border-radius: var(--sk-ui2-radius-sm);
+    color: var(--sk-ui2-text-primary) !important;
+    font-variant-numeric: tabular-nums;
+  }
+
+  html[data-ui="2"] .sk-print-margin-input:focus {
+    outline: none;
+    border-color: var(--sk-ui2-cobalt) !important;
+    box-shadow: var(--sk-ui2-focus-ring) !important;
+  }
+
+  html[data-ui="2"] .sk-print-margin-unit {
+    color: var(--sk-ui2-text-muted);
+  }
+
+  html[data-ui="2"] .conductor-copies-stepper {
+    border-color: var(--sk-ui2-border-default);
+    border-radius: var(--sk-ui2-radius-md);
+    background: var(--sk-ui2-bg-input);
+  }
+
+  html[data-ui="2"] .conductor-copies-stepper button {
+    background: var(--sk-ui2-bg-control) !important;
+    color: var(--sk-ui2-text-secondary) !important;
+    border-color: transparent !important;
+    transition: background-color 0.1s ease, color 0.1s ease;
+  }
+
+  html[data-ui="2"] .conductor-copies-stepper button:hover:not(:disabled) {
+    background: var(--sk-ui2-bg-control-hover) !important;
+    color: var(--sk-ui2-text-primary) !important;
+    filter: none;
+  }
+
+  html[data-ui="2"] .conductor-copies-stepper input {
+    background: var(--sk-ui2-bg-input);
+    border-left-color: var(--sk-ui2-border-subtle);
+    border-right-color: var(--sk-ui2-border-subtle);
+    color: var(--sk-ui2-text-primary);
+    font-variant-numeric: tabular-nums;
+  }
+
+  html[data-ui="2"] .scantech-copies-control input {
+    background: var(--sk-ui2-bg-input);
+    border-color: var(--sk-ui2-border-default);
+    border-radius: var(--sk-ui2-radius-md);
+    color: var(--sk-ui2-text-primary);
+    font-variant-numeric: tabular-nums;
+  }
+
+  html[data-ui="2"] .scantech-copies-control input:focus {
+    outline: none;
+    border-color: var(--sk-ui2-cobalt);
+    box-shadow: var(--sk-ui2-focus-ring);
+  }
+
+  /* ==========================================================================
+     6. FASE 2 — SELECTS COMPARTILHADOS
+     ========================================================================== */
+
+  html[data-ui="2"] .editor-select {
+    background: var(--sk-ui2-bg-input) !important;
+    border-color: var(--sk-ui2-border-default) !important;
+    border-radius: var(--sk-ui2-radius-md);
+    color: var(--sk-ui2-text-primary) !important;
+    box-shadow: none;
+    transition: border-color 0.12s ease, box-shadow 0.12s ease;
+  }
+
+  html[data-ui="2"] .editor-select:hover:not(:disabled):not(:focus) {
+    border-color: var(--sk-ui2-border-strong) !important;
+  }
+
+  html[data-ui="2"] .editor-select:focus {
+    outline: none;
+    border-color: var(--sk-ui2-cobalt) !important;
+    box-shadow: var(--sk-ui2-focus-ring) !important;
+  }
+
+  html[data-ui="2"] .sk-canvas-select {
+    background: var(--sk-ui2-bg-input);
+    border-color: var(--sk-ui2-border-default);
+    border-radius: var(--sk-ui2-radius-md);
+    color: var(--sk-ui2-text-primary);
+  }
+
+  html[data-ui="2"] .sk-canvas-select:focus {
+    outline: none;
+    border-color: var(--sk-ui2-cobalt);
+    box-shadow: var(--sk-ui2-focus-ring);
+  }
+
+  /* ==========================================================================
+     7. FASE 2 — CHECKBOXES E RADIOS COMPARTILHADOS
+     ========================================================================== */
+
+  html[data-ui="2"] .sk-box-toggle input[type="checkbox"],
+  html[data-ui="2"] .sk-radio-option input[type="radio"],
+  html[data-ui="2"] .f7-filter input[type="checkbox"],
+  html[data-ui="2"] .price-import input[type="checkbox"],
+  html[data-ui="2"] .price-accept input[type="checkbox"],
+  html[data-ui="2"] .sk-psd-conflict-apply-all input[type="checkbox"] {
+    accent-color: var(--sk-ui2-cobalt);
+  }
+
+  html[data-ui="2"] .sk-radio-option {
+    color: var(--sk-ui2-text-primary);
+  }
+
+  /* ==========================================================================
+     8. FASE 2 — BADGES, PILLS E KEYCAPS COMPARTILHADOS
+     ========================================================================== */
+
+  html[data-ui="2"] .editor-status-pill {
+    border-radius: var(--sk-ui2-radius-sm);
+    font-weight: 600;
+  }
+
+  html[data-ui="2"] .editor-status-pill.dirty {
+    background: var(--sk-ui2-warning-bg);
+    border-color: var(--sk-ui2-warning-border);
+    color: var(--sk-ui2-warning-text);
+  }
+
+  html[data-ui="2"] .editor-status-pill.saved {
+    background: var(--sk-ui2-success-bg);
+    border-color: var(--sk-ui2-success-border);
+    color: var(--sk-ui2-success-text);
+  }
+
+  html[data-ui="2"] .sk-offline-pill {
+    background: var(--sk-ui2-success-bg);
+    border-color: var(--sk-ui2-success-border);
+    color: var(--sk-ui2-success-text);
+    border-radius: var(--sk-ui2-radius-md);
+  }
+
+  html[data-ui="2"] .conductor-badge {
+    border-radius: var(--sk-ui2-radius-sm);
+  }
+
+  html[data-ui="2"] .conductor-badge.category {
+    background: var(--sk-ui2-bg-subtle);
+    color: var(--sk-ui2-text-secondary);
+    border-color: var(--sk-ui2-border-subtle);
+  }
+
+  html[data-ui="2"] .conductor-badge.psd {
+    background: var(--sk-ui2-info-bg);
+    color: var(--sk-ui2-info-text);
+    border-color: var(--sk-ui2-info-border);
+  }
+
+  html[data-ui="2"] .conductor-badge.skcartaz {
+    background: var(--sk-ui2-success-bg);
+    color: var(--sk-ui2-success-text);
+    border-color: var(--sk-ui2-success-border);
+  }
+
+  html[data-ui="2"] .conductor-badge.network {
+    background: var(--sk-ui2-warning-bg);
+    color: var(--sk-ui2-warning-text);
+    border-color: var(--sk-ui2-warning-border);
+  }
+
+  /* Sem alteração de box-model: contorno discreto via inset box-shadow */
+  html[data-ui="2"] .comparison-status {
+    background: var(--sk-ui2-info-bg);
+    color: var(--sk-ui2-info-text);
+    box-shadow: inset 0 0 0 1px var(--sk-ui2-info-border);
+    border-radius: var(--sk-ui2-radius-sm);
+  }
+
+  html[data-ui="2"] .comparison-status.conflict {
+    background: var(--sk-ui2-warning-bg);
+    color: var(--sk-ui2-warning-text);
+    box-shadow: inset 0 0 0 1px var(--sk-ui2-warning-border);
+  }
+
+  html[data-ui="2"] .sk-lib-type-pill,
+  html[data-ui="2"] .sk-lib-paper-pill,
+  html[data-ui="2"] .sk-lib-f7-pill,
+  html[data-ui="2"] .sk-lib-root-badge,
+  html[data-ui="2"] .sk-lib-folder-badge {
+    border-radius: var(--sk-ui2-radius-sm);
+  }
+
+  html[data-ui="2"] .sk-lib-type-pill.psd {
+    background: var(--sk-ui2-info-bg);
+    color: var(--sk-ui2-info-text);
+    border-color: var(--sk-ui2-info-border);
+  }
+
+  html[data-ui="2"] .sk-lib-type-pill.skcartaz {
+    background: var(--sk-ui2-success-bg);
+    color: var(--sk-ui2-success-text);
+    border-color: var(--sk-ui2-success-border);
+  }
+
+  html[data-ui="2"] .sk-lib-f7-pill.active {
+    background: var(--sk-ui2-selected-bg);
+    border-color: var(--sk-ui2-selected-border);
+    color: var(--sk-ui2-cobalt-text);
+  }
+
+  html[data-ui="2"] .sk-lib-root-badge {
+    background: var(--sk-ui2-cobalt-soft);
+    border-color: var(--sk-ui2-cobalt-border);
+    color: var(--sk-ui2-cobalt-text);
+  }
+
+  /* Preserva border-bottom-width: 2px original para manter altura exata */
+  html[data-ui="2"] .sk-kbd {
+    background: var(--sk-ui2-bg-subtle);
+    border-color: var(--sk-ui2-border-default);
+    border-radius: var(--sk-ui2-radius-sm);
+    color: var(--sk-ui2-text-primary);
+    font-weight: 600;
+  }
+
+  html[data-ui="2"] .editor-btn.subtle .sk-btn-kbd {
+    background: var(--sk-ui2-bg-subtle);
+    border-color: var(--sk-ui2-border-subtle);
+    color: var(--sk-ui2-text-muted);
+    border-radius: var(--sk-ui2-radius-sm);
+  }
+
+  html[data-ui="2"] .editor-btn.primary .sk-btn-kbd {
+    background: rgba(255, 255, 255, 0.16);
+    border-color: rgba(255, 255, 255, 0.28);
+    color: #ffffff;
+    border-radius: var(--sk-ui2-radius-sm);
+  }
+
+  /* ==========================================================================
+     9. FASE 2 — ALERTAS, BANNERS E NOTIFICAÇÕES
+     Acento lateral via inset box-shadow (zero alteração em largura de borda).
+     ========================================================================== */
+
+  html[data-ui="2"] .sk-warn-banner {
+    background: var(--sk-ui2-warning-bg);
+    border-color: var(--sk-ui2-warning-border);
+    box-shadow: inset 3px 0 0 var(--sk-ui2-warning);
+    border-radius: var(--sk-ui2-radius-md);
+    color: var(--sk-ui2-warning-text);
+  }
+
+  html[data-ui="2"] .sk-info-banner {
+    background: var(--sk-ui2-info-bg);
+    border-color: var(--sk-ui2-info-border);
+    box-shadow: inset 3px 0 0 var(--sk-ui2-cobalt);
+    border-radius: var(--sk-ui2-radius-md);
+    color: var(--sk-ui2-info-text);
+  }
+
+  html[data-ui="2"] .sk-inline-alert {
+    background: var(--sk-ui2-danger-bg);
+    border-color: var(--sk-ui2-danger-border);
+    box-shadow: inset 3px 0 0 var(--sk-ui2-danger);
+    border-radius: var(--sk-ui2-radius-md);
+    color: var(--sk-ui2-danger-text);
+  }
+
+  html[data-ui="2"] .import-warning {
+    background: var(--sk-ui2-warning-bg);
+    border-color: var(--sk-ui2-warning-border);
+    box-shadow: inset 3px 0 0 var(--sk-ui2-warning);
+    border-radius: var(--sk-ui2-radius-md);
+    color: var(--sk-ui2-warning-text);
+  }
+
+  html[data-ui="2"] .sk-modal-note {
+    background: var(--sk-ui2-bg-control);
+    border-color: var(--sk-ui2-border-subtle);
+    border-radius: var(--sk-ui2-radius-md);
+    color: var(--sk-ui2-text-secondary);
+  }
+
+  html[data-ui="2"] .f7-matches {
+    background: var(--sk-ui2-warning-bg);
+    border-color: var(--sk-ui2-warning-border);
+    border-radius: var(--sk-ui2-radius-md);
+    color: var(--sk-ui2-warning-text);
+  }
+
+  html[data-ui="2"] .notifications p {
+    background: var(--sk-ui2-bg-surface);
+    box-shadow: inset 0 0 0 1px var(--sk-ui2-border-default);
+    border-radius: var(--sk-ui2-radius-md);
+    color: var(--sk-ui2-text-primary);
+  }
+
+  html[data-ui="2"] .notifications .error-text {
+    background: var(--sk-ui2-danger-bg);
+    box-shadow: inset 0 0 0 1px var(--sk-ui2-danger-border);
+    color: var(--sk-ui2-danger-text) !important;
+  }
+
+  html[data-ui="2"] .notifications .success {
+    background: var(--sk-ui2-success-bg);
+    box-shadow: inset 0 0 0 1px var(--sk-ui2-success-border);
+    color: var(--sk-ui2-success-text);
+  }
+
+  /* ==========================================================================
+     10. FASE 2 — TOOLTIPS DE ATALHOS
+     ========================================================================== */
+
+  html[data-ui="2"] .sk-has-shortcut-tip::after {
+    background: var(--sk-ui2-tooltip-bg);
+    color: var(--sk-ui2-tooltip-text);
+    border-color: var(--sk-ui2-tooltip-border);
+    border-radius: var(--sk-ui2-radius-sm);
+    box-shadow: var(--sk-ui2-shadow-popover);
+    font-weight: 600;
+    transition: opacity 0.12s ease, transform 0.12s ease;
+  }
+
+  html[data-ui="2"] .sk-has-shortcut-tip::before {
+    border-color: var(--sk-ui2-tooltip-bg) transparent transparent transparent;
+    transition: opacity 0.12s ease, transform 0.12s ease;
+  }
+
+  /* ==========================================================================
+     11. FASE 2 — MODAIS COMPARTILHADOS (EXCLUINDO ANCESTRAIS DE PRÉVIAS)
+     Descartado .panel.modal por envolver <PosterView/> na prévia ampliada
+     do Condutor (PrintConductor.tsx:L2024). Backdrops de PSD/prévias excluídos.
+     ========================================================================== */
+
+  html[data-ui="2"] .modal-backdrop:not(.psd-backdrop):not(:has(.poster)) {
+    background: var(--sk-ui2-bg-backdrop) !important;
+  }
+
+  html[data-ui="2"] .sk-lib-modal,
+  html[data-ui="2"] .sk-confirm-modal,
+  html[data-ui="2"] .sk-shortcuts-modal,
+  html[data-ui="2"] .sk-conductor-batch-modal,
+  html[data-ui="2"] .sk-history-modal,
+  html[data-ui="2"] .sk-psd-conflict-modal,
+  html[data-ui="2"] .price-confirmation {
+    background: var(--sk-ui2-bg-surface) !important;
+    color: var(--sk-ui2-text-primary) !important;
+    border-color: var(--sk-ui2-border-default) !important;
+    border-radius: var(--sk-ui2-radius-lg);
+    box-shadow: var(--sk-ui2-shadow-modal);
+  }
+
+  html[data-ui="2"] .price-confirmation::backdrop {
+    background: var(--sk-ui2-bg-backdrop);
+  }
+
+  html[data-ui="2"] .sk-lib-modal h2,
+  html[data-ui="2"] .sk-confirm-title,
+  html[data-ui="2"] .sk-psd-conflict-title {
+    color: var(--sk-ui2-text-primary) !important;
+  }
+
+  html[data-ui="2"] .sk-confirm-title--warning {
+    color: var(--sk-ui2-warning-text) !important;
+  }
+
+  html[data-ui="2"] .sk-confirm-title--danger {
+    color: var(--sk-ui2-danger-text) !important;
+  }
+
+  html[data-ui="2"] .sk-confirm-description,
+  html[data-ui="2"] .sk-psd-conflict-body p {
+    color: var(--sk-ui2-text-secondary);
+  }
+
+  html[data-ui="2"] .sk-modal-field-label {
+    color: var(--sk-ui2-text-secondary);
+  }
+
+  html[data-ui="2"] .sk-shortcuts-header {
+    border-bottom-color: var(--sk-ui2-border-subtle);
+  }
+
+  html[data-ui="2"] .sk-shortcut-group h3 {
+    color: var(--sk-ui2-text-muted);
+  }
+
+  html[data-ui="2"] .sk-shortcut-row {
+    border-bottom-color: var(--sk-ui2-border-subtle);
+  }
+
+  html[data-ui="2"] .sk-shortcut-desc {
+    color: var(--sk-ui2-text-secondary);
+  }
+
+  html[data-ui="2"] .sk-shortcut-plus {
+    color: var(--sk-ui2-text-muted);
+  }
+
+  html[data-ui="2"] .sk-psd-conflict-header {
+    border-bottom-color: var(--sk-ui2-border-subtle);
+  }
+
+  html[data-ui="2"] .sk-psd-conflict-path {
+    background: var(--sk-ui2-bg-control);
+    border-color: var(--sk-ui2-border-subtle);
+    border-radius: var(--sk-ui2-radius-md);
+    color: var(--sk-ui2-text-primary);
+  }
+
+  html[data-ui="2"] .sk-psd-conflict-rename-box {
+    background: var(--sk-ui2-bg-control);
+    border-color: var(--sk-ui2-border-subtle);
+    border-radius: var(--sk-ui2-radius-md);
+  }
+
+  /* Texto de confirmação do novo nome do arquivo (PsdConflictModal.tsx:L128, não é arte) */
+  html[data-ui="2"] .sk-psd-conflict-preview {
+    color: var(--sk-ui2-text-secondary);
+  }
+
+  html[data-ui="2"] .sk-psd-conflict-error {
+    color: var(--sk-ui2-danger-text);
+  }
+
+  html[data-ui="2"] .sk-psd-conflict-apply-all {
+    color: var(--sk-ui2-text-secondary);
+  }
+
+  /* ==========================================================================
+     12. FASE 2 — INDICADORES UNIFICADOS DE FOCO E DESABILITADO
+     ========================================================================== */
+
+  html[data-ui="2"] .editor-btn:focus-visible,
+  html[data-ui="2"] .conductor-btn-print:focus-visible,
+  html[data-ui="2"] .conductor-action-btn:focus-visible,
+  html[data-ui="2"] .sk-view-toggle-btn:focus-visible,
+  html[data-ui="2"] .sk-print-margins-reset:focus-visible,
+  html[data-ui="2"] .sk-box-toggle input[type="checkbox"]:focus-visible,
+  html[data-ui="2"] .sk-radio-option input[type="radio"]:focus-visible,
+  html[data-ui="2"] .f7-filter input[type="checkbox"]:focus-visible,
+  html[data-ui="2"] .price-import input[type="checkbox"]:focus-visible,
+  html[data-ui="2"] .price-accept input[type="checkbox"]:focus-visible,
+  html[data-ui="2"] .sk-psd-conflict-apply-all input[type="checkbox"]:focus-visible {
+    outline: none;
+    box-shadow: var(--sk-ui2-focus-ring);
+  }
+
+  html[data-ui="2"] .editor-btn:disabled,
+  html[data-ui="2"] .conductor-btn-print:disabled,
+  html[data-ui="2"] .conductor-action-btn:disabled {
+    opacity: 0.48;
+    cursor: not-allowed;
+  }
+
+  html[data-ui="2"] .editor-input:disabled,
+  html[data-ui="2"] .editor-select:disabled,
+  html[data-ui="2"] .sk-print-margin-input:disabled {
+    background: var(--sk-ui2-bg-input-disabled) !important;
+    color: var(--sk-ui2-text-muted) !important;
+    opacity: 0.72;
+    cursor: not-allowed;
+  }
+
+  /* ==========================================================================
+     13. FASE 3 — EDITOR DE CARTAZES (F1): BARRA DE DOCUMENTO E TINTS
+     Preserva integralmente altura, padding e margens para delta 0 px nas artes.
+     ========================================================================== */
+
+  html[data-ui="2"] .editor-document-bar {
+    background: var(--sk-ui2-bg-surface) !important;
+    border-color: var(--sk-ui2-border-subtle) !important;
+    border-radius: var(--sk-ui2-radius-lg);
+    box-shadow: none;
+  }
+
+  html[data-ui="2"] .sk-toolbar-divider {
+    background: var(--sk-ui2-border-subtle);
+  }
+
+  html[data-ui="2"] .editor-btn.sk-btn-tint-green {
+    background: var(--sk-ui2-success-bg);
+    color: var(--sk-ui2-success-text);
+    border-color: var(--sk-ui2-success-border);
+  }
+
+  html[data-ui="2"] .editor-btn.sk-btn-tint-green:hover:not(:disabled) {
+    border-color: var(--sk-ui2-success-text);
+    color: var(--sk-ui2-success-text);
+  }
+
+  html[data-ui="2"] .editor-btn.sk-btn-tint-amber {
+    background: var(--sk-ui2-warning-bg);
+    color: var(--sk-ui2-warning-text);
+    border-color: var(--sk-ui2-warning-border);
+  }
+
+  html[data-ui="2"] .editor-btn.sk-btn-tint-amber:hover:not(:disabled) {
+    border-color: var(--sk-ui2-warning-text);
+    color: var(--sk-ui2-warning-text);
+  }
+
+  html[data-ui="2"] .editor-btn.sk-btn-tint-gold {
+    background: var(--sk-ui2-gold-bg);
+    color: var(--sk-ui2-gold-text);
+    border-color: var(--sk-ui2-gold-border);
+  }
+
+  html[data-ui="2"] .editor-btn.sk-btn-tint-gold:hover:not(:disabled) {
+    border-color: var(--sk-ui2-gold-text);
+    color: var(--sk-ui2-gold-text);
+  }
+
+  /* ==========================================================================
+     14. FASE 3 — BUSCA RÁPIDA CTRL+K (CHROME APENAS — MINIATURAS INTOCADAS)
+     Nenhuma regra aplicada a .sk-quick-search-thumb* ou .poster.
+     ========================================================================== */
+
+  html[data-ui="2"] .sk-quick-search-box {
+    background: var(--sk-ui2-bg-input);
+    border-color: var(--sk-ui2-border-default);
+    border-radius: var(--sk-ui2-radius-md);
+    transition: border-color 0.12s ease, box-shadow 0.12s ease, background-color 0.12s ease;
+  }
+
+  html[data-ui="2"] .sk-quick-search-box:hover:not(.is-focused) {
+    border-color: var(--sk-ui2-border-strong);
+  }
+
+  html[data-ui="2"] .sk-quick-search-box.is-focused {
+    background: var(--sk-ui2-bg-input);
+    border-color: var(--sk-ui2-cobalt);
+    box-shadow: var(--sk-ui2-focus-ring);
+  }
+
+  html[data-ui="2"] .sk-quick-search-icon {
+    color: var(--sk-ui2-text-muted);
+  }
+
+  html[data-ui="2"] .sk-quick-search-box.is-focused .sk-quick-search-icon {
+    color: var(--sk-ui2-cobalt-text);
+  }
+
+  html[data-ui="2"] .sk-quick-search-input {
+    color: var(--sk-ui2-text-primary);
+  }
+
+  html[data-ui="2"] .sk-quick-search-input::placeholder {
+    color: var(--sk-ui2-text-muted);
+  }
+
+  html[data-ui="2"] .sk-quick-search-kbd {
+    background: var(--sk-ui2-bg-subtle);
+    border-color: var(--sk-ui2-border-subtle);
+    border-radius: var(--sk-ui2-radius-sm);
+    color: var(--sk-ui2-text-muted);
+  }
+
+  html[data-ui="2"] .sk-quick-search-clear {
+    color: var(--sk-ui2-text-muted);
+    border-radius: var(--sk-ui2-radius-sm);
+  }
+
+  html[data-ui="2"] .sk-quick-search-clear:hover {
+    background: var(--sk-ui2-bg-control-hover);
+    color: var(--sk-ui2-text-primary);
+  }
+
+  html[data-ui="2"] .sk-quick-search-dropdown {
+    background: var(--sk-ui2-bg-surface);
+    border-color: var(--sk-ui2-border-default);
+    border-radius: var(--sk-ui2-radius-lg);
+    box-shadow: var(--sk-ui2-shadow-popover);
+  }
+
+  html[data-ui="2"] .sk-quick-search-dropdown-head,
+  html[data-ui="2"] .sk-quick-search-footer {
+    background: var(--sk-ui2-bg-control);
+    border-color: var(--sk-ui2-border-subtle);
+    color: var(--sk-ui2-text-muted);
+  }
+
+  html[data-ui="2"] .sk-quick-search-hint {
+    color: var(--sk-ui2-text-muted);
+  }
+
+  html[data-ui="2"] .sk-quick-search-item {
+    border-radius: var(--sk-ui2-radius-md);
+    color: var(--sk-ui2-text-primary);
+    transition: background-color 0.1s ease, border-color 0.1s ease;
+  }
+
+  html[data-ui="2"] .sk-quick-search-item.is-highlighted,
+  html[data-ui="2"] .sk-quick-search-item:hover {
+    background: var(--sk-ui2-selected-bg);
+    border-color: var(--sk-ui2-selected-border);
+  }
+
+  html[data-ui="2"] .sk-quick-search-item.is-current {
+    background: var(--sk-ui2-success-bg);
+    border-color: var(--sk-ui2-success-border);
+  }
+
+  html[data-ui="2"] .sk-quick-search-name {
+    color: var(--sk-ui2-text-primary);
+  }
+
+  html[data-ui="2"] .sk-quick-search-comp,
+  html[data-ui="2"] .sk-quick-search-folder,
+  html[data-ui="2"] .sk-quick-search-empty {
+    color: var(--sk-ui2-text-muted);
+  }
+
+  html[data-ui="2"] .sk-quick-search-f7 {
+    background: var(--sk-ui2-success-bg);
+    color: var(--sk-ui2-success-text);
+    border-radius: var(--sk-ui2-radius-sm);
+  }
+
+  html[data-ui="2"] .sk-quick-search-open-badge {
+    background: var(--sk-ui2-cobalt-soft);
+    color: var(--sk-ui2-cobalt-text);
+    border-radius: var(--sk-ui2-radius-sm);
+  }
+
+  html[data-ui="2"] .sk-quick-search-price strong {
+    color: var(--sk-ui2-cobalt-text);
+  }
+
+  html[data-ui="2"] .sk-quick-search-price span {
+    color: var(--sk-ui2-text-muted);
+  }
+
+  /* ==========================================================================
+     15. FASE 3 — PAINÉIS DO EDITOR, FORMULÁRIO, MODELOS, CAIXA E IMPRESSÃO
+     REGRA DE GUARDA: .editor-panel altera APENAS background, border-color,
+     border-radius e box-shadow (zero alteração em padding, margin, color ou
+     font-family — nenhuma herança ou deslocamento sobre .editor-canvas-wrap).
+     ========================================================================== */
+
+  html[data-ui="2"] .editor-panel {
+    background: var(--sk-ui2-bg-surface) !important;
+    border-color: var(--sk-ui2-border-subtle) !important;
+    border-radius: var(--sk-ui2-radius-lg);
+    box-shadow: none;
+  }
+
+  html[data-ui="2"] .editor-section {
+    border-bottom-color: var(--sk-ui2-border-subtle) !important;
+  }
+
+  html[data-ui="2"] .editor-section-header {
+    color: var(--sk-ui2-text-muted) !important;
+  }
+
+  html[data-ui="2"] .editor-field label,
+  html[data-ui="2"] .editor-section .f7-field label {
+    color: var(--sk-ui2-text-secondary);
+  }
+
+  html[data-ui="2"] .editor-section .f7-field small,
+  html[data-ui="2"] .editor-section .f7-note {
+    color: var(--sk-ui2-text-muted);
+  }
+
+  html[data-ui="2"] .editor-preview-heading {
+    border-bottom-color: var(--sk-ui2-border-subtle);
+  }
+
+  html[data-ui="2"] .editor-preview-heading h2 {
+    color: var(--sk-ui2-text-primary) !important;
+  }
+
+  html[data-ui="2"] .editor-preview-heading p {
+    color: var(--sk-ui2-text-muted) !important;
+  }
+
+  html[data-ui="2"] .sk-preview-meta {
+    color: var(--sk-ui2-text-secondary);
+  }
+
+  /* Seletor de Modelo de Layout (Oferta / Caixa / Vencimento / Destaque) */
+  html[data-ui="2"] .sk-model-switcher {
+    background: var(--sk-ui2-bg-control);
+    border-color: var(--sk-ui2-border-subtle);
+    border-radius: var(--sk-ui2-radius-lg);
+  }
+
+  html[data-ui="2"] .sk-model-switcher-title {
+    color: var(--sk-ui2-text-muted);
+  }
+
+  html[data-ui="2"] .sk-model-active-text.is-oferta {
+    color: var(--sk-ui2-cobalt-text);
+  }
+
+  html[data-ui="2"] .sk-model-active-text.is-caixa {
+    color: var(--sk-ui2-success-text);
+  }
+
+  html[data-ui="2"] .sk-model-active-text.is-vencimento {
+    color: var(--sk-ui2-warning-text);
+  }
+
+  html[data-ui="2"] .sk-model-active-text.is-destaque {
+    color: var(--sk-ui2-gold-text);
+  }
+
+  html[data-ui="2"] .sk-model-btn {
+    background: var(--sk-ui2-bg-surface);
+    border-color: var(--sk-ui2-border-default);
+    border-radius: var(--sk-ui2-radius-md);
+    color: var(--sk-ui2-text-secondary);
+    box-shadow: none;
+    transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+  }
+
+  html[data-ui="2"] .sk-model-btn:hover:not(:disabled) {
+    background: var(--sk-ui2-bg-control-hover);
+    border-color: var(--sk-ui2-border-strong);
+    color: var(--sk-ui2-text-primary);
+    filter: none;
+  }
+
+  html[data-ui="2"] .sk-model-btn:focus-visible {
+    outline: none;
+    box-shadow: var(--sk-ui2-focus-ring);
+  }
+
+  html[data-ui="2"] .sk-model-btn.active.is-oferta {
+    background: var(--sk-ui2-cobalt);
+    border-color: var(--sk-ui2-cobalt);
+    color: #ffffff;
+    box-shadow: none;
+  }
+
+  html[data-ui="2"] .sk-model-btn.active.is-caixa {
+    background: var(--sk-ui2-success-solid);
+    border-color: var(--sk-ui2-success-solid);
+    color: #ffffff;
+    box-shadow: none;
+  }
+
+  html[data-ui="2"] .sk-model-btn.active.is-vencimento {
+    background: var(--sk-ui2-warning);
+    border-color: var(--sk-ui2-warning);
+    color: #ffffff;
+    box-shadow: none;
+  }
+
+  html[data-ui="2"] .sk-model-btn.active.is-destaque {
+    background: var(--sk-ui2-gold-solid);
+    border-color: var(--sk-ui2-gold-solid);
+    color: #ffffff;
+    box-shadow: none;
+  }
+
+  /* Módulo Caixa Fechada & Seção de Validade (preservando Arial Bold 700 em textos de validade) */
+  html[data-ui="2"] .sk-box-module {
+    background: var(--sk-ui2-bg-control);
+    border-color: var(--sk-ui2-border-subtle);
+    border-radius: var(--sk-ui2-radius-lg);
+    box-shadow: none;
+  }
+
+  html[data-ui="2"] .sk-box-module.is-active {
+    background: var(--sk-ui2-success-bg);
+    border-color: var(--sk-ui2-success-border);
+    box-shadow: none;
+  }
+
+  html[data-ui="2"] .sk-btn-calc {
+    background: var(--sk-ui2-bg-surface);
+    border-color: var(--sk-ui2-border-default);
+    border-radius: var(--sk-ui2-radius-md);
+    color: var(--sk-ui2-text-primary);
+  }
+
+  html[data-ui="2"] .sk-btn-calc:hover:not(:disabled) {
+    background: var(--sk-ui2-bg-control-hover);
+    border-color: var(--sk-ui2-border-strong);
+    filter: none;
+  }
+
+  html[data-ui="2"] .sk-validity-section {
+    border-top-color: var(--sk-ui2-border-subtle);
+  }
+
+  html[data-ui="2"] .sk-validity-list {
+    border-top-color: var(--sk-ui2-border-subtle);
+  }
+
+  html[data-ui="2"] .sk-validity-list-row {
+    border-bottom-color: var(--sk-ui2-border-subtle);
+  }
+
+  html[data-ui="2"] .sk-validity-list-row dt {
+    color: var(--sk-ui2-text-muted);
+  }
+
+  /* Cartão Compacto de Impressão & Fila Rápida */
+  html[data-ui="2"] .sk-editor-print-card {
+    background: var(--sk-ui2-bg-control);
+    border-color: var(--sk-ui2-border-subtle);
+    border-radius: var(--sk-ui2-radius-lg);
+    box-shadow: none;
+  }
+
+  html[data-ui="2"] .editor-queue-box {
+    background: var(--sk-ui2-bg-control) !important;
+    border-color: var(--sk-ui2-border-subtle) !important;
+    border-radius: var(--sk-ui2-radius-md);
+  }
+
+  html[data-ui="2"] .editor-queue-box h3 {
+    color: var(--sk-ui2-text-muted) !important;
+  }
+
+  html[data-ui="2"] .editor-queue-item {
+    border-bottom-color: var(--sk-ui2-border-subtle) !important;
+    color: var(--sk-ui2-text-primary) !important;
+  }
+
+  html[data-ui="2"] .editor-queue-remove {
+    color: var(--sk-ui2-text-muted);
+  }
+
+  html[data-ui="2"] .editor-queue-remove:hover {
+    color: var(--sk-ui2-danger-text);
+  }
+
+  html[data-ui="2"] .sk-queue-footnote,
+  html[data-ui="2"] .sk-print-tip {
+    color: var(--sk-ui2-text-muted);
+  }
+
+  /* ==========================================================================
+     16. FASE 3 — TOOLBAR DO CANVAS & BARRA INFERIOR DE SALVAMENTO
+     ========================================================================== */
+
+  html[data-ui="2"] .sk-canvas-toolbar {
+    background: var(--sk-ui2-bg-control);
+    border-color: var(--sk-ui2-border-subtle);
+    border-radius: var(--sk-ui2-radius-md);
+  }
+
+  html[data-ui="2"] .sk-canvas-tool-btn {
+    border-radius: var(--sk-ui2-radius-sm);
+    transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+  }
+
+  html[data-ui="2"] .sk-canvas-tool-btn.is-active {
+    background: var(--sk-ui2-cobalt-soft);
+    border-color: var(--sk-ui2-cobalt-border);
+    color: var(--sk-ui2-cobalt-text);
+  }
+
+  html[data-ui="2"] .sk-canvas-multi-pill {
+    background: var(--sk-ui2-cobalt-soft);
+    border-color: var(--sk-ui2-cobalt-border);
+    border-radius: var(--sk-ui2-radius-sm);
+    color: var(--sk-ui2-cobalt-text);
+  }
+
+  html[data-ui="2"] .sk-canvas-multi-clear {
+    color: var(--sk-ui2-cobalt-text);
+  }
+
+  html[data-ui="2"] .sk-canvas-multi-clear:hover {
+    background: var(--sk-ui2-selected-bg);
+  }
+
+  html[data-ui="2"] .sk-canvas-hint {
+    color: var(--sk-ui2-text-muted);
+  }
+
+  html[data-ui="2"] .sk-preview-save-bar {
+    border-top-color: var(--sk-ui2-border-subtle);
+  }
+
+  /* ==========================================================================
+     17. FASE 3 — DRAWER DE HISTÓRICO DE SALVAMENTO (SaveHistoryPanel · Alt+H)
+     ========================================================================== */
+
+  html[data-ui="2"] .sk-save-history-trigger.is-active {
+    background: var(--sk-ui2-cobalt-soft) !important;
+    border-color: var(--sk-ui2-cobalt-border) !important;
+    color: var(--sk-ui2-cobalt-text) !important;
+  }
+
+  html[data-ui="2"] .sk-save-history-trigger-badge {
+    background: var(--sk-ui2-cobalt-soft);
+    color: var(--sk-ui2-cobalt-text);
+    border-radius: var(--sk-ui2-radius-sm);
+  }
+
+  html[data-ui="2"] .sk-save-history-backdrop {
+    background: var(--sk-ui2-bg-backdrop);
+  }
+
+  html[data-ui="2"] .sk-save-history-drawer {
+    background: var(--sk-ui2-bg-surface);
+    border-left-color: var(--sk-ui2-border-default);
+    color: var(--sk-ui2-text-primary);
+    box-shadow: var(--sk-ui2-shadow-modal);
+  }
+
+  html[data-ui="2"] .sk-save-history-head {
+    background: var(--sk-ui2-bg-surface);
+    color: var(--sk-ui2-text-primary);
+    border-bottom-color: var(--sk-ui2-border-subtle);
+  }
+
+  html[data-ui="2"] .sk-save-history-heading-row h2 {
+    color: var(--sk-ui2-text-primary);
+  }
+
+  html[data-ui="2"] .sk-save-history-count {
+    background: var(--sk-ui2-cobalt-soft);
+    color: var(--sk-ui2-cobalt-text);
+    border-radius: var(--sk-ui2-radius-sm);
+  }
+
+  html[data-ui="2"] .sk-save-history-doc-name {
+    color: var(--sk-ui2-text-muted);
+  }
+
+  html[data-ui="2"] .sk-save-history-close {
+    background: var(--sk-ui2-bg-control);
+    border-color: var(--sk-ui2-border-default);
+    border-radius: var(--sk-ui2-radius-md);
+    color: var(--sk-ui2-text-secondary);
+  }
+
+  html[data-ui="2"] .sk-save-history-close:hover {
+    background: var(--sk-ui2-bg-control-hover);
+    border-color: var(--sk-ui2-border-strong);
+    color: var(--sk-ui2-text-primary);
+  }
+
+  html[data-ui="2"] .sk-save-history-current {
+    background: var(--sk-ui2-bg-control);
+    border-bottom-color: var(--sk-ui2-border-subtle);
+  }
+
+  html[data-ui="2"] .sk-save-history-current-label {
+    color: var(--sk-ui2-text-muted);
+  }
+
+  html[data-ui="2"] .sk-save-history-state-tag {
+    border-radius: var(--sk-ui2-radius-sm);
+  }
+
+  html[data-ui="2"] .sk-save-history-state-tag.is-dirty {
+    background: var(--sk-ui2-warning-bg);
+    color: var(--sk-ui2-warning-text);
+  }
+
+  html[data-ui="2"] .sk-save-history-state-tag.is-clean {
+    background: var(--sk-ui2-success-bg);
+    color: var(--sk-ui2-success-text);
+  }
+
+  html[data-ui="2"] .sk-save-history-current-title {
+    color: var(--sk-ui2-text-primary);
+  }
+
+  html[data-ui="2"] .sk-save-history-current-title span {
+    color: var(--sk-ui2-text-muted);
+  }
+
+  html[data-ui="2"] .sk-save-history-price-chip {
+    background: var(--sk-ui2-cobalt-soft);
+    color: var(--sk-ui2-cobalt-text);
+    border-radius: var(--sk-ui2-radius-sm);
+  }
+
+  html[data-ui="2"] .sk-save-history-meta-tag {
+    background: var(--sk-ui2-bg-subtle);
+    color: var(--sk-ui2-text-secondary);
+    border-radius: var(--sk-ui2-radius-sm);
+  }
+
+  html[data-ui="2"] .sk-save-history-empty-title {
+    color: var(--sk-ui2-text-primary);
+  }
+
+  html[data-ui="2"] .sk-save-history-empty-desc {
+    color: var(--sk-ui2-text-muted);
+  }
+
+  html[data-ui="2"] .sk-save-history-item {
+    background: var(--sk-ui2-bg-control);
+    border-color: var(--sk-ui2-border-subtle);
+    border-radius: var(--sk-ui2-radius-md);
+    transition: background-color 0.12s ease, border-color 0.12s ease;
+  }
+
+  html[data-ui="2"] .sk-save-history-item:hover {
+    background: var(--sk-ui2-bg-control-hover);
+    border-color: var(--sk-ui2-border-default);
+  }
+
+  html[data-ui="2"] .sk-save-history-item.is-current {
+    background: var(--sk-ui2-selected-bg);
+    border-color: var(--sk-ui2-selected-border);
+  }
+
+  html[data-ui="2"] .sk-save-history-ver-num {
+    color: var(--sk-ui2-text-primary);
+  }
+
+  html[data-ui="2"] .sk-save-history-rel {
+    color: var(--sk-ui2-text-muted);
+  }
+
+  html[data-ui="2"] .sk-save-history-reason {
+    border-radius: var(--sk-ui2-radius-sm);
+  }
+
+  html[data-ui="2"] .sk-save-history-remove {
+    color: var(--sk-ui2-text-muted);
+    border-radius: var(--sk-ui2-radius-sm);
+  }
+
+  html[data-ui="2"] .sk-save-history-remove:hover {
+    background: var(--sk-ui2-danger-bg);
+    color: var(--sk-ui2-danger-text);
+  }
+
+  /* ==========================================================================
+     18. FASE 4 — BIBLIOTECA MEUS CARTAZES (F2): CONTÊINER, HEADER & SIDEBAR
+     REGRA DE GUARDA: .sk-library-container altera apenas background,
+     border-color, border-radius e box-shadow (zero alteração dimensional).
+     ========================================================================== */
+
+  html[data-ui="2"] .sk-library-container {
+    background: var(--sk-ui2-bg-surface) !important;
+    border-color: var(--sk-ui2-border-subtle) !important;
+    border-radius: var(--sk-ui2-radius-lg);
+    box-shadow: none;
+  }
+
+  html[data-ui="2"] .sk-lib-header {
+    border-bottom-color: var(--sk-ui2-border-subtle);
+  }
+
+  html[data-ui="2"] .sk-lib-header h2 {
+    color: var(--sk-ui2-text-primary);
+  }
+
+  html[data-ui="2"] .sk-lib-offline-badge {
+    background: var(--sk-ui2-success-bg);
+    color: var(--sk-ui2-success-text);
+    border-color: var(--sk-ui2-success-border);
+    border-radius: var(--sk-ui2-radius-sm);
+  }
+
+  html[data-ui="2"] .sk-lib-root-pill {
+    background: var(--sk-ui2-bg-control);
+    border-color: var(--sk-ui2-border-subtle);
+    border-radius: var(--sk-ui2-radius-md);
+    color: var(--sk-ui2-text-secondary);
+  }
+
+  html[data-ui="2"] .sk-lib-root-text {
+    color: var(--sk-ui2-text-secondary);
+  }
+
+  /* Sidebar interna de pastas recolhível */
+  html[data-ui="2"] .sk-lib-sidebar {
+    background: var(--sk-ui2-bg-control) !important;
+    border-color: var(--sk-ui2-border-subtle) !important;
+    border-radius: var(--sk-ui2-radius-lg);
+  }
+
+  html[data-ui="2"] .sk-lib-sidebar-title {
+    color: var(--sk-ui2-text-muted) !important;
+    border-bottom-color: var(--sk-ui2-border-subtle);
+  }
+
+  html[data-ui="2"] .sk-lib-sidebar-count {
+    background: var(--sk-ui2-bg-subtle);
+    color: var(--sk-ui2-text-secondary);
+    border-radius: var(--sk-ui2-radius-sm);
+  }
+
+  html[data-ui="2"] .sk-lib-sidebar-toggle-btn {
+    color: var(--sk-ui2-text-muted);
+    border-radius: var(--sk-ui2-radius-sm);
+  }
+
+  html[data-ui="2"] .sk-lib-sidebar-toggle-btn:hover {
+    background: var(--sk-ui2-bg-control-hover);
+    color: var(--sk-ui2-text-primary);
+  }
+
+  html[data-ui="2"] .sk-lib-sidebar-toggle-btn-expanded {
+    background: var(--sk-ui2-bg-surface);
+    border-color: var(--sk-ui2-border-default);
+    border-radius: var(--sk-ui2-radius-md);
+    color: var(--sk-ui2-text-secondary);
+  }
+
+  html[data-ui="2"] .sk-lib-sidebar-toggle-btn-expanded:hover {
+    background: var(--sk-ui2-bg-control-hover);
+    border-color: var(--sk-ui2-border-strong);
+    color: var(--sk-ui2-text-primary);
+  }
+
+  html[data-ui="2"] .sk-lib-sidebar-expand-count {
+    background: var(--sk-ui2-cobalt-soft);
+    color: var(--sk-ui2-cobalt-text);
+    border-radius: var(--sk-ui2-radius-sm);
+  }
+
+  html[data-ui="2"] .sk-lib-folder-icon-compact {
+    border-radius: var(--sk-ui2-radius-md);
+    color: var(--sk-ui2-text-secondary);
+  }
+
+  html[data-ui="2"] .sk-lib-folder-icon-compact:hover {
+    background: var(--sk-ui2-bg-control-hover);
+    color: var(--sk-ui2-text-primary);
+  }
+
+  html[data-ui="2"] .sk-lib-folder-icon-compact.active {
+    background: var(--sk-ui2-selected-bg);
+    border-color: var(--sk-ui2-selected-border);
+    color: var(--sk-ui2-cobalt-text);
+  }
+
+  html[data-ui="2"] .sk-lib-folder-item {
+    color: var(--sk-ui2-text-secondary) !important;
+  }
+
+  html[data-ui="2"] .sk-lib-folder-item:hover {
+    background: transparent !important;
+  }
+
+  html[data-ui="2"] .sk-lib-folder-btn {
+    border-radius: var(--sk-ui2-radius-md);
+    color: var(--sk-ui2-text-secondary);
+    transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+  }
+
+  html[data-ui="2"] .sk-lib-folder-btn:hover {
+    background: var(--sk-ui2-bg-control-hover);
+    color: var(--sk-ui2-text-primary);
+    filter: none;
+  }
+
+  html[data-ui="2"] .sk-lib-folder-btn.selected {
+    background: var(--sk-ui2-selected-bg);
+    border-color: var(--sk-ui2-selected-border);
+    color: var(--sk-ui2-cobalt-text);
+    font-weight: 600;
+  }
+
+  html[data-ui="2"] .sk-lib-folder-badge {
+    background: var(--sk-ui2-bg-subtle);
+    color: var(--sk-ui2-text-muted);
+    border-radius: var(--sk-ui2-radius-sm);
+  }
+
+  html[data-ui="2"] .sk-lib-folder-btn.selected .sk-lib-folder-badge {
+    background: var(--sk-ui2-cobalt);
+    color: #ffffff;
+  }
+
+  html[data-ui="2"] .sk-lib-new-folder-row input {
+    background: var(--sk-ui2-bg-input) !important;
+    border-color: var(--sk-ui2-border-default) !important;
+    border-radius: var(--sk-ui2-radius-md);
+    color: var(--sk-ui2-text-primary) !important;
+  }
+
+  html[data-ui="2"] .sk-lib-new-folder-row input:focus {
+    outline: none;
+    border-color: var(--sk-ui2-cobalt) !important;
+    box-shadow: var(--sk-ui2-focus-ring);
+  }
+
+  html[data-ui="2"] .sk-lib-preset-folders-btn {
+    background: var(--sk-ui2-bg-surface);
+    border-color: var(--sk-ui2-border-default);
+    border-radius: var(--sk-ui2-radius-md);
+    color: var(--sk-ui2-text-secondary);
+  }
+
+  html[data-ui="2"] .sk-lib-preset-folders-btn:hover:not(:disabled) {
+    background: var(--sk-ui2-bg-control-hover);
+    border-color: var(--sk-ui2-border-strong);
+    color: var(--sk-ui2-text-primary);
+  }
+
+  /* ==========================================================================
+     19. FASE 4 — BIBLIOTECA: TOOLBAR, FILTROS AVANÇADOS E CHIPS
+     ========================================================================== */
+
+  html[data-ui="2"] .sk-lib-toolbar {
+    background: var(--sk-ui2-bg-control) !important;
+    border-color: var(--sk-ui2-border-subtle) !important;
+    border-radius: var(--sk-ui2-radius-md);
+  }
+
+  html[data-ui="2"] .sk-lib-search-box input {
+    background: var(--sk-ui2-bg-input) !important;
+    border-color: var(--sk-ui2-border-default) !important;
+    color: var(--sk-ui2-text-primary) !important;
+  }
+
+  html[data-ui="2"] .sk-lib-search-box input:focus {
+    border-color: var(--sk-ui2-cobalt) !important;
+    box-shadow: var(--sk-ui2-focus-ring);
+  }
+
+  html[data-ui="2"] .sk-lib-search-icon {
+    color: var(--sk-ui2-text-muted);
+  }
+
+  html[data-ui="2"] .sk-lib-search-clear {
+    color: var(--sk-ui2-text-muted);
+  }
+
+  html[data-ui="2"] .sk-lib-search-clear:hover {
+    background: var(--sk-ui2-bg-control-hover);
+    color: var(--sk-ui2-text-primary);
+  }
+
+  html[data-ui="2"] .sk-lib-filter-pill-btn {
+    background: var(--sk-ui2-bg-surface) !important;
+    border-color: var(--sk-ui2-border-default) !important;
+    border-radius: var(--sk-ui2-radius-md);
+    color: var(--sk-ui2-text-secondary) !important;
+    transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+  }
+
+  html[data-ui="2"] .sk-lib-filter-pill-btn:hover {
+    background: var(--sk-ui2-bg-control-hover) !important;
+    border-color: var(--sk-ui2-border-strong) !important;
+    color: var(--sk-ui2-text-primary) !important;
+    filter: none;
+  }
+
+  html[data-ui="2"] .sk-lib-filter-pill-btn.active {
+    background: var(--sk-ui2-selected-bg) !important;
+    border-color: var(--sk-ui2-selected-border) !important;
+    color: var(--sk-ui2-cobalt-text) !important;
+  }
+
+  html[data-ui="2"] .sk-lib-active-filter-badge {
+    background: var(--sk-ui2-cobalt);
+    color: #ffffff;
+    border-radius: var(--sk-ui2-radius-sm);
+  }
+
+  html[data-ui="2"] .sk-lib-select {
+    background: var(--sk-ui2-bg-input) !important;
+    border-color: var(--sk-ui2-border-default) !important;
+    border-radius: var(--sk-ui2-radius-md);
+    color: var(--sk-ui2-text-primary) !important;
+  }
+
+  html[data-ui="2"] .sk-lib-select:focus {
+    outline: none;
+    border-color: var(--sk-ui2-cobalt) !important;
+    box-shadow: var(--sk-ui2-focus-ring);
+  }
+
+  html[data-ui="2"] .sk-lib-refresh-btn {
+    background: var(--sk-ui2-bg-surface);
+    border-color: var(--sk-ui2-border-default);
+    border-radius: var(--sk-ui2-radius-md);
+    color: var(--sk-ui2-text-secondary);
+  }
+
+  html[data-ui="2"] .sk-lib-refresh-btn:hover:not(:disabled) {
+    background: var(--sk-ui2-bg-control-hover);
+    border-color: var(--sk-ui2-border-strong);
+    color: var(--sk-ui2-text-primary);
+    filter: none;
+  }
+
+  html[data-ui="2"] .sk-lib-advanced-filters-panel {
+    background: var(--sk-ui2-bg-control) !important;
+    border-color: var(--sk-ui2-border-subtle) !important;
+    border-radius: var(--sk-ui2-radius-md);
+  }
+
+  html[data-ui="2"] .sk-lib-filter-group label {
+    color: var(--sk-ui2-text-muted);
+  }
+
+  html[data-ui="2"] .sk-lib-filter-input,
+  html[data-ui="2"] .sk-lib-filter-select {
+    background: var(--sk-ui2-bg-input) !important;
+    border-color: var(--sk-ui2-border-default) !important;
+    border-radius: var(--sk-ui2-radius-md);
+    color: var(--sk-ui2-text-primary) !important;
+  }
+
+  html[data-ui="2"] .sk-lib-filter-input:focus,
+  html[data-ui="2"] .sk-lib-filter-select:focus {
+    outline: none;
+    border-color: var(--sk-ui2-cobalt) !important;
+    box-shadow: var(--sk-ui2-focus-ring);
+  }
+
+  html[data-ui="2"] .sk-lib-chips-title {
+    color: var(--sk-ui2-text-muted);
+  }
+
+  html[data-ui="2"] .sk-lib-chip {
+    background: var(--sk-ui2-cobalt-soft);
+    border-color: var(--sk-ui2-cobalt-border);
+    border-radius: var(--sk-ui2-radius-sm);
+    color: var(--sk-ui2-cobalt-text);
+  }
+
+  html[data-ui="2"] .sk-lib-chip:hover {
+    background: var(--sk-ui2-selected-bg);
+    border-color: var(--sk-ui2-cobalt);
+  }
+
+  html[data-ui="2"] .sk-lib-chip-clear-all {
+    background: transparent;
+    border-color: var(--sk-ui2-border-default);
+    border-radius: var(--sk-ui2-radius-sm);
+    color: var(--sk-ui2-text-secondary);
+  }
+
+  html[data-ui="2"] .sk-lib-chip-clear-all:hover {
+    background: var(--sk-ui2-bg-control-hover);
+    color: var(--sk-ui2-text-primary);
+  }
+
+  html[data-ui="2"] .sk-lib-checkbox-label {
+    color: var(--sk-ui2-text-secondary);
+  }
+
+  html[data-ui="2"] .sk-lib-checkbox-label input {
+    accent-color: var(--sk-ui2-cobalt);
+  }
+
+  html[data-ui="2"] .sk-lib-status-info {
+    color: var(--sk-ui2-text-muted);
+  }
+
+  /* ==========================================================================
+     20. FASE 4 — BIBLIOTECA: CARDS (GRADE — MINIATURAS 100% INTOCADAS)
+     Zero regras sobre .sk-lib-card-thumb* ou .sk-lib-thumb-img.
+     .sk-lib-card altera apenas background, border-color, border-radius, box-shadow.
+     ========================================================================== */
+
+  html[data-ui="2"] .sk-lib-card {
+    background: var(--sk-ui2-bg-surface) !important;
+    border-color: var(--sk-ui2-border-subtle) !important;
+    border-radius: var(--sk-ui2-radius-lg);
+    box-shadow: none;
+    transition: border-color 0.12s ease, box-shadow 0.12s ease;
+  }
+
+  html[data-ui="2"] .sk-lib-card:hover {
+    border-color: var(--sk-ui2-border-strong) !important;
+    box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06);
+  }
+
+  html[data-ui="2"] .sk-lib-card.selected {
+    border-color: var(--sk-ui2-cobalt) !important;
+    box-shadow: var(--sk-ui2-focus-ring);
+  }
+
+  html[data-ui="2"] .sk-lib-card-topbar {
+    background: var(--sk-ui2-bg-control);
+    border-bottom-color: var(--sk-ui2-border-subtle);
+  }
+
+  html[data-ui="2"] .sk-lib-card-checkbox-label input {
+    accent-color: var(--sk-ui2-cobalt);
+  }
+
+  html[data-ui="2"] .sk-lib-card-title {
+    color: var(--sk-ui2-text-primary) !important;
+  }
+
+  html[data-ui="2"] .sk-lib-card-complement {
+    color: var(--sk-ui2-text-muted);
+  }
+
+  html[data-ui="2"] .sk-lib-card-price-symbol,
+  html[data-ui="2"] .sk-lib-card-price-unit {
+    color: var(--sk-ui2-text-muted);
+  }
+
+  html[data-ui="2"] .sk-lib-card-price-val {
+    color: var(--sk-ui2-cobalt-text);
+  }
+
+  html[data-ui="2"] .sk-lib-card-meta,
+  html[data-ui="2"] .sk-lib-filename {
+    color: var(--sk-ui2-text-muted);
+  }
+
+  html[data-ui="2"] .sk-lib-dropdown-trigger {
+    background: var(--sk-ui2-bg-control);
+    border-color: var(--sk-ui2-border-default);
+    border-radius: var(--sk-ui2-radius-md);
+    color: var(--sk-ui2-text-secondary);
+  }
+
+  html[data-ui="2"] .sk-lib-dropdown-trigger:hover {
+    background: var(--sk-ui2-bg-control-hover);
+    border-color: var(--sk-ui2-border-strong);
+    color: var(--sk-ui2-text-primary);
+  }
+
+  html[data-ui="2"] .sk-lib-dropdown-menu {
+    background: var(--sk-ui2-bg-surface);
+    border-color: var(--sk-ui2-border-default);
+    border-radius: var(--sk-ui2-radius-md);
+    box-shadow: var(--sk-ui2-shadow-popover);
+  }
+
+  html[data-ui="2"] .sk-lib-dropdown-menu button {
+    color: var(--sk-ui2-text-primary);
+    border-radius: var(--sk-ui2-radius-sm);
+  }
+
+  html[data-ui="2"] .sk-lib-dropdown-menu button:hover {
+    background: var(--sk-ui2-bg-control-hover);
+    color: var(--sk-ui2-text-primary);
+    filter: none;
+  }
+
+  /* ==========================================================================
+     21. FASE 4 — BIBLIOTECA: TABELA (LISTA) & DOCK FLUTUANTE DE LOTE
+     Zero regras sobre .sk-lib-table-thumb-btn / -inner / -empty.
+     ========================================================================== */
+
+  html[data-ui="2"] .sk-lib-table-wrap {
+    background: var(--sk-ui2-bg-surface);
+    border-color: var(--sk-ui2-border-subtle);
+    border-radius: var(--sk-ui2-radius-lg);
+  }
+
+  html[data-ui="2"] .sk-lib-table th {
+    background: var(--sk-ui2-bg-control);
+    color: var(--sk-ui2-text-muted);
+    border-bottom-color: var(--sk-ui2-border-subtle);
+  }
+
+  html[data-ui="2"] .sk-lib-table td {
+    border-bottom-color: var(--sk-ui2-border-subtle);
+  }
+
+  html[data-ui="2"] .sk-lib-table-row:hover {
+    background: var(--sk-ui2-bg-control-hover);
+  }
+
+  html[data-ui="2"] .sk-lib-table-row.selected {
+    background: var(--sk-ui2-selected-bg);
+  }
+
+  html[data-ui="2"] .sk-lib-table-product-name {
+    color: var(--sk-ui2-text-primary);
+  }
+
+  html[data-ui="2"] .sk-lib-table-product-detail,
+  html[data-ui="2"] .sk-lib-table-file-name {
+    color: var(--sk-ui2-text-muted);
+  }
+
+  html[data-ui="2"] .sk-lib-table-price-val strong {
+    color: var(--sk-ui2-cobalt-text);
+  }
+
+  html[data-ui="2"] .sk-lib-table-price-val small {
+    color: var(--sk-ui2-text-muted);
+  }
+
+  html[data-ui="2"] .sk-lib-pagination-bar {
+    background: var(--sk-ui2-bg-control);
+    border-color: var(--sk-ui2-border-subtle);
+    border-radius: var(--sk-ui2-radius-md);
+  }
+
+  html[data-ui="2"] .sk-lib-batch-dock {
+    background: var(--sk-ui2-bg-surface);
+    border-color: var(--sk-ui2-border-default);
+    border-radius: var(--sk-ui2-radius-lg);
+    box-shadow: var(--sk-ui2-shadow-modal);
+    color: var(--sk-ui2-text-primary);
+  }
+
+  html[data-ui="2"] .sk-lib-batch-dock-info {
+    color: var(--sk-ui2-text-primary);
+  }
+
+  html[data-ui="2"] .sk-lib-batch-dock-badge {
+    background: var(--sk-ui2-cobalt);
+    color: #ffffff;
+    border-radius: var(--sk-ui2-radius-sm);
+  }
+
+  html[data-ui="2"] .sk-lib-dock-btn-subtle {
+    background: var(--sk-ui2-bg-control);
+    border-color: var(--sk-ui2-border-default);
+    border-radius: var(--sk-ui2-radius-md);
+    color: var(--sk-ui2-text-primary);
+  }
+
+  html[data-ui="2"] .sk-lib-dock-btn-subtle:hover {
+    background: var(--sk-ui2-bg-control-hover);
+    border-color: var(--sk-ui2-border-strong);
+    color: var(--sk-ui2-text-primary);
+    filter: none;
+  }
+
+  html[data-ui="2"] .sk-lib-dock-btn-primary {
+    background: var(--sk-ui2-cobalt);
+    border-color: var(--sk-ui2-cobalt);
+    border-radius: var(--sk-ui2-radius-md);
+    color: #ffffff;
+  }
+
+  html[data-ui="2"] .sk-lib-dock-btn-primary:hover {
+    background: var(--sk-ui2-cobalt-hover);
+    border-color: var(--sk-ui2-cobalt-hover);
+    filter: none;
+  }
+
+  html[data-ui="2"] .sk-lib-dock-btn-danger {
+    background: var(--sk-ui2-danger);
+    border-color: var(--sk-ui2-danger);
+    border-radius: var(--sk-ui2-radius-md);
+    color: #ffffff;
+  }
+
+  html[data-ui="2"] .sk-lib-dock-btn-danger:hover {
+    background: var(--sk-ui2-danger-hover);
+    border-color: var(--sk-ui2-danger-hover);
+    filter: none;
+  }
+
+  /* ==========================================================================
+     22. FASE 4 — CHROME DOS MODAIS PSD (PsdImport & EditLinkedPsd)
+     Zero regras sobre .psd-backdrop, .psd-workspace*, .psd-original ou .poster.
+     ========================================================================== */
+
+  html[data-ui="2"] .psd-import {
+    background: var(--sk-ui2-bg-surface) !important;
+    border-color: var(--sk-ui2-border-default) !important;
+    border-radius: var(--sk-ui2-radius-lg);
+    box-shadow: var(--sk-ui2-shadow-modal);
+  }
+
+  html[data-ui="2"] .psd-summary {
+    border-block-color: var(--sk-ui2-border-subtle);
+  }
+
+  html[data-ui="2"] .psd-summary small {
+    color: var(--sk-ui2-text-muted);
+  }
+
+  html[data-ui="2"] .psd-fields {
+    border-color: var(--sk-ui2-border-subtle);
+    border-radius: var(--sk-ui2-radius-md);
+    background: var(--sk-ui2-bg-control);
+  }
+
+  html[data-ui="2"] .psd-fields label,
+  html[data-ui="2"] .psd-role-grid label {
+    color: var(--sk-ui2-text-secondary);
+  }
+
+  html[data-ui="2"] .psd-fields input,
+  html[data-ui="2"] .psd-role-grid select {
+    background: var(--sk-ui2-bg-input);
+    border-color: var(--sk-ui2-border-default);
+    border-radius: var(--sk-ui2-radius-md);
+    color: var(--sk-ui2-text-primary);
+  }
+
+  html[data-ui="2"] .psd-fields input:focus,
+  html[data-ui="2"] .psd-role-grid select:focus {
+    outline: none;
+    border-color: var(--sk-ui2-cobalt);
+    box-shadow: var(--sk-ui2-focus-ring);
+  }
+
+  html[data-ui="2"] .psd-layer-list {
+    border-color: var(--sk-ui2-border-subtle);
+    border-radius: var(--sk-ui2-radius-md);
+    background: var(--sk-ui2-bg-surface);
+  }
+
+  html[data-ui="2"] .psd-layer-list > div {
+    border-bottom-color: var(--sk-ui2-border-subtle);
+    color: var(--sk-ui2-text-primary);
+  }
+
+  html[data-ui="2"] .psd-layer-list span {
+    color: var(--sk-ui2-text-muted);
+  }
+
+  /* ==========================================================================
+     23. FASE 5 — CONDUTOR DE IMPRESSÃO (F6): CONTÊINER, CABEÇALHO & ESTADO VAZIO
+     REGRA DE GUARDA: .print-conductor, .conductor-card e .conductor-side-panel
+     alteram APENAS background, border-color, border-radius e box-shadow.
+     Regiões 100% excluídas: .conductor-thumb-wrap*, .conductor-card-preview*,
+     .conductor-side-panel .paper-wrap, .conductor-side-panel .poster e Prévia Ampliada.
+     ========================================================================== */
+
+  html[data-ui="2"] .print-conductor {
+    background: var(--sk-ui2-bg-surface) !important;
+    border-color: var(--sk-ui2-border-subtle) !important;
+    border-radius: var(--sk-ui2-radius-lg);
+    box-shadow: none;
+  }
+
+  html[data-ui="2"] .print-conductor .library-heading {
+    border-bottom-color: var(--sk-ui2-border-subtle);
+  }
+
+  html[data-ui="2"] .print-conductor .library-heading h2 {
+    color: var(--sk-ui2-text-primary) !important;
+  }
+
+  html[data-ui="2"] .print-conductor .library-heading p {
+    color: var(--sk-ui2-text-muted) !important;
+  }
+
+  /* Botões primários, secundários e perigo no cabeçalho e estado vazio do Condutor */
+  html[data-ui="2"] .print-conductor .library-heading .toolbar button:not(.subtle):not(.danger),
+  html[data-ui="2"] .print-conductor .empty .toolbar button:not(.subtle):not(.danger) {
+    background: var(--sk-ui2-cobalt) !important;
+    color: #ffffff !important;
+    border-radius: var(--sk-ui2-radius-md);
+    box-shadow: none !important;
+    transition: background-color 0.12s ease, box-shadow 0.12s ease;
+  }
+
+  html[data-ui="2"] .print-conductor .library-heading .toolbar button:not(.subtle):not(.danger):hover:not(:disabled),
+  html[data-ui="2"] .print-conductor .empty .toolbar button:not(.subtle):not(.danger):hover:not(:disabled) {
+    background: var(--sk-ui2-cobalt-hover) !important;
+    box-shadow: none !important;
+    filter: none;
+  }
+
+  html[data-ui="2"] .print-conductor .library-heading .toolbar button.subtle,
+  html[data-ui="2"] .print-conductor .empty .toolbar button.subtle {
+    background: var(--sk-ui2-bg-control) !important;
+    color: var(--sk-ui2-text-primary) !important;
+    box-shadow: inset 0 0 0 1px var(--sk-ui2-border-default);
+    border-radius: var(--sk-ui2-radius-md);
+    transition: background-color 0.12s ease, color 0.12s ease, box-shadow 0.12s ease;
+  }
+
+  html[data-ui="2"] .print-conductor .library-heading .toolbar button.subtle:hover:not(:disabled),
+  html[data-ui="2"] .print-conductor .empty .toolbar button.subtle:hover:not(:disabled) {
+    background: var(--sk-ui2-bg-control-hover) !important;
+    box-shadow: inset 0 0 0 1px var(--sk-ui2-border-strong);
+    color: var(--sk-ui2-text-primary) !important;
+    filter: none;
+  }
+
+  html[data-ui="2"] .print-conductor .library-heading .toolbar button.subtle.danger {
+    background: var(--sk-ui2-danger-bg) !important;
+    color: var(--sk-ui2-danger-text) !important;
+    box-shadow: inset 0 0 0 1px var(--sk-ui2-danger-border);
+  }
+
+  html[data-ui="2"] .print-conductor .library-heading .toolbar button.subtle.danger:hover:not(:disabled) {
+    background: var(--sk-ui2-danger) !important;
+    color: #ffffff !important;
+    box-shadow: inset 0 0 0 1px var(--sk-ui2-danger);
+    filter: none;
+  }
+
+  html[data-ui="2"] .print-conductor .library-heading .toolbar button:focus-visible,
+  html[data-ui="2"] .print-conductor .empty .toolbar button:focus-visible {
+    outline: none;
+    box-shadow: var(--sk-ui2-focus-ring);
+  }
+
+  /* Estado vazio da fila — corrige contraste em Modo Escuro via CSS seguro (sobrescreve #ffffff inline) */
+  html[data-ui="2"] .print-conductor .empty {
+    background: var(--sk-ui2-bg-control) !important;
+    box-shadow: inset 0 0 0 1px var(--sk-ui2-border-subtle);
+    border-radius: var(--sk-ui2-radius-lg);
+    color: var(--sk-ui2-text-secondary) !important;
+  }
+
+  html[data-ui="2"] .print-conductor .empty > p:first-of-type {
+    color: var(--sk-ui2-text-primary) !important;
+  }
+
+  html[data-ui="2"] .print-conductor .empty > p:not(:first-of-type) {
+    color: var(--sk-ui2-text-secondary) !important;
+  }
+
+  html[data-ui="2"] .print-conductor .empty strong {
+    color: var(--sk-ui2-text-primary);
+  }
+
+  /* ==========================================================================
+     24. FASE 5 — CONDUTOR: TOOLBAR, TOGGLE LISTA/GRADE, STATS & LOTE
+     ========================================================================== */
+
+  html[data-ui="2"] .conductor-toolbar {
+    background: var(--sk-ui2-bg-control) !important;
+    border-color: var(--sk-ui2-border-subtle) !important;
+    border-radius: var(--sk-ui2-radius-lg);
+    box-shadow: none;
+  }
+
+  html[data-ui="2"] .conductor-view-toggle {
+    background: var(--sk-ui2-bg-subtle);
+    border-color: var(--sk-ui2-border-subtle);
+    border-radius: var(--sk-ui2-radius-md);
+  }
+
+  html[data-ui="2"] .conductor-view-toggle button {
+    color: var(--sk-ui2-text-secondary);
+    border-radius: var(--sk-ui2-radius-sm);
+    transition: background-color 0.12s ease, color 0.12s ease;
+  }
+
+  html[data-ui="2"] .conductor-view-toggle button:hover:not(.active) {
+    color: var(--sk-ui2-text-primary);
+    background: var(--sk-ui2-bg-control-hover);
+    filter: none;
+  }
+
+  html[data-ui="2"] .conductor-view-toggle button.active {
+    background: var(--sk-ui2-cobalt);
+    color: #ffffff;
+    box-shadow: none;
+  }
+
+  html[data-ui="2"] .conductor-view-toggle button:focus-visible {
+    outline: none;
+    box-shadow: var(--sk-ui2-focus-ring);
+  }
+
+  html[data-ui="2"] .conductor-quick-stats {
+    color: var(--sk-ui2-text-secondary);
+  }
+
+  html[data-ui="2"] .conductor-quick-stats .stat-pill {
+    background: var(--sk-ui2-bg-surface);
+    border-color: var(--sk-ui2-border-subtle);
+    border-radius: var(--sk-ui2-radius-sm);
+    color: var(--sk-ui2-text-secondary);
+  }
+
+  html[data-ui="2"] .conductor-quick-stats .stat-pill strong {
+    color: var(--sk-ui2-text-primary);
+  }
+
+  html[data-ui="2"] .conductor-quick-stats .stat-pill.error {
+    background: var(--sk-ui2-danger-bg);
+    border-color: var(--sk-ui2-danger-border);
+    color: var(--sk-ui2-danger-text);
+  }
+
+  html[data-ui="2"] .conductor-quick-stats .stat-pill.error strong {
+    color: var(--sk-ui2-danger-text);
+  }
+
+  html[data-ui="2"] .conductor-batch-control {
+    background: var(--sk-ui2-bg-surface);
+    border-color: var(--sk-ui2-border-subtle);
+    border-radius: var(--sk-ui2-radius-md);
+    color: var(--sk-ui2-text-secondary);
+  }
+
+  html[data-ui="2"] .conductor-batch-control input {
+    background: var(--sk-ui2-bg-input);
+    border-color: var(--sk-ui2-border-default);
+    border-radius: var(--sk-ui2-radius-sm);
+    color: var(--sk-ui2-text-primary);
+    font-variant-numeric: tabular-nums;
+  }
+
+  html[data-ui="2"] .conductor-batch-control input:focus {
+    outline: none;
+    border-color: var(--sk-ui2-cobalt);
+    box-shadow: var(--sk-ui2-focus-ring);
+  }
+
+  /* ==========================================================================
+     25. FASE 5 — CONDUTOR: TABELA DA FILA, GRADE DE CARTÕES & PAINEL LATERAL
+     Regiões 100% intocadas: .conductor-thumb-wrap*, .conductor-card-preview*,
+     .conductor-side-panel .paper-wrap e .conductor-side-panel .poster.
+     ========================================================================== */
+
+  html[data-ui="2"] .conductor-table-wrap {
+    background: var(--sk-ui2-bg-surface) !important;
+    border-color: var(--sk-ui2-border-subtle) !important;
+    border-radius: var(--sk-ui2-radius-lg);
+  }
+
+  html[data-ui="2"] .conductor-table th {
+    background: var(--sk-ui2-bg-control) !important;
+    color: var(--sk-ui2-text-muted) !important;
+    border-bottom-color: var(--sk-ui2-border-subtle) !important;
+  }
+
+  html[data-ui="2"] .conductor-table td {
+    background: var(--sk-ui2-bg-surface) !important;
+    color: var(--sk-ui2-text-primary) !important;
+    border-bottom-color: var(--sk-ui2-border-subtle) !important;
+  }
+
+  html[data-ui="2"] .conductor-table tr:hover td {
+    background: var(--sk-ui2-bg-control-hover) !important;
+  }
+
+  html[data-ui="2"] .conductor-table tr.selected td {
+    background: var(--sk-ui2-selected-bg) !important;
+  }
+
+  html[data-ui="2"] .conductor-table tr.selected td:first-child {
+    border-left-color: var(--sk-ui2-cobalt);
+  }
+
+  html[data-ui="2"] .conductor-order-num {
+    color: var(--sk-ui2-text-muted);
+  }
+
+  html[data-ui="2"] .conductor-arrow-btn {
+    background: var(--sk-ui2-bg-control) !important;
+    border-color: var(--sk-ui2-border-default) !important;
+    border-radius: var(--sk-ui2-radius-sm);
+    color: var(--sk-ui2-text-secondary) !important;
+    transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+  }
+
+  html[data-ui="2"] .conductor-arrow-btn:hover:not(:disabled) {
+    background: var(--sk-ui2-bg-control-hover) !important;
+    border-color: var(--sk-ui2-border-strong) !important;
+    color: var(--sk-ui2-text-primary) !important;
+    filter: none;
+  }
+
+  html[data-ui="2"] .conductor-arrow-btn:focus-visible {
+    outline: none;
+    box-shadow: var(--sk-ui2-focus-ring);
+  }
+
+  html[data-ui="2"] .conductor-product-name {
+    color: var(--sk-ui2-text-primary) !important;
+  }
+
+  html[data-ui="2"] .conductor-product-detail {
+    color: var(--sk-ui2-text-muted) !important;
+  }
+
+  html[data-ui="2"] .conductor-price {
+    color: var(--sk-ui2-text-primary) !important;
+    font-variant-numeric: tabular-nums;
+  }
+
+  html[data-ui="2"] .conductor-unit {
+    background: var(--sk-ui2-bg-subtle);
+    border-color: var(--sk-ui2-border-subtle);
+    border-radius: var(--sk-ui2-radius-sm);
+    color: var(--sk-ui2-text-secondary);
+  }
+
+  html[data-ui="2"] .conductor-table input[type="checkbox"],
+  html[data-ui="2"] .conductor-card input[type="checkbox"] {
+    accent-color: var(--sk-ui2-cobalt);
+  }
+
+  html[data-ui="2"] .conductor-table input[type="checkbox"]:focus-visible,
+  html[data-ui="2"] .conductor-card input[type="checkbox"]:focus-visible {
+    outline: none;
+    box-shadow: var(--sk-ui2-focus-ring);
+  }
+
+  /* Acabamento externo dos cartões (Grade) — .conductor-card-preview* intocado */
+  html[data-ui="2"] .conductor-card {
+    background: var(--sk-ui2-bg-surface);
+    border-color: var(--sk-ui2-border-subtle);
+    border-radius: var(--sk-ui2-radius-lg);
+    box-shadow: none;
+    transition: border-color 0.12s ease, box-shadow 0.12s ease, background-color 0.12s ease;
+  }
+
+  html[data-ui="2"] .conductor-card:hover {
+    border-color: var(--sk-ui2-border-strong);
+    box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06);
+  }
+
+  html[data-ui="2"] .conductor-card.selected {
+    border-color: var(--sk-ui2-cobalt);
+    background: var(--sk-ui2-selected-bg);
+    box-shadow: var(--sk-ui2-focus-ring);
+  }
+
+  /* Painel lateral externo — .paper-wrap e .poster 100% intocados */
+  html[data-ui="2"] .conductor-side-panel {
+    background: var(--sk-ui2-bg-surface) !important;
+    border-color: var(--sk-ui2-border-subtle) !important;
+    border-radius: var(--sk-ui2-radius-lg);
+    box-shadow: none;
+  }
+
+  html[data-ui="2"] .conductor-side-panel h3,
+  html[data-ui="2"] .conductor-side-title {
+    color: var(--sk-ui2-text-primary) !important;
+  }
+
+  html[data-ui="2"] .conductor-side-detail,
+  html[data-ui="2"] .conductor-side-label {
+    color: var(--sk-ui2-text-muted) !important;
+  }
+
+  html[data-ui="2"] .conductor-side-details {
+    background: var(--sk-ui2-bg-control);
+    border-color: var(--sk-ui2-border-subtle);
+    border-radius: var(--sk-ui2-radius-md);
+    color: var(--sk-ui2-text-secondary);
+  }
+
+  html[data-ui="2"] .conductor-side-details dt {
+    color: var(--sk-ui2-text-muted);
+  }
+
+  html[data-ui="2"] .conductor-side-details dd {
+    color: var(--sk-ui2-text-primary);
+  }
+
+  /* ==========================================================================
+     27. FASE 6 — IMPORTAÇÃO DE PREÇOS (F3): CABEÇALHO, OPÇÕES, VAZIO E KPIs
+     Escopo estrito em .price-import e dialog.price-confirmation (zero impacto
+     em outros módulos ou regiões de prévia).
+     ========================================================================== */
+
+  html[data-ui="2"] .panel.price-import {
+    background: var(--sk-ui2-bg-surface) !important;
+    border-color: var(--sk-ui2-border-subtle) !important;
+    border-radius: var(--sk-ui2-radius-lg);
+    box-shadow: none;
+  }
+
+  html[data-ui="2"] .price-import .library-heading {
+    padding-bottom: 14px;
+    border-bottom: 1px solid var(--sk-ui2-border-subtle);
+    margin-bottom: 16px;
+  }
+
+  html[data-ui="2"] .price-import .library-heading h2 {
+    color: var(--sk-ui2-text-primary) !important;
+    letter-spacing: -0.015em;
+  }
+
+  html[data-ui="2"] .price-import .library-heading p {
+    color: var(--sk-ui2-text-secondary) !important;
+  }
+
+  html[data-ui="2"] .price-import .library-heading > button,
+  html[data-ui="2"] .price-import .price-selection button:not(.subtle),
+  html[data-ui="2"] dialog.price-confirmation .toolbar button:not(.subtle) {
+    background: var(--sk-ui2-cobalt) !important;
+    border-color: var(--sk-ui2-cobalt) !important;
+    border-radius: var(--sk-ui2-radius-md);
+    color: #ffffff !important;
+    box-shadow: none !important;
+    transition: background-color 0.12s ease, border-color 0.12s ease, opacity 0.12s ease;
+  }
+
+  html[data-ui="2"] .price-import .library-heading > button:hover:not(:disabled),
+  html[data-ui="2"] .price-import .price-selection button:not(.subtle):hover:not(:disabled),
+  html[data-ui="2"] dialog.price-confirmation .toolbar button:not(.subtle):hover:not(:disabled) {
+    background: var(--sk-ui2-cobalt-hover) !important;
+    border-color: var(--sk-ui2-cobalt-hover) !important;
+    filter: none;
+    transform: none;
+  }
+
+  html[data-ui="2"] .price-import button.subtle,
+  html[data-ui="2"] dialog.price-confirmation button.subtle {
+    background: var(--sk-ui2-bg-control) !important;
+    border: 1px solid var(--sk-ui2-border-default) !important;
+    border-radius: var(--sk-ui2-radius-md);
+    color: var(--sk-ui2-text-primary) !important;
+    box-shadow: none !important;
+    transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+  }
+
+  html[data-ui="2"] .price-import button.subtle:hover:not(:disabled),
+  html[data-ui="2"] dialog.price-confirmation button.subtle:hover:not(:disabled) {
+    background: var(--sk-ui2-bg-control-hover) !important;
+    border-color: var(--sk-ui2-border-strong) !important;
+    color: var(--sk-ui2-text-primary) !important;
+    filter: none;
+    transform: none;
+  }
+
+  html[data-ui="2"] .price-import button:disabled,
+  html[data-ui="2"] dialog.price-confirmation button:disabled {
+    opacity: 0.48;
+    cursor: not-allowed;
+    box-shadow: none !important;
+  }
+
+  html[data-ui="2"] .price-import button:focus-visible,
+  html[data-ui="2"] dialog.price-confirmation button:focus-visible {
+    outline: none;
+    box-shadow: var(--sk-ui2-focus-ring) !important;
+  }
+
+  /* Área de opções e arquivo DBF */
+  html[data-ui="2"] .price-import .import-options {
+    background: var(--sk-ui2-bg-control);
+    border: 1px solid var(--sk-ui2-border-subtle);
+    border-radius: var(--sk-ui2-radius-lg);
+    padding: 12px 16px;
+    margin: 0 0 16px;
+  }
+
+  html[data-ui="2"] .price-import .import-options label {
+    color: var(--sk-ui2-text-secondary);
+    font-size: 12px;
+    font-weight: 600;
+  }
+
+  html[data-ui="2"] .price-import .import-options select,
+  html[data-ui="2"] .price-import .library-toolbar input,
+  html[data-ui="2"] .price-import .library-toolbar select {
+    background: var(--sk-ui2-bg-input) !important;
+    border: 1px solid var(--sk-ui2-border-default) !important;
+    border-radius: var(--sk-ui2-radius-md);
+    color: var(--sk-ui2-text-primary) !important;
+    box-shadow: none;
+    transition: border-color 0.12s ease, box-shadow 0.12s ease;
+  }
+
+  html[data-ui="2"] .price-import .import-options select:focus,
+  html[data-ui="2"] .price-import .library-toolbar input:focus,
+  html[data-ui="2"] .price-import .library-toolbar select:focus {
+    outline: none;
+    border-color: var(--sk-ui2-cobalt) !important;
+    box-shadow: var(--sk-ui2-focus-ring) !important;
+  }
+
+  html[data-ui="2"] .price-import .import-options strong {
+    color: var(--sk-ui2-text-primary);
+    font-size: 13px;
+  }
+
+  html[data-ui="2"] .price-import .import-options small {
+    color: var(--sk-ui2-text-muted);
+  }
+
+  /* Estado vazio */
+  html[data-ui="2"] .price-import > .empty {
+    background: var(--sk-ui2-bg-control) !important;
+    border: 1px dashed var(--sk-ui2-border-default) !important;
+    border-radius: var(--sk-ui2-radius-lg);
+    color: var(--sk-ui2-text-secondary) !important;
+    padding: 28px 20px;
+    text-align: center;
+    margin: 12px 0 18px;
+  }
+
+  /* Indicadores KPI (F3) — contraste garantido em Light e Dark */
+  html[data-ui="2"] .price-import .import-stats {
+    gap: 10px;
+    margin: 14px 0 16px;
+  }
+
+  html[data-ui="2"] .price-import .import-stats span {
+    background: var(--sk-ui2-bg-control) !important;
+    border: 1px solid var(--sk-ui2-border-subtle) !important;
+    border-radius: var(--sk-ui2-radius-md);
+    box-shadow: none;
+    color: var(--sk-ui2-text-muted) !important;
+    padding: 10px 14px;
+    transition: border-color 0.12s ease;
+  }
+
+  html[data-ui="2"] .price-import .import-stats span:hover {
+    border-color: var(--sk-ui2-border-default) !important;
+    transform: none;
+  }
+
+  html[data-ui="2"] .price-import .import-stats span strong {
+    font-size: 20px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    color: var(--sk-ui2-text-primary) !important;
+  }
+
+  html[data-ui="2"] .price-import .import-stats span:nth-child(1) strong {
+    color: var(--sk-ui2-text-primary) !important;
+  }
+
+  html[data-ui="2"] .price-import .import-stats span:nth-child(2) strong {
+    color: var(--sk-ui2-cobalt-text) !important;
+  }
+
+  html[data-ui="2"] .price-import .import-stats span:nth-child(3) strong {
+    color: var(--sk-ui2-text-secondary) !important;
+  }
+
+  html[data-ui="2"] .price-import .import-stats span:nth-child(4) strong {
+    color: var(--sk-ui2-warning-text) !important;
+  }
+
+  html[data-ui="2"] .price-import .import-stats span:nth-child(5) strong {
+    color: var(--sk-ui2-danger-text) !important;
+  }
+
+  /* Avisos, erros e legendas */
+  html[data-ui="2"] .price-import .import-warnings p {
+    background: var(--sk-ui2-warning-bg) !important;
+    border: 1px solid var(--sk-ui2-warning-border) !important;
+    border-radius: var(--sk-ui2-radius-md);
+    color: var(--sk-ui2-warning-text) !important;
+  }
+
+  html[data-ui="2"] .price-import .error-text {
+    color: var(--sk-ui2-danger-text) !important;
+  }
+
+  html[data-ui="2"] .price-import .import-caption {
+    color: var(--sk-ui2-text-muted) !important;
+  }
+
+  /* ==========================================================================
+     28. FASE 6 — IMPORTAÇÃO DE PREÇOS (F3): TABELA, PAGINAÇÃO, HISTÓRICO & MODAL
+     ========================================================================== */
+
+  html[data-ui="2"] .price-import .import-table-wrap,
+  html[data-ui="2"] dialog.price-confirmation .import-table-wrap {
+    background: var(--sk-ui2-bg-surface) !important;
+    border: 1px solid var(--sk-ui2-border-subtle) !important;
+    border-radius: var(--sk-ui2-radius-lg);
+  }
+
+  html[data-ui="2"] .price-import .import-table th,
+  html[data-ui="2"] dialog.price-confirmation .import-table th {
+    background: var(--sk-ui2-bg-control) !important;
+    color: var(--sk-ui2-text-muted) !important;
+    border-bottom: 1px solid var(--sk-ui2-border-subtle) !important;
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+
+  html[data-ui="2"] .price-import .import-table td,
+  html[data-ui="2"] dialog.price-confirmation .import-table td {
+    background: var(--sk-ui2-bg-surface) !important;
+    color: var(--sk-ui2-text-primary) !important;
+    border-bottom: 1px solid var(--sk-ui2-border-subtle) !important;
+    font-variant-numeric: tabular-nums;
+  }
+
+  html[data-ui="2"] .price-import .import-table tbody tr:hover td,
+  html[data-ui="2"] dialog.price-confirmation .import-table tbody tr:hover td {
+    background: var(--sk-ui2-bg-control-hover) !important;
+  }
+
+  html[data-ui="2"] .price-import .import-table small,
+  html[data-ui="2"] dialog.price-confirmation .import-table small {
+    color: var(--sk-ui2-text-muted) !important;
+  }
+
+  html[data-ui="2"] .price-import .import-table summary {
+    color: var(--sk-ui2-cobalt-text);
+    font-weight: 600;
+  }
+
+  html[data-ui="2"] .price-import .code-cell {
+    color: var(--sk-ui2-text-secondary) !important;
+    font-variant-numeric: tabular-nums;
+  }
+
+  html[data-ui="2"] .price-import .comparison-status {
+    background: var(--sk-ui2-cobalt-soft) !important;
+    border: 1px solid var(--sk-ui2-cobalt-border);
+    border-radius: var(--sk-ui2-radius-sm);
+    color: var(--sk-ui2-cobalt-text) !important;
+    font-weight: 600;
+  }
+
+  html[data-ui="2"] .price-import .comparison-status.conflict {
+    background: var(--sk-ui2-warning-bg) !important;
+    border: 1px solid var(--sk-ui2-warning-border);
+    color: var(--sk-ui2-warning-text) !important;
+  }
+
+  html[data-ui="2"] .price-import input[type="checkbox"],
+  html[data-ui="2"] dialog.price-confirmation input[type="checkbox"] {
+    accent-color: var(--sk-ui2-cobalt);
+  }
+
+  html[data-ui="2"] .price-import input[type="checkbox"]:focus-visible,
+  html[data-ui="2"] dialog.price-confirmation input[type="checkbox"]:focus-visible {
+    outline: none;
+    box-shadow: var(--sk-ui2-focus-ring);
+  }
+
+  html[data-ui="2"] .price-import .import-pagination {
+    color: var(--sk-ui2-text-secondary);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Histórico local de preços */
+  html[data-ui="2"] .price-import .price-history {
+    border-top-color: var(--sk-ui2-border-subtle);
+  }
+
+  html[data-ui="2"] .price-import .price-history [role="status"] {
+    background: var(--sk-ui2-bg-control);
+    border: 1px solid var(--sk-ui2-border-subtle);
+    border-radius: var(--sk-ui2-radius-lg);
+    padding: 14px 16px;
+    margin-bottom: 14px;
+  }
+
+  html[data-ui="2"] .price-import .price-history h3 {
+    color: var(--sk-ui2-text-primary);
+    margin: 0 0 6px;
+    font-size: 14px;
+  }
+
+  html[data-ui="2"] .price-import .price-history summary {
+    color: var(--sk-ui2-cobalt-text);
+    font-size: 13px;
+    font-weight: 600;
+  }
+
+  html[data-ui="2"] .price-import .price-history summary:focus-visible {
+    outline: none;
+    box-shadow: var(--sk-ui2-focus-ring);
+    border-radius: var(--sk-ui2-radius-sm);
+  }
+
+  html[data-ui="2"] .price-import .price-history p:not(.error-text) {
+    color: var(--sk-ui2-text-secondary) !important;
+    font-size: 12.5px;
+  }
+
+  html[data-ui="2"] .price-import .price-history p.error-text {
+    color: var(--sk-ui2-danger-text) !important;
+    font-size: 12.5px;
+  }
+
+  html[data-ui="2"] .price-import .price-history li {
+    background: var(--sk-ui2-bg-control);
+    border-color: var(--sk-ui2-border-subtle);
+    border-radius: var(--sk-ui2-radius-md);
+    color: var(--sk-ui2-text-primary);
+  }
+
+  html[data-ui="2"] .price-import .price-history li strong {
+    color: var(--sk-ui2-text-primary);
+  }
+
+  html[data-ui="2"] .price-import .price-history li small {
+    color: var(--sk-ui2-text-muted);
+  }
+
+  /* Modal de confirmação de atualização/restauração de preços */
+  html[data-ui="2"] dialog.price-confirmation {
+    background: var(--sk-ui2-bg-surface) !important;
+    border: 1px solid var(--sk-ui2-border-default) !important;
+    border-radius: var(--sk-ui2-radius-lg);
+    color: var(--sk-ui2-text-primary) !important;
+    box-shadow: var(--sk-ui2-shadow-modal);
+  }
+
+  html[data-ui="2"] dialog.price-confirmation::backdrop {
+    background: var(--sk-ui2-bg-backdrop);
+  }
+
+  html[data-ui="2"] dialog.price-confirmation h2 {
+    color: var(--sk-ui2-text-primary) !important;
+    margin-top: 0;
+  }
+
+  html[data-ui="2"] dialog.price-confirmation p {
+    color: var(--sk-ui2-text-secondary) !important;
+  }
+
+  html[data-ui="2"] dialog.price-confirmation .price-accept {
+    background: var(--sk-ui2-bg-control);
+    border: 1px solid var(--sk-ui2-border-subtle);
+    border-radius: var(--sk-ui2-radius-md);
+    padding: 10px 12px;
+    color: var(--sk-ui2-text-primary);
+    font-size: 13px;
+  }
+
+  /* ==========================================================================
+     29. FASE 7 — PASTAS DE OFERTAS (F4): CONTAINER, SIDEBAR, CABEÇALHO & KPIs
+     Escopo estrito em .offer-folders e .sk-conductor-batch-modal.
+     REGIÕES PROTEGIDAS (INTOCÁVEIS): .offer-preview-box .paper-wrap, .poster,
+     .imported-poster, canvas e largura reservada (330px) da prévia lateral.
+     ========================================================================== */
+
+  html[data-ui="2"] .panel.offer-folders {
+    background: var(--sk-ui2-bg-surface) !important;
+    border-color: var(--sk-ui2-border-subtle) !important;
+    border-radius: var(--sk-ui2-radius-lg);
+    box-shadow: none;
+  }
+
+  html[data-ui="2"] .offer-folders .library-heading {
+    border-bottom-color: var(--sk-ui2-border-subtle);
+  }
+
+  html[data-ui="2"] .offer-folders .library-heading h2 {
+    color: var(--sk-ui2-text-primary) !important;
+  }
+
+  html[data-ui="2"] .offer-folders .library-heading p {
+    color: var(--sk-ui2-text-secondary) !important;
+  }
+
+  html[data-ui="2"] .offer-folders .library-layout > aside {
+    background: var(--sk-ui2-bg-control) !important;
+    border: 1px solid var(--sk-ui2-border-subtle) !important;
+    border-radius: var(--sk-ui2-radius-lg);
+    box-shadow: none;
+  }
+
+  html[data-ui="2"] .offer-folders .offer-create-form {
+    border-bottom-color: var(--sk-ui2-border-subtle);
+  }
+
+  html[data-ui="2"] .offer-folders .offer-create-form label {
+    color: var(--sk-ui2-text-secondary);
+  }
+
+  html[data-ui="2"] .offer-folders .offer-create-form input,
+  html[data-ui="2"] .offer-folders .library-toolbar input,
+  html[data-ui="2"] .offer-folders .library-toolbar select,
+  html[data-ui="2"] .offer-folders .sk-offer-manual-form input,
+  html[data-ui="2"] .offer-folders .sk-offer-batch-size input {
+    background: var(--sk-ui2-bg-input) !important;
+    border: 1px solid var(--sk-ui2-border-default) !important;
+    border-radius: var(--sk-ui2-radius-md);
+    color: var(--sk-ui2-text-primary) !important;
+    box-shadow: none;
+    transition: border-color 0.12s ease, box-shadow 0.12s ease;
+  }
+
+  html[data-ui="2"] .offer-folders .offer-create-form input:focus,
+  html[data-ui="2"] .offer-folders .library-toolbar input:focus,
+  html[data-ui="2"] .offer-folders .library-toolbar select:focus,
+  html[data-ui="2"] .offer-folders .sk-offer-manual-form input:focus,
+  html[data-ui="2"] .offer-folders .sk-offer-batch-size input:focus {
+    outline: none;
+    border-color: var(--sk-ui2-cobalt) !important;
+    box-shadow: var(--sk-ui2-focus-ring) !important;
+  }
+
+  html[data-ui="2"] .offer-folders .offer-create-form button[type="submit"],
+  html[data-ui="2"] .offer-folders .offer-campaign-header .toolbar button:not(.subtle),
+  html[data-ui="2"] .offer-folders .sk-offer-manual-form button[type="submit"] {
+    background: var(--sk-ui2-cobalt) !important;
+    border: 1px solid var(--sk-ui2-cobalt) !important;
+    border-radius: var(--sk-ui2-radius-md);
+    color: #ffffff !important;
+    box-shadow: none !important;
+    transition: background-color 0.12s ease, border-color 0.12s ease, opacity 0.12s ease;
+  }
+
+  html[data-ui="2"] .offer-folders .offer-create-form button[type="submit"]:hover:not(:disabled),
+  html[data-ui="2"] .offer-folders .offer-campaign-header .toolbar button:not(.subtle):hover:not(:disabled),
+  html[data-ui="2"] .offer-folders .sk-offer-manual-form button[type="submit"]:hover:not(:disabled) {
+    background: var(--sk-ui2-cobalt-hover) !important;
+    border-color: var(--sk-ui2-cobalt-hover) !important;
+    filter: none;
+    transform: none;
+  }
+
+  html[data-ui="2"] .offer-folders .offer-folder-list .folder {
+    background: transparent !important;
+    border: 1px solid transparent !important;
+    border-radius: var(--sk-ui2-radius-md);
+    color: var(--sk-ui2-text-primary) !important;
+    box-shadow: none !important;
+    transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+  }
+
+  html[data-ui="2"] .offer-folders .offer-folder-list .folder:hover {
+    background: var(--sk-ui2-bg-control-hover) !important;
+    border-color: var(--sk-ui2-border-subtle) !important;
+  }
+
+  html[data-ui="2"] .offer-folders .offer-folder-list .folder small {
+    color: var(--sk-ui2-text-muted) !important;
+  }
+
+  html[data-ui="2"] .offer-folders .offer-folder-list .folder.selected {
+    background: var(--sk-ui2-selected-bg) !important;
+    border-color: var(--sk-ui2-selected-border) !important;
+    color: var(--sk-ui2-cobalt-text) !important;
+  }
+
+  html[data-ui="2"] .offer-folders .offer-folder-list .folder.selected small {
+    color: var(--sk-ui2-cobalt-text) !important;
+    opacity: 0.85;
+  }
+
+  html[data-ui="2"] .offer-folders .offer-campaign-header {
+    background: var(--sk-ui2-bg-control) !important;
+    border: 1px solid var(--sk-ui2-border-subtle) !important;
+    border-radius: var(--sk-ui2-radius-lg);
+  }
+
+  html[data-ui="2"] .offer-folders .offer-campaign-header h3 {
+    color: var(--sk-ui2-text-primary) !important;
+  }
+
+  html[data-ui="2"] .offer-folders .offer-campaign-header p,
+  html[data-ui="2"] .offer-folders .offer-campaign-header small {
+    color: var(--sk-ui2-text-secondary) !important;
+  }
+
+  html[data-ui="2"] .offer-folders .offer-campaign-header .status {
+    background: var(--sk-ui2-success-bg) !important;
+    color: var(--sk-ui2-success-text) !important;
+    border: 1px solid var(--sk-ui2-success-border) !important;
+    border-radius: var(--sk-ui2-radius-sm);
+    font-variant-numeric: tabular-nums;
+  }
+
+  html[data-ui="2"] .offer-folders button.subtle {
+    background: var(--sk-ui2-bg-control) !important;
+    border: 1px solid var(--sk-ui2-border-default) !important;
+    border-radius: var(--sk-ui2-radius-md);
+    color: var(--sk-ui2-text-primary) !important;
+    box-shadow: none !important;
+    transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+  }
+
+  html[data-ui="2"] .offer-folders button.subtle:hover:not(:disabled) {
+    background: var(--sk-ui2-bg-control-hover) !important;
+    border-color: var(--sk-ui2-border-strong) !important;
+    color: var(--sk-ui2-text-primary) !important;
+    filter: none;
+    transform: none;
+  }
+
+  html[data-ui="2"] .offer-folders button:focus-visible {
+    outline: none;
+    box-shadow: var(--sk-ui2-focus-ring) !important;
+  }
+
+  html[data-ui="2"] .offer-folders .sk-offer-mode-btn {
+    background: var(--sk-ui2-bg-surface) !important;
+    color: var(--sk-ui2-text-secondary) !important;
+    border-color: var(--sk-ui2-border-default) !important;
+  }
+
+  html[data-ui="2"] .offer-folders .sk-offer-mode-btn.is-compact,
+  html[data-ui="2"] .offer-folders .sk-offer-add-manual-btn.is-open {
+    background: var(--sk-ui2-cobalt-soft) !important;
+    color: var(--sk-ui2-cobalt-text) !important;
+    border-color: var(--sk-ui2-cobalt-border) !important;
+  }
+
+  html[data-ui="2"] .offer-folders .sk-offer-a6-btn {
+    background: var(--sk-ui2-success-bg) !important;
+    color: var(--sk-ui2-success-text) !important;
+    border-color: var(--sk-ui2-success-border) !important;
+  }
+
+  html[data-ui="2"] .offer-folders .sk-offer-a6-btn:hover:not(:disabled) {
+    filter: brightness(0.97);
+  }
+
+  html[data-ui="2"] .offer-folders .sk-offer-box-toggle {
+    background: var(--sk-ui2-bg-surface);
+    border-color: var(--sk-ui2-border-default);
+    border-radius: var(--sk-ui2-radius-md);
+    color: var(--sk-ui2-text-secondary);
+  }
+
+  html[data-ui="2"] .offer-folders .sk-offer-box-toggle:hover {
+    background: var(--sk-ui2-bg-control-hover);
+    border-color: var(--sk-ui2-border-strong);
+    color: var(--sk-ui2-text-primary);
+  }
+
+  html[data-ui="2"] .offer-folders .sk-offer-box-toggle.is-enabled {
+    background: var(--sk-ui2-cobalt-soft);
+    border-color: var(--sk-ui2-cobalt-border);
+    color: var(--sk-ui2-cobalt-text);
+  }
+
+  html[data-ui="2"] .offer-folders .sk-offer-box-toggle input[type="checkbox"],
+  html[data-ui="2"] .offer-folders .sk-offer-box-toggle input[type="radio"] {
+    accent-color: var(--sk-ui2-cobalt);
+  }
+
+  html[data-ui="2"] .offer-folders .sk-offer-import-policy-hint {
+    color: var(--sk-ui2-text-muted);
+  }
+
+  /* KPI Strip das Pastas de Ofertas */
+  html[data-ui="2"] .offer-folders .import-stats span {
+    background: var(--sk-ui2-bg-control) !important;
+    border: 1px solid var(--sk-ui2-border-subtle) !important;
+    border-radius: var(--sk-ui2-radius-md);
+    box-shadow: none;
+    color: var(--sk-ui2-text-muted) !important;
+  }
+
+  html[data-ui="2"] .offer-folders .import-stats span strong {
+    color: var(--sk-ui2-text-primary) !important;
+  }
+
+  /* Formulário de adição manual */
+  html[data-ui="2"] .offer-folders .sk-offer-manual-form {
+    background: var(--sk-ui2-bg-control);
+    border-color: var(--sk-ui2-border-default);
+    border-radius: var(--sk-ui2-radius-lg);
+  }
+
+  html[data-ui="2"] .offer-folders .sk-offer-manual-form-head strong {
+    color: var(--sk-ui2-text-primary);
+  }
+
+  html[data-ui="2"] .offer-folders .sk-offer-manual-form-head small {
+    color: var(--sk-ui2-text-muted);
+  }
+
+  html[data-ui="2"] .offer-folders .sk-offer-manual-form-grid label {
+    color: var(--sk-ui2-text-secondary);
+  }
+
+  html[data-ui="2"] .offer-folders .sk-offer-manual-hint.is-ok,
+  html[data-ui="2"] .offer-folders .sk-offer-manual-hint.is-success {
+    background: var(--sk-ui2-success-bg);
+    color: var(--sk-ui2-success-text);
+    border-color: var(--sk-ui2-success-border);
+  }
+
+  html[data-ui="2"] .offer-folders .sk-offer-manual-hint.is-warn {
+    background: var(--sk-ui2-warning-bg);
+    color: var(--sk-ui2-warning-text);
+    border-color: var(--sk-ui2-warning-border);
+  }
+
+  /* ==========================================================================
+     30. FASE 7 — PASTAS DE OFERTAS (F4): ESTÁGIOS, LOTE, TABELA, GAVETAS,
+         CHROME DA PRÉVIA LATERAL (SEM .paper-wrap/.poster) E MODAL CONDUTOR
+     ========================================================================== */
+
+  html[data-ui="2"] .offer-folders .sk-offer-stage-title {
+    color: var(--sk-ui2-text-secondary);
+  }
+
+  html[data-ui="2"] .offer-folders .sk-offer-stage-subtitle {
+    color: var(--sk-ui2-text-muted);
+  }
+
+  html[data-ui="2"] .offer-folders .sk-offer-stage-card {
+    background: var(--sk-ui2-bg-surface);
+    border-color: var(--sk-ui2-border-subtle);
+    border-radius: var(--sk-ui2-radius-md);
+    box-shadow: none;
+    transition: border-color 0.12s ease, background-color 0.12s ease;
+  }
+
+  html[data-ui="2"] .offer-folders .sk-offer-stage-card:hover {
+    background: var(--sk-ui2-bg-control-hover);
+    border-color: var(--sk-ui2-border-default);
+    transform: none;
+  }
+
+  html[data-ui="2"] .offer-folders .sk-offer-stage-card.is-selected {
+    background: var(--sk-ui2-cobalt-soft);
+    border-color: var(--sk-ui2-cobalt);
+    box-shadow: inset 0 0 0 1px var(--sk-ui2-cobalt);
+  }
+
+  html[data-ui="2"] .offer-folders .sk-offer-stage-label {
+    color: var(--sk-ui2-text-primary);
+  }
+
+  html[data-ui="2"] .offer-folders .sk-offer-stage-card.is-selected .sk-offer-stage-label {
+    color: var(--sk-ui2-cobalt-text);
+  }
+
+  html[data-ui="2"] .offer-folders .sk-offer-stage-sub,
+  html[data-ui="2"] .offer-folders .sk-offer-stage-count {
+    color: var(--sk-ui2-text-muted);
+  }
+
+  html[data-ui="2"] .offer-folders .sk-offer-stage-count.has-items {
+    color: var(--sk-ui2-success-text);
+  }
+
+  html[data-ui="2"] .offer-folders .sk-offer-stage-card.is-selected .sk-offer-stage-sub,
+  html[data-ui="2"] .offer-folders .sk-offer-stage-card.is-selected .sk-offer-stage-count {
+    color: var(--sk-ui2-cobalt-text);
+  }
+
+  /* Barra de impressão/exportação em lote */
+  html[data-ui="2"] .offer-folders .sk-offer-batch-bar {
+    background: var(--sk-ui2-bg-control);
+    border-color: var(--sk-ui2-border-subtle);
+    border-radius: var(--sk-ui2-radius-lg);
+  }
+
+  html[data-ui="2"] .offer-folders .sk-offer-batch-bar.is-filtered {
+    background: var(--sk-ui2-success-bg);
+    border-color: var(--sk-ui2-success-border);
+  }
+
+  html[data-ui="2"] .offer-folders .sk-offer-batch-title {
+    color: var(--sk-ui2-text-primary);
+  }
+
+  html[data-ui="2"] .offer-folders .sk-offer-batch-bar.is-filtered .sk-offer-batch-title,
+  html[data-ui="2"] .offer-folders .sk-offer-batch-count.has-queue {
+    color: var(--sk-ui2-success-text);
+  }
+
+  html[data-ui="2"] .offer-folders .sk-offer-batch-count,
+  html[data-ui="2"] .offer-folders .sk-offer-batch-hint {
+    color: var(--sk-ui2-text-muted);
+  }
+
+  html[data-ui="2"] .offer-folders .sk-offer-batch-size {
+    color: var(--sk-ui2-text-secondary);
+  }
+
+  html[data-ui="2"] .offer-folders .sk-offer-btn-print {
+    background: var(--sk-ui2-success-solid) !important;
+    border-radius: var(--sk-ui2-radius-md) !important;
+    box-shadow: none !important;
+  }
+
+  html[data-ui="2"] .offer-folders .sk-offer-btn-export {
+    background: var(--sk-ui2-cobalt) !important;
+    border-radius: var(--sk-ui2-radius-md) !important;
+    box-shadow: none !important;
+  }
+
+  html[data-ui="2"] .offer-folders .sk-offer-btn-export:hover:not(:disabled) {
+    background: var(--sk-ui2-cobalt-hover) !important;
+  }
+
+  /* Tabela principal da campanha */
+  html[data-ui="2"] .offer-folders .offer-workspace .import-table-wrap {
+    background: var(--sk-ui2-bg-surface) !important;
+    border: 1px solid var(--sk-ui2-border-subtle) !important;
+    border-radius: var(--sk-ui2-radius-lg);
+  }
+
+  html[data-ui="2"] .offer-folders .offer-workspace .import-table th {
+    background: var(--sk-ui2-bg-control) !important;
+    color: var(--sk-ui2-text-muted) !important;
+    border-bottom: 1px solid var(--sk-ui2-border-subtle) !important;
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+
+  html[data-ui="2"] .offer-folders .offer-workspace .import-table td {
+    background: var(--sk-ui2-bg-surface) !important;
+    color: var(--sk-ui2-text-primary) !important;
+    border-bottom: 1px solid var(--sk-ui2-border-subtle) !important;
+  }
+
+  html[data-ui="2"] .offer-folders .offer-workspace .import-table tbody tr:hover td {
+    background: var(--sk-ui2-bg-control) !important;
+  }
+
+  html[data-ui="2"] .offer-folders .offer-workspace .code-cell {
+    color: var(--sk-ui2-text-secondary) !important;
+  }
+
+  html[data-ui="2"] .offer-folders .offer-poster-row {
+    background: var(--sk-ui2-bg-control) !important;
+    border-color: var(--sk-ui2-border-subtle) !important;
+    border-radius: var(--sk-ui2-radius-md);
+    box-shadow: none !important;
+    transition: border-color 0.12s ease, background-color 0.12s ease;
+  }
+
+  html[data-ui="2"] .offer-folders .offer-poster-row:hover {
+    background: var(--sk-ui2-bg-control-hover) !important;
+    border-color: var(--sk-ui2-border-default) !important;
+  }
+
+  html[data-ui="2"] .offer-folders .offer-poster-row.is-active {
+    background: var(--sk-ui2-selected-bg) !important;
+    border-color: var(--sk-ui2-cobalt) !important;
+    box-shadow: inset 0 0 0 1px var(--sk-ui2-cobalt) !important;
+  }
+
+  html[data-ui="2"] .offer-folders .sk-offer-poster-title {
+    color: var(--sk-ui2-text-primary) !important;
+  }
+
+  html[data-ui="2"] .offer-folders .sk-offer-poster-price-wrap {
+    color: var(--sk-ui2-text-secondary) !important;
+  }
+
+  html[data-ui="2"] .offer-folders .sk-offer-poster-price,
+  html[data-ui="2"] .offer-folders .sk-offer-scheduled-price {
+    color: var(--sk-ui2-success-text) !important;
+  }
+
+  html[data-ui="2"] .offer-folders .sk-offer-badge-box {
+    background: var(--sk-ui2-success-bg);
+    color: var(--sk-ui2-success-text);
+    border: 1px solid var(--sk-ui2-success-border);
+  }
+
+  html[data-ui="2"] .offer-folders .sk-offer-badge-extra {
+    background: var(--sk-ui2-cobalt-soft);
+    color: var(--sk-ui2-cobalt-text);
+    border: 1px solid var(--sk-ui2-cobalt-border);
+  }
+
+  html[data-ui="2"] .offer-folders .sk-offer-badge-lib {
+    background: var(--sk-ui2-warning-bg);
+    color: var(--sk-ui2-warning-text);
+    border: 1px solid var(--sk-ui2-warning-border);
+  }
+
+  html[data-ui="2"] .offer-folders .comparison-status {
+    background: var(--sk-ui2-cobalt-soft) !important;
+    color: var(--sk-ui2-cobalt-text) !important;
+    border: 1px solid var(--sk-ui2-cobalt-border);
+    border-radius: var(--sk-ui2-radius-sm);
+  }
+
+  html[data-ui="2"] .offer-folders .comparison-status.conflict {
+    background: var(--sk-ui2-warning-bg) !important;
+    color: var(--sk-ui2-warning-text) !important;
+    border-color: var(--sk-ui2-warning-border);
+  }
+
+  html[data-ui="2"] .offer-folders .sk-offer-row-btn.is-preview-active,
+  html[data-ui="2"] .offer-folders .sk-offer-row-btn.is-expanded {
+    background: var(--sk-ui2-cobalt-soft) !important;
+    color: var(--sk-ui2-cobalt-text) !important;
+    border-color: var(--sk-ui2-cobalt-border) !important;
+  }
+
+  html[data-ui="2"] .offer-folders .sk-offer-drawer-body {
+    border-top-color: var(--sk-ui2-border-subtle);
+  }
+
+  html[data-ui="2"] .offer-folders .sk-offer-drawer-meta {
+    color: var(--sk-ui2-text-muted);
+  }
+
+  html[data-ui="2"] .offer-folders .sk-offer-drawer-meta strong {
+    color: var(--sk-ui2-text-primary);
+  }
+
+  html[data-ui="2"] .offer-folders .sk-offer-drawer-psd {
+    color: var(--sk-ui2-cobalt-text);
+  }
+
+  html[data-ui="2"] .offer-folders .sk-offer-ver-btn.is-green {
+    background: var(--sk-ui2-success-bg) !important;
+    color: var(--sk-ui2-success-text) !important;
+    border-color: var(--sk-ui2-success-border) !important;
+  }
+
+  html[data-ui="2"] .offer-folders .sk-offer-ver-btn.is-indigo,
+  html[data-ui="2"] .offer-folders .sk-offer-ver-btn.is-blue {
+    background: var(--sk-ui2-cobalt-soft) !important;
+    color: var(--sk-ui2-cobalt-text) !important;
+    border-color: var(--sk-ui2-cobalt-border) !important;
+  }
+
+  html[data-ui="2"] .offer-folders .sk-offer-ver-btn.is-danger {
+    background: var(--sk-ui2-danger-bg) !important;
+    color: var(--sk-ui2-danger-text) !important;
+    border-color: var(--sk-ui2-danger-border) !important;
+  }
+
+  html[data-ui="2"] .offer-folders .sk-offer-extra-box,
+  html[data-ui="2"] .offer-folders .sk-offer-unlinked-box {
+    background: var(--sk-ui2-bg-surface);
+    border-color: var(--sk-ui2-border-subtle);
+    border-radius: var(--sk-ui2-radius-md);
+  }
+
+  html[data-ui="2"] .offer-folders .sk-offer-extra-box-title {
+    color: var(--sk-ui2-text-primary);
+  }
+
+  html[data-ui="2"] .offer-folders .sk-offer-extra-row {
+    background: var(--sk-ui2-bg-control);
+    border-color: var(--sk-ui2-border-subtle);
+    border-radius: var(--sk-ui2-radius-sm);
+  }
+
+  html[data-ui="2"] .offer-folders .sk-offer-extra-file {
+    color: var(--sk-ui2-text-secondary);
+  }
+
+  html[data-ui="2"] .offer-folders .sk-offer-unlinked-row {
+    border-bottom-color: var(--sk-ui2-border-subtle);
+  }
+
+  html[data-ui="2"] .offer-folders input[type="checkbox"] {
+    accent-color: var(--sk-ui2-cobalt);
+  }
+
+  /* Chrome da caixa de prévia lateral (.paper-wrap e .poster 100% intocados) */
+  html[data-ui="2"] .offer-folders .offer-preview-box {
+    background: var(--sk-ui2-bg-control) !important;
+    border: 1px solid var(--sk-ui2-border-subtle) !important;
+    border-radius: var(--sk-ui2-radius-lg);
+    box-shadow: none;
+  }
+
+  html[data-ui="2"] .offer-folders .offer-preview-box h3 {
+    color: var(--sk-ui2-text-primary) !important;
+  }
+
+  html[data-ui="2"] .offer-folders .sk-offer-preview-meta {
+    background: var(--sk-ui2-bg-surface);
+    border-color: var(--sk-ui2-border-subtle);
+    border-radius: var(--sk-ui2-radius-md);
+  }
+
+  html[data-ui="2"] .offer-folders .sk-offer-preview-title {
+    color: var(--sk-ui2-text-primary);
+  }
+
+  html[data-ui="2"] .offer-folders .sk-offer-preview-sub {
+    color: var(--sk-ui2-text-secondary);
+  }
+
+  html[data-ui="2"] .offer-folders .sk-offer-preview-sub strong {
+    color: var(--sk-ui2-text-primary);
+  }
+
+  html[data-ui="2"] .offer-folders .sk-offer-preview-file {
+    color: var(--sk-ui2-cobalt-text);
+  }
+
+  html[data-ui="2"] .offer-folders .offer-preview-box > button {
+    border-radius: var(--sk-ui2-radius-md) !important;
+    box-shadow: none !important;
+    transition: filter 0.12s ease, opacity 0.12s ease;
+  }
+
+  html[data-ui="2"] .offer-folders .offer-preview-box > button:hover:not(:disabled) {
+    filter: brightness(0.95);
+  }
+
+  html[data-ui="2"] .offer-folders .offer-preview-box > .empty {
+    background: var(--sk-ui2-bg-surface);
+    border: 1px dashed var(--sk-ui2-border-default);
+    border-radius: var(--sk-ui2-radius-md);
+    color: var(--sk-ui2-text-secondary);
+    padding: 20px 14px;
+    text-align: center;
+  }
+
+  /* Modal de envio em lote para o Condutor */
+  html[data-ui="2"] .sk-conductor-batch-modal {
+    background: var(--sk-ui2-bg-surface) !important;
+    border: 1px solid var(--sk-ui2-border-default) !important;
+    border-radius: var(--sk-ui2-radius-lg);
+    box-shadow: var(--sk-ui2-shadow-modal);
+    color: var(--sk-ui2-text-primary);
+  }
+
+  html[data-ui="2"] .sk-conductor-batch-header h2 {
+    color: var(--sk-ui2-text-primary);
+  }
+
+  html[data-ui="2"] .sk-conductor-batch-header p {
+    color: var(--sk-ui2-text-secondary);
+  }
+
+  html[data-ui="2"] .sk-conductor-batch-stat {
+    background: var(--sk-ui2-bg-control);
+    border-color: var(--sk-ui2-border-subtle);
+    border-radius: var(--sk-ui2-radius-md);
+  }
+
+  html[data-ui="2"] .sk-conductor-batch-stat span {
+    color: var(--sk-ui2-text-muted);
+  }
+
+  html[data-ui="2"] .sk-conductor-batch-stat strong {
+    color: var(--sk-ui2-text-primary);
+  }
+
+  html[data-ui="2"] .sk-conductor-batch-warning {
+    background: var(--sk-ui2-warning-bg);
+    border-color: var(--sk-ui2-warning-border);
+    color: var(--sk-ui2-warning-text);
+    border-radius: var(--sk-ui2-radius-md);
+  }
+
+  html[data-ui="2"] .sk-conductor-batch-fieldset {
+    border-color: var(--sk-ui2-border-default);
+    border-radius: var(--sk-ui2-radius-lg);
+  }
+
+  html[data-ui="2"] .sk-conductor-batch-fieldset legend,
+  html[data-ui="2"] .sk-format-field-label,
+  html[data-ui="2"] .sk-format-custom-input {
+    color: var(--sk-ui2-text-secondary);
+  }
+
+  html[data-ui="2"] .sk-format-mode-option,
+  html[data-ui="2"] .sk-format-paper-card {
+    background: var(--sk-ui2-bg-control);
+    border-color: var(--sk-ui2-border-default);
+    border-radius: var(--sk-ui2-radius-md);
+    color: var(--sk-ui2-text-primary);
+  }
+
+  html[data-ui="2"] .sk-format-mode-option:hover,
+  html[data-ui="2"] .sk-format-paper-card:hover {
+    background: var(--sk-ui2-bg-control-hover);
+    border-color: var(--sk-ui2-border-strong);
+  }
+
+  html[data-ui="2"] .sk-format-mode-option.is-active,
+  html[data-ui="2"] .sk-format-paper-card.is-selected {
+    background: var(--sk-ui2-cobalt-soft);
+    border-color: var(--sk-ui2-cobalt);
+    box-shadow: inset 0 0 0 1px var(--sk-ui2-cobalt);
+  }
+
+  html[data-ui="2"] .sk-format-mode-option strong,
+  html[data-ui="2"] .sk-format-paper-card strong {
+    color: var(--sk-ui2-text-primary);
+  }
+
+  html[data-ui="2"] .sk-format-mode-option span,
+  html[data-ui="2"] .sk-format-paper-card span {
+    color: var(--sk-ui2-text-muted);
+  }
+
+  /* ==========================================================================
+     31. FASE 8 — SCANTECH (F5): BANNER, SIDEBAR, CAMPANHAS, KPIs & CONTROLES
+     Escopo estrito em .scantech-module.
+     REGIÕES PROTEGIDAS (INTOCÁVEIS): .offers-preview-pane .paper-wrap, .poster,
+     .imported-poster, canvas e dimensões externas reservadas à prévia.
+     ========================================================================== */
+
+  html[data-ui="2"] .scantech-module {
+    color: var(--sk-ui2-text-primary);
+  }
+
+  html[data-ui="2"] .scantech-module .import-warning {
+    background: var(--sk-ui2-info-bg) !important;
+    border: 1px solid var(--sk-ui2-info-border) !important;
+    border-radius: var(--sk-ui2-radius-lg);
+    color: var(--sk-ui2-text-primary) !important;
+    padding: 12px 16px;
+    box-shadow: none;
+  }
+
+  html[data-ui="2"] .scantech-module .import-warning strong {
+    color: var(--sk-ui2-cobalt-text);
+  }
+
+  html[data-ui="2"] .scantech-module .import-warning code {
+    color: var(--sk-ui2-text-secondary);
+    background: var(--sk-ui2-bg-surface);
+    border: 1px solid var(--sk-ui2-border-subtle);
+    border-radius: var(--sk-ui2-radius-sm);
+    padding: 1px 6px;
+  }
+
+  html[data-ui="2"] .scantech-module .panel.offers-sidebar,
+  html[data-ui="2"] .scantech-module .panel.offers-main {
+    background: var(--sk-ui2-bg-surface) !important;
+    border: 1px solid var(--sk-ui2-border-subtle) !important;
+    border-radius: var(--sk-ui2-radius-lg);
+    box-shadow: none;
+    color: var(--sk-ui2-text-primary);
+  }
+
+  html[data-ui="2"] .scantech-module .offers-sidebar h2,
+  html[data-ui="2"] .scantech-module .offers-main h2,
+  html[data-ui="2"] .scantech-module .offers-preview-pane h3 {
+    color: var(--sk-ui2-text-primary) !important;
+    letter-spacing: -0.015em;
+  }
+
+  html[data-ui="2"] .scantech-module .offers-sidebar > p,
+  html[data-ui="2"] .scantech-module .offers-header p,
+  html[data-ui="2"] .scantech-module .empty-state p {
+    color: var(--sk-ui2-text-secondary) !important;
+  }
+
+  html[data-ui="2"] .scantech-module .offers-layout {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  html[data-ui="2"] .scantech-module .offers-create-box {
+    background: var(--sk-ui2-bg-control);
+    border: 1px solid var(--sk-ui2-border-subtle);
+    border-radius: var(--sk-ui2-radius-lg);
+    padding: 14px 16px;
+    margin: 12px 0;
+    display: grid;
+    grid-template-columns: minmax(220px, 1.4fr) repeat(2, minmax(150px, 0.8fr)) auto;
+    gap: 10px 12px;
+    align-items: end;
+  }
+
+  html[data-ui="2"] .scantech-module .offers-create-box label {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    margin: 0;
+  }
+
+  html[data-ui="2"] .scantech-module .offers-create-box input {
+    width: 100%;
+    height: 36px;
+    padding: 0 10px;
+    font-size: 13px;
+  }
+
+  html[data-ui="2"] .scantech-module .offers-create-box > button {
+    height: 36px;
+    padding: 0 16px;
+    font-size: 12.5px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+
+  html[data-ui="2"] .scantech-module .offers-filter-bar {
+    margin: 6px 0 10px;
+  }
+
+  html[data-ui="2"] .scantech-module .checkbox-inline {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    cursor: pointer;
+  }
+
+  html[data-ui="2"] .scantech-module .offers-create-box label,
+  html[data-ui="2"] .scantech-module .import-warning label,
+  html[data-ui="2"] .scantech-module .offers-controls-row label,
+  html[data-ui="2"] .scantech-module .offers-filter-bar label {
+    color: var(--sk-ui2-text-secondary);
+    font-size: 12px;
+    font-weight: 600;
+  }
+
+  html[data-ui="2"] .scantech-module input:not([type="checkbox"]):not([type="radio"]),
+  html[data-ui="2"] .scantech-module select {
+    background: var(--sk-ui2-bg-input) !important;
+    border: 1px solid var(--sk-ui2-border-default) !important;
+    border-radius: var(--sk-ui2-radius-md);
+    color: var(--sk-ui2-text-primary) !important;
+    box-shadow: none;
+    transition: border-color 0.12s ease, box-shadow 0.12s ease;
+  }
+
+  html[data-ui="2"] .scantech-module input:not([type="checkbox"]):not([type="radio"]):focus,
+  html[data-ui="2"] .scantech-module select:focus {
+    outline: none;
+    border-color: var(--sk-ui2-cobalt) !important;
+    box-shadow: var(--sk-ui2-focus-ring) !important;
+  }
+
+  html[data-ui="2"] .scantech-module input[type="checkbox"] {
+    accent-color: var(--sk-ui2-cobalt);
+  }
+
+  html[data-ui="2"] .scantech-module button:not(.subtle):not(.offers-folder-card) {
+    background: var(--sk-ui2-cobalt) !important;
+    border: 1px solid var(--sk-ui2-cobalt) !important;
+    border-radius: var(--sk-ui2-radius-md);
+    color: #ffffff !important;
+    box-shadow: none !important;
+    transition: background-color 0.12s ease, border-color 0.12s ease, opacity 0.12s ease;
+  }
+
+  html[data-ui="2"] .scantech-module button:not(.subtle):not(.offers-folder-card):hover:not(:disabled) {
+    background: var(--sk-ui2-cobalt-hover) !important;
+    border-color: var(--sk-ui2-cobalt-hover) !important;
+    filter: none;
+    transform: none;
+  }
+
+  html[data-ui="2"] .scantech-module button.subtle {
+    background: var(--sk-ui2-bg-control) !important;
+    border: 1px solid var(--sk-ui2-border-default) !important;
+    border-radius: var(--sk-ui2-radius-md);
+    color: var(--sk-ui2-text-primary) !important;
+    box-shadow: none !important;
+    transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+  }
+
+  html[data-ui="2"] .scantech-module button.subtle:hover:not(:disabled) {
+    background: var(--sk-ui2-bg-control-hover) !important;
+    border-color: var(--sk-ui2-border-strong) !important;
+    color: var(--sk-ui2-text-primary) !important;
+    filter: none;
+    transform: none;
+  }
+
+  html[data-ui="2"] .scantech-module button:disabled {
+    opacity: 0.48;
+    cursor: not-allowed;
+    box-shadow: none !important;
+  }
+
+  html[data-ui="2"] .scantech-module button:focus-visible {
+    outline: none;
+    box-shadow: var(--sk-ui2-focus-ring) !important;
+  }
+
+  html[data-ui="2"] .scantech-module .offers-folder-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-top: 10px;
+  }
+
+  html[data-ui="2"] .scantech-module .offers-folder-card {
+    background: var(--sk-ui2-bg-control) !important;
+    border: 1px solid var(--sk-ui2-border-subtle) !important;
+    border-radius: var(--sk-ui2-radius-md);
+    color: var(--sk-ui2-text-primary) !important;
+    text-align: left;
+    padding: 10px 12px;
+    box-shadow: none !important;
+    transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+  }
+
+  html[data-ui="2"] .scantech-module .offers-folder-card:hover {
+    background: var(--sk-ui2-bg-control-hover) !important;
+    border-color: var(--sk-ui2-border-default) !important;
+  }
+
+  html[data-ui="2"] .scantech-module .offers-folder-card small {
+    display: block;
+    margin-top: 2px;
+    color: var(--sk-ui2-text-muted) !important;
+    font-variant-numeric: tabular-nums;
+  }
+
+  html[data-ui="2"] .scantech-module .offers-folder-card.active {
+    background: var(--sk-ui2-selected-bg) !important;
+    border-color: var(--sk-ui2-selected-border) !important;
+    color: var(--sk-ui2-cobalt-text) !important;
+  }
+
+  html[data-ui="2"] .scantech-module .offers-folder-card.active small {
+    color: var(--sk-ui2-cobalt-text) !important;
+    opacity: 0.85;
+  }
+
+  html[data-ui="2"] .scantech-module .offers-folder-card .badge {
+    background: var(--sk-ui2-bg-subtle);
+    border: 1px solid var(--sk-ui2-border-default);
+    border-radius: var(--sk-ui2-radius-sm);
+    color: var(--sk-ui2-text-muted);
+    font-size: 10.5px;
+    font-weight: 600;
+    padding: 2px 6px;
+  }
+
+  /* ==========================================================================
+     32. FASE 8 — SCANTECH (F5): CABEÇALHO, KPIs, TABELA, CHROME DA PRÉVIA & MODAIS
+     ========================================================================== */
+
+  html[data-ui="2"] .scantech-module .empty-state,
+  html[data-ui="2"] .scantech-module .empty {
+    background: var(--sk-ui2-bg-control) !important;
+    border: 1px dashed var(--sk-ui2-border-default) !important;
+    border-radius: var(--sk-ui2-radius-lg);
+    color: var(--sk-ui2-text-secondary) !important;
+    padding: 24px 18px;
+    text-align: center;
+  }
+
+  html[data-ui="2"] .scantech-module .offers-header {
+    padding-bottom: 14px;
+    margin-bottom: 14px;
+    border-bottom: 1px solid var(--sk-ui2-border-subtle);
+  }
+
+  html[data-ui="2"] .scantech-module .offers-stats {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
+    gap: 10px;
+    margin: 12px 0 14px;
+  }
+
+  html[data-ui="2"] .scantech-module .stat-card {
+    background: var(--sk-ui2-bg-control);
+    border: 1px solid var(--sk-ui2-border-subtle);
+    border-radius: var(--sk-ui2-radius-md);
+    padding: 10px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  html[data-ui="2"] .scantech-module .stat-card span {
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    color: var(--sk-ui2-text-muted);
+  }
+
+  html[data-ui="2"] .scantech-module .stat-card strong {
+    font-size: 20px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    color: var(--sk-ui2-text-primary);
+  }
+
+  html[data-ui="2"] .scantech-module .success,
+  html[data-ui="2"] .scantech-module .stat-card strong.success {
+    color: var(--sk-ui2-success-text) !important;
+  }
+
+  html[data-ui="2"] .scantech-module .error-text,
+  html[data-ui="2"] .scantech-module .stat-card strong.error-text {
+    color: var(--sk-ui2-danger-text) !important;
+  }
+
+  html[data-ui="2"] .scantech-module .offers-table-wrap {
+    background: var(--sk-ui2-bg-surface);
+    border: 1px solid var(--sk-ui2-border-subtle);
+    border-radius: var(--sk-ui2-radius-lg);
+    overflow-x: auto;
+  }
+
+  html[data-ui="2"] .scantech-module .offers-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12.5px;
+  }
+
+  html[data-ui="2"] .scantech-module .offers-table th {
+    background: var(--sk-ui2-bg-control);
+    color: var(--sk-ui2-text-muted);
+    border-bottom: 1px solid var(--sk-ui2-border-subtle);
+    padding: 9px 10px;
+    text-align: left;
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+
+  html[data-ui="2"] .scantech-module .offers-table td {
+    background: var(--sk-ui2-bg-surface);
+    color: var(--sk-ui2-text-primary);
+    border-bottom: 1px solid var(--sk-ui2-border-subtle);
+    padding: 9px 10px;
+    vertical-align: top;
+    font-variant-numeric: tabular-nums;
+  }
+
+  html[data-ui="2"] .scantech-module .offers-table tbody tr:hover td {
+    background: var(--sk-ui2-bg-control);
+  }
+
+  html[data-ui="2"] .scantech-module .offers-table tbody tr.selected-row td {
+    background: var(--sk-ui2-selected-bg);
+  }
+
+  /* Chrome da caixa de prévia Scantech (.paper-wrap e .poster 100% intocados) */
+  html[data-ui="2"] .scantech-module .offers-preview-pane {
+    background: var(--sk-ui2-bg-control);
+    border: 1px solid var(--sk-ui2-border-subtle);
+    border-radius: var(--sk-ui2-radius-lg);
+    padding: 14px;
+    margin-top: 14px;
+  }
+
+  html[data-ui="2"] .scantech-module .offers-preview-pane > p:not(.empty) {
+    color: var(--sk-ui2-text-secondary);
+  }
+
+  html[data-ui="2"] .scantech-module .offers-preview-pane > p:not(.empty) strong {
+    color: var(--sk-ui2-text-primary);
+  }
+
+  html[data-ui="2"] .scantech-module .offers-preview-pane code {
+    color: var(--sk-ui2-cobalt-text);
+    background: var(--sk-ui2-bg-surface);
+    border: 1px solid var(--sk-ui2-border-subtle);
+    border-radius: var(--sk-ui2-radius-sm);
+    padding: 1px 5px;
+  }
+
+  html[data-ui="2"] .scantech-module .scantech-copies-control {
+    color: var(--sk-ui2-text-secondary);
+  }
+
+  /* Modais Scantech (Importação Excel & Mapeamento de Camadas) */
+  html[data-ui="2"] .scantech-module .panel.modal-panel {
+    background: var(--sk-ui2-bg-surface) !important;
+    border: 1px solid var(--sk-ui2-border-default) !important;
+    border-radius: var(--sk-ui2-radius-lg);
+    box-shadow: var(--sk-ui2-shadow-modal);
+    color: var(--sk-ui2-text-primary) !important;
+  }
+
+  html[data-ui="2"] .scantech-module .panel.modal-panel .psd-title h2 {
+    color: var(--sk-ui2-text-primary) !important;
+  }
+
+  html[data-ui="2"] .scantech-module .panel.modal-panel .psd-title p {
+    color: var(--sk-ui2-text-secondary) !important;
+  }
+
+  /* ==========================================================================
+     33. FASE 9 — EDITOR CIRÚRGICO (ESTÚDIO ESCURO PRESERVADO EM AMBOS OS TEMAS)
+     Escopo estrito em .sk-surgical-container (topbar, sidebar, cards, inputs e rodapé).
+     REGIÕES PROTEGIDAS (INTOCÁVEIS): .sk-surgical-viewport, .sk-surgical-canvas-wrap,
+     .poster, .imported-poster, canvas e grid de largura (1fr 400px).
+     ========================================================================== */
+
+  html[data-ui="2"] .sk-surgical-container {
+    background: #0b0f17;
+    color: #eef2f8;
+    color-scheme: dark;
+    border-radius: var(--sk-ui2-radius-lg);
+    box-shadow: inset 0 0 0 1px #1e2738;
+  }
+
+  html[data-ui="2"] .sk-surgical-topbar {
+    background: #111622;
+    border-bottom: 1px solid #1e2738;
+  }
+
+  html[data-ui="2"] .sk-surgical-breadcrumb {
+    color: #9aa7bc;
+    letter-spacing: -0.01em;
+  }
+
+  html[data-ui="2"] .sk-surgical-breadcrumb strong {
+    color: #eef2f8;
+  }
+
+  html[data-ui="2"] .sk-surgical-meta-sep {
+    color: #3b4b68;
+  }
+
+  html[data-ui="2"] .sk-surgical-meta-text {
+    color: #8292ab;
+  }
+
+  html[data-ui="2"] .sk-surgical-guide-legend {
+    background: #172030;
+    border: 1px solid #2a364d;
+    border-radius: var(--sk-ui2-radius-md);
+    padding: 4px 10px;
+    color: #6e7d96;
+  }
+
+  html[data-ui="2"] .sk-surgical-guide-legend .green-text {
+    color: #4ade80;
+  }
+
+  html[data-ui="2"] .sk-surgical-guide-legend .red-text {
+    color: #fca5a5;
+  }
+
+  html[data-ui="2"] .sk-surgical-zoom-controls {
+    background: #0f1521;
+    border: 1px solid #2a364d;
+    border-radius: var(--sk-ui2-radius-md);
+  }
+
+  html[data-ui="2"] .sk-surgical-zoom-btn {
+    color: #eef2f8;
+    border-radius: var(--sk-ui2-radius-sm);
+    transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+  }
+
+  html[data-ui="2"] .sk-surgical-zoom-btn:hover {
+    background: #1f2a3d;
+    color: #ffffff;
+  }
+
+  html[data-ui="2"] .sk-surgical-zoom-btn:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.38);
+  }
+
+  html[data-ui="2"] .sk-surgical-zoom-val {
+    color: #9aa7bc;
+  }
+
+  html[data-ui="2"] .sk-surgical-btn-close {
+    background: #172030;
+    border: 1px solid #2a364d;
+    border-radius: var(--sk-ui2-radius-md);
+    color: #eef2f8;
+    transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+  }
+
+  html[data-ui="2"] .sk-surgical-btn-close:hover:not(:disabled) {
+    background: #1f2a3d;
+    border-color: #3b4b68;
+    color: #ffffff;
+  }
+
+  html[data-ui="2"] .sk-surgical-btn-close:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.38);
+  }
+
+  /* Sidebar de camadas cirúrgicas (estúdio escuro) */
+  html[data-ui="2"] .sk-surgical-sidebar {
+    background: #111622;
+    border-left: 1px solid #1e2738;
+  }
+
+  html[data-ui="2"] .sk-surgical-sidebar-header {
+    border-bottom-color: #1e2738;
+  }
+
+  html[data-ui="2"] .sk-surgical-sidebar-title {
+    color: #eef2f8;
+    letter-spacing: -0.015em;
+  }
+
+  html[data-ui="2"] .sk-surgical-sidebar-subtitle {
+    color: #9aa7bc;
+  }
+
+  html[data-ui="2"] .sk-surgical-card {
+    border-radius: var(--sk-ui2-radius-lg);
+    background: #141b28;
+    border: 1px solid #223047;
+    transition: border-color 0.12s ease, background-color 0.12s ease;
+  }
+
+  html[data-ui="2"] .sk-surgical-card.locked {
+    background: rgba(239, 68, 68, 0.08);
+    border-color: rgba(239, 68, 68, 0.30);
+    box-shadow: inset 3px 0 0 rgba(248, 113, 113, 0.6);
+  }
+
+  html[data-ui="2"] .sk-surgical-card.locked .sk-surgical-card-title {
+    color: #fca5a5;
+  }
+
+  html[data-ui="2"] .sk-surgical-card.editable {
+    background: #141b28;
+    border-color: #24334a;
+    box-shadow: inset 3px 0 0 rgba(74, 222, 128, 0.55);
+  }
+
+  html[data-ui="2"] .sk-surgical-card.editable:focus-within {
+    border-color: rgba(59, 130, 246, 0.45);
+  }
+
+  html[data-ui="2"] .sk-surgical-card.editable .sk-surgical-card-title {
+    color: #4ade80;
+  }
+
+  html[data-ui="2"] .sk-surgical-card-desc {
+    color: #9aa7bc;
+  }
+
+  html[data-ui="2"] .sk-surgical-photo-row {
+    background: #0f1521;
+    border: 1px solid #2a364d;
+    border-radius: var(--sk-ui2-radius-md);
+  }
+
+  html[data-ui="2"] .sk-surgical-photo-thumb,
+  html[data-ui="2"] .sk-surgical-photo-placeholder {
+    background: #172030;
+    border: 1px solid #2a364d;
+    border-radius: var(--sk-ui2-radius-sm);
+  }
+
+  html[data-ui="2"] .sk-surgical-photo-name {
+    color: #eef2f8;
+  }
+
+  html[data-ui="2"] .sk-surgical-photo-hint {
+    color: #8292ab;
+  }
+
+  html[data-ui="2"] .sk-surgical-btn-alter {
+    background: #172030;
+    border: 1px solid #2a364d;
+    border-radius: var(--sk-ui2-radius-sm);
+    color: #eef2f8;
+    transition: background-color 0.12s ease, border-color 0.12s ease;
+  }
+
+  html[data-ui="2"] .sk-surgical-btn-alter:hover {
+    background: #1f2a3d;
+    border-color: #3b4b68;
+  }
+
+  html[data-ui="2"] .sk-surgical-input,
+  html[data-ui="2"] .sk-surgical-select {
+    background: #0f1521;
+    border: 1px solid #2a364d;
+    border-radius: var(--sk-ui2-radius-md);
+    color: #eef2f8;
+    transition: border-color 0.12s ease, box-shadow 0.12s ease;
+  }
+
+  html[data-ui="2"] .sk-surgical-input:hover,
+  html[data-ui="2"] .sk-surgical-select:hover {
+    border-color: #3b4b68;
+  }
+
+  html[data-ui="2"] .sk-surgical-input:focus,
+  html[data-ui="2"] .sk-surgical-select:focus {
+    outline: none;
+    border-color: #2563eb;
+    box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.38);
+  }
+
+  html[data-ui="2"] .sk-surgical-input.sk-surgical-price-input {
+    border-color: #3b4b68;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  }
+
+  html[data-ui="2"] .sk-surgical-input.sk-surgical-price-input:hover {
+    border-color: #4f6487;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  }
+
+  html[data-ui="2"] .sk-surgical-input.sk-surgical-price-input:focus {
+    border-color: #2563eb;
+    box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.38);
+  }
+
+  html[data-ui="2"] .sk-surgical-char-counter {
+    color: #8292ab;
+  }
+
+  html[data-ui="2"] .sk-surgical-meta {
+    color: #9aa7bc;
+    font-size: 11px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  html[data-ui="2"] .sk-surgical-container input[type="checkbox"],
+  html[data-ui="2"] .sk-surgical-container input[type="radio"] {
+    accent-color: #2563eb;
+  }
+
+  /* Rodapé de ações cirúrgicas */
+  html[data-ui="2"] .sk-surgical-footer {
+    border-top-color: #1e2738;
+  }
+
+  html[data-ui="2"] .sk-surgical-checkbox-row {
+    color: #cbd5e1;
+  }
+
+  html[data-ui="2"] .sk-surgical-btn-export {
+    background: #059669;
+    border: 1px solid #059669;
+    border-radius: var(--sk-ui2-radius-md);
+    color: #ffffff;
+    box-shadow: none;
+    transition: background-color 0.12s ease, border-color 0.12s ease, opacity 0.12s ease;
+  }
+
+  html[data-ui="2"] .sk-surgical-btn-export:hover:not(:disabled) {
+    background: #047857;
+    border-color: #047857;
+  }
+
+  html[data-ui="2"] .sk-surgical-btn-export:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.38);
+  }
+
+  html[data-ui="2"] .sk-surgical-btn-ps {
+    background: #172030;
+    border: 1px solid rgba(59, 130, 246, 0.35);
+    border-radius: var(--sk-ui2-radius-md);
+    color: #93c5fd;
+    box-shadow: none;
+    transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+  }
+
+  html[data-ui="2"] .sk-surgical-btn-ps:hover:not(:disabled) {
+    background: rgba(59, 130, 246, 0.16);
+    border-color: #3b82f6;
+    color: #dbeafe;
+  }
+
+  html[data-ui="2"] .sk-surgical-btn-ps:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.38);
+  }
+}
+
+/* ==========================================================================
+   34. ACESSIBILIDADE — RESPEITO A PREFERS-REDUCED-MOTION
+   ========================================================================== */
+
+@media screen and (prefers-reduced-motion: reduce) {
+  html[data-ui="2"] header.sk-header .sk-format-btn,
+  html[data-ui="2"] header.sk-header .editor-btn.subtle,
+  html[data-ui="2"] header.sk-header .sk-theme-btn,
+  html[data-ui="2"] header.sk-header .sk-format-option,
+  html[data-ui="2"] aside.sk-sidebar,
+  html[data-ui="2"] aside.sk-sidebar.collapsed,
+  html[data-ui="2"] aside.sk-sidebar.collapsed:hover,
+  html[data-ui="2"] aside.sk-sidebar.collapsed:has(:focus-visible),
+  html[data-ui="2"] aside.sk-sidebar .sk-sidebar-title,
+  html[data-ui="2"] aside.sk-sidebar .sk-sidebar-toggle,
+  html[data-ui="2"] aside.sk-sidebar .sk-sidebar-item,
+  html[data-ui="2"] aside.sk-sidebar .sk-sidebar-label,
+  html[data-ui="2"] aside.sk-sidebar .sk-sidebar-kbd,
+  html[data-ui="2"] .editor-btn,
+  html[data-ui="2"] .conductor-btn-print,
+  html[data-ui="2"] .conductor-action-btn,
+  html[data-ui="2"] .conductor-arrow-btn,
+  html[data-ui="2"] .conductor-view-toggle button,
+  html[data-ui="2"] .conductor-card,
+  html[data-ui="2"] .print-conductor .library-heading .toolbar button,
+  html[data-ui="2"] .print-conductor .empty .toolbar button,
+  html[data-ui="2"] .price-import button,
+  html[data-ui="2"] .price-import .import-stats span,
+  html[data-ui="2"] .price-import .import-options select,
+  html[data-ui="2"] .price-import .library-toolbar input,
+  html[data-ui="2"] .price-import .library-toolbar select,
+  html[data-ui="2"] dialog.price-confirmation button,
+  html[data-ui="2"] .sk-view-toggle-btn,
+  html[data-ui="2"] .editor-input,
+  html[data-ui="2"] .editor-select,
+  html[data-ui="2"] .f7-field input,
+  html[data-ui="2"] .sk-print-margins-reset,
+  html[data-ui="2"] .conductor-copies-stepper button,
+  html[data-ui="2"] .sk-has-shortcut-tip::after,
+  html[data-ui="2"] .sk-has-shortcut-tip::before,
+  html[data-ui="2"] .sk-quick-search-box,
+  html[data-ui="2"] .sk-quick-search-item,
+  html[data-ui="2"] .sk-model-btn,
+  html[data-ui="2"] .sk-canvas-tool-btn,
+  html[data-ui="2"] .sk-save-history-item,
+  html[data-ui="2"] .sk-lib-folder-btn,
+  html[data-ui="2"] .sk-lib-filter-pill-btn,
+  html[data-ui="2"] .sk-lib-card,
+  html[data-ui="2"] .offer-folders .offer-folder-list .folder,
+  html[data-ui="2"] .offer-folders button.subtle,
+  html[data-ui="2"] .offer-folders .sk-offer-stage-card,
+  html[data-ui="2"] .offer-folders .offer-poster-row,
+  html[data-ui="2"] .offer-folders .offer-preview-box > button,
+  html[data-ui="2"] .scantech-module button,
+  html[data-ui="2"] .scantech-module .offers-folder-card,
+  html[data-ui="2"] .sk-surgical-zoom-btn,
+  html[data-ui="2"] .sk-surgical-btn-close,
+  html[data-ui="2"] .sk-surgical-card,
+  html[data-ui="2"] .sk-surgical-btn-alter,
+  html[data-ui="2"] .sk-surgical-input,
+  html[data-ui="2"] .sk-surgical-select,
+  html[data-ui="2"] .sk-surgical-btn-export,
+  html[data-ui="2"] .sk-surgical-btn-ps {
+    transition-duration: 0.01ms !important;
+    transition-delay: 0ms !important;
+  }
+}
