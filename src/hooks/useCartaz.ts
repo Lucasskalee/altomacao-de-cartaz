@@ -7,6 +7,16 @@ import { type AsyncSaveProgress, yieldToMain } from '../features/cartazes/asyncS
 import { createDocument, deserialize, duplicate, serialize } from '../features/cartazes/serialization';
 import { formatCentsBr } from '../features/cartazes/presentation';
 import { priceToCents, fileName } from '../features/cartazes/validation';
+import {
+  applyBoxQuantityToProduct,
+  applyManualBoxPriceToProduct,
+  applyToggleBoxPriceToProduct,
+  applyUnitPriceToProduct,
+  calculateBoxPriceCents,
+  normalizeBoxQuantity,
+  recalculateBoxPriceForProduct,
+  resolveEffectiveBoxPriceCents,
+} from '../features/cartazes/boxPrice';
 import * as storage from '../features/cartazes/storage';
 import { digitsOnly } from '../features/cartazes/f7';
 import { resolveAutoSaveTargetPath } from '../features/cartazes/folders';
@@ -60,6 +70,14 @@ export function applyProductFieldChange(
   field: string,
   value: unknown
 ): { document: Cartaz; price: string } {
+  const resolveUnit = (): number => {
+    try {
+      return priceToCents(currentPrice);
+    } catch {
+      return doc.product.priceCents;
+    }
+  };
+
   if (field === 'price') {
     const nextPrice = String(value ?? '');
     let nextCents = doc.product.priceCents;
@@ -68,12 +86,14 @@ export function applyProductFieldChange(
     } catch {
       // Keep last valid cents while the user is mid-typing (e.g., "12," or empty)
     }
+    const nextProduct = applyUnitPriceToProduct(doc.product, nextCents);
+    const unchanged =
+      nextProduct.priceCents === doc.product.priceCents &&
+      nextProduct.boxPriceCents === doc.product.boxPriceCents &&
+      nextProduct.boxPriceManual === doc.product.boxPriceManual;
     return {
       price: nextPrice,
-      document:
-        nextCents !== doc.product.priceCents
-          ? { ...doc, product: { ...doc.product, priceCents: nextCents } }
-          : doc,
+      document: unchanged ? doc : { ...doc, product: nextProduct },
     };
   }
 
@@ -82,7 +102,40 @@ export function applyProductFieldChange(
     const safeCents = Number.isFinite(numeric) && numeric >= 0 ? Math.min(99_999_999, Math.round(numeric)) : 0;
     return {
       price: formatCentsBr(safeCents),
-      document: { ...doc, product: { ...doc.product, priceCents: safeCents } },
+      document: { ...doc, product: applyUnitPriceToProduct(doc.product, safeCents) },
+    };
+  }
+
+  if (field === 'boxQuantity') {
+    const qty = normalizeBoxQuantity(value);
+    return {
+      price: currentPrice,
+      document: {
+        ...doc,
+        product: applyBoxQuantityToProduct({ ...doc.product, priceCents: resolveUnit() }, qty),
+      },
+    };
+  }
+
+  if (field === 'boxPriceCents') {
+    const numeric = typeof value === 'number' ? value : Number(value);
+    const safeCents = Number.isFinite(numeric) && numeric >= 0 ? Math.min(99_999_999, Math.round(numeric)) : 0;
+    return {
+      price: currentPrice,
+      document: {
+        ...doc,
+        product: applyManualBoxPriceToProduct(doc.product, safeCents, resolveUnit()),
+      },
+    };
+  }
+
+  if (field === 'hasBoxPrice') {
+    return {
+      price: currentPrice,
+      document: {
+        ...doc,
+        product: applyToggleBoxPriceToProduct(doc.product, Boolean(value), resolveUnit()),
+      },
     };
   }
 
@@ -296,8 +349,8 @@ export function applyPartAdjustmentToDocument(
       const sepIdx = partKey.indexOf(':');
       const targetLayerId = sepIdx >= 0 ? partKey.slice(sepIdx + 1) : '';
       if (isVirtualBoxLayerId(targetLayerId) && !isIdentity) {
-        const boxQty = Number(doc.product.boxQuantity) || 12;
-        const boxCents = doc.product.boxPriceCents ?? doc.product.priceCents * boxQty;
+        const boxQty = normalizeBoxQuantity(doc.product.boxQuantity);
+        const boxCents = resolveEffectiveBoxPriceCents(doc.product) ?? calculateBoxPriceCents(doc.product.priceCents, boxQty);
         const dynamicParts = buildDynamicBoxParts(doc.layout.artwork, {
           hasBoxPrice: true,
           boxPrice: formatCentsBr(boxCents),
@@ -453,8 +506,8 @@ export function applyPartPropertyUpdateToDocument(
     const sepIdx = partKey.indexOf(':');
     const targetLayerId = sepIdx >= 0 ? partKey.slice(sepIdx + 1) : '';
     if (isVirtualBoxLayerId(targetLayerId)) {
-      const boxQty = Number(doc.product.boxQuantity) || 12;
-      const boxCents = doc.product.boxPriceCents ?? doc.product.priceCents * boxQty;
+      const boxQty = normalizeBoxQuantity(doc.product.boxQuantity);
+      const boxCents = resolveEffectiveBoxPriceCents(doc.product) ?? calculateBoxPriceCents(doc.product.priceCents, boxQty);
       const dynamicParts = buildDynamicBoxParts(doc.layout.artwork, {
         hasBoxPrice: true,
         boxPrice: formatCentsBr(boxCents),
@@ -511,7 +564,10 @@ export function applyPartPropertyUpdateToDocument(
   };
 }
 
-function extractNativeBoxFieldsFromArtwork(artwork: Cartaz['layout'] extends infer L ? L extends { template: 'imported-psd'; artwork: infer A } ? A : never : never): Partial<Cartaz['product']> {
+function extractNativeBoxFieldsFromArtwork(
+  artwork: Cartaz['layout'] extends infer L ? L extends { template: 'imported-psd'; artwork: infer A } ? A : never : never,
+  unitPriceCents?: number
+): Partial<Cartaz['product']> {
   if (!hasNativeBoxParts(artwork) || !artwork.boxParts?.length) return {};
   const labelText = artwork.boxParts.find(p => p.role === 'boxLabel')?.originalText?.trim() ?? '';
   const qtyText = artwork.boxParts.find(p => p.role === 'boxQuantity')?.originalText?.trim() ?? '';
@@ -530,11 +586,16 @@ function extractNativeBoxFieldsFromArtwork(artwork: Cartaz['layout'] extends inf
     }
   }
   const isFardo = /fardo/i.test(labelText);
+  const autoMatches =
+    unitPriceCents !== undefined &&
+    boxPriceCents !== undefined &&
+    boxPriceCents === calculateBoxPriceCents(unitPriceCents, boxQuantity);
   return {
     hasBoxPrice: true,
     boxQuantity,
     boxUnitLabel,
     ...(boxPriceCents !== undefined ? { boxPriceCents } : {}),
+    ...(autoMatches || boxPriceCents === undefined ? { boxPriceManual: false } : {}),
     boxPackageType: isFardo ? 'fardo' : 'caixa',
     ...(labelText ? { boxPackageLabel: labelText.toUpperCase() } : {}),
   };
@@ -628,7 +689,14 @@ export function useCartaz(options?: UseCartazOptions) {
   };
   const current = (): Cartaz => {
     const baseDoc = documentRef.current;
-    return { ...baseDoc, product: { ...baseDoc.product, priceCents: priceToCents(priceRef.current) } };
+    const nextUnitCents = priceToCents(priceRef.current);
+    return {
+      ...baseDoc,
+      product:
+        baseDoc.product.priceCents === nextUnitCents
+          ? baseDoc.product
+          : applyUnitPriceToProduct(baseDoc.product, nextUnitCents),
+    };
   };
   const posterModel: PosterTemplateModel = getPosterModel(document);
   return {
@@ -675,17 +743,28 @@ export function useCartaz(options?: UseCartazOptions) {
       if (!dirty && path && paths.some(value => normalize(value) === normalize(path))) load(await storage.openDocument(path), path);
     },
     change(field: string, value: unknown) {
+      const resolveLiveUnitCents = (fallbackCents: number): number => {
+        try {
+          return priceToCents(priceRef.current);
+        } catch {
+          return fallbackCents;
+        }
+      };
+
       if (field === 'price') {
         const nextPrice = String(value ?? '');
         priceRef.current = nextPrice;
         setPrice(nextPrice);
         try {
           const parsedCents = priceToCents(nextPrice);
-          setDocument(d =>
-            d.product.priceCents === parsedCents
+          setDocument(d => {
+            const nextProduct = applyUnitPriceToProduct(d.product, parsedCents);
+            return d.product.priceCents === nextProduct.priceCents &&
+              d.product.boxPriceCents === nextProduct.boxPriceCents &&
+              d.product.boxPriceManual === nextProduct.boxPriceManual
               ? d
-              : { ...d, product: { ...d.product, priceCents: parsedCents } }
-          );
+              : { ...d, product: nextProduct };
+          });
         } catch {
           // Keep previous valid priceCents while user finishes typing
         }
@@ -695,7 +774,29 @@ export function useCartaz(options?: UseCartazOptions) {
         const formatted = formatCentsBr(safeCents);
         priceRef.current = formatted;
         setPrice(formatted);
-        setDocument(d => ({ ...d, product: { ...d.product, priceCents: safeCents } }));
+        setDocument(d => ({ ...d, product: applyUnitPriceToProduct(d.product, safeCents) }));
+      } else if (field === 'boxQuantity') {
+        const qty = normalizeBoxQuantity(value);
+        setDocument(d => ({
+          ...d,
+          product: applyBoxQuantityToProduct(
+            { ...d.product, priceCents: resolveLiveUnitCents(d.product.priceCents) },
+            qty
+          ),
+        }));
+      } else if (field === 'boxPriceCents') {
+        const numeric = typeof value === 'number' ? value : Number(value);
+        const safeCents = Number.isFinite(numeric) && numeric >= 0 ? Math.min(99_999_999, Math.round(numeric)) : 0;
+        setDocument(d => ({
+          ...d,
+          product: applyManualBoxPriceToProduct(d.product, safeCents, resolveLiveUnitCents(d.product.priceCents)),
+        }));
+      } else if (field === 'hasBoxPrice') {
+        const enabled = Boolean(value);
+        setDocument(d => ({
+          ...d,
+          product: applyToggleBoxPriceToProduct(d.product, enabled, resolveLiveUnitCents(d.product.priceCents)),
+        }));
       } else {
         setDocument(d => ({
           ...d,
@@ -705,6 +806,21 @@ export function useCartaz(options?: UseCartazOptions) {
           },
         }));
       }
+      markDirty();
+    },
+    recalculateBoxPrice() {
+      setDocument(d => {
+        let liveUnitCents = d.product.priceCents;
+        try {
+          liveUnitCents = priceToCents(priceRef.current);
+        } catch {
+          // fallback to stored priceCents
+        }
+        return {
+          ...d,
+          product: recalculateBoxPriceForProduct(d.product, liveUnitCents),
+        };
+      });
       markDirty();
     },
     changeLayout(patch: Partial<Cartaz['layout']>) {
@@ -742,7 +858,8 @@ export function useCartaz(options?: UseCartazOptions) {
       const compText = artwork.templateParts?.find(p => p.role === 'complement')?.originalText ?? analysis.metadata.complement;
       const packText = artwork.templateParts?.find(p => p.role === 'packaging')?.originalText ?? analysis.metadata.unit;
       const valText = artwork.priceParts?.find(p => p.role === 'validity')?.originalText ?? analysis.metadata.validityText ?? '';
-      const boxFields = extractNativeBoxFieldsFromArtwork(artwork);
+      const initialPriceCents = analysis.metadata.price ? priceToCents(analysis.metadata.price) : 289;
+      const boxFields = extractNativeBoxFieldsFromArtwork(artwork, initialPriceCents);
       const now = new Date().toISOString();
       const doc: Cartaz = {
         schemaVersion: 1,
@@ -751,7 +868,7 @@ export function useCartaz(options?: UseCartazOptions) {
           name: titleText.toUpperCase(),
           complement: compText.toUpperCase(),
           unit: packText.toUpperCase() || 'UN',
-          priceCents: analysis.metadata.price ? priceToCents(analysis.metadata.price) : 289,
+          priceCents: initialPriceCents,
           productCode: null,
           category: catText.toUpperCase(),
           validityText: valText,
@@ -838,7 +955,8 @@ export function useCartaz(options?: UseCartazOptions) {
                 : upperPath.includes('EXTERNO') || upperPath.includes('2X2')
                 ? 'expositor-a3-2x2'
                 : 'A6';
-            const boxFields = extractNativeBoxFieldsFromArtwork(artwork);
+            const initialPriceCents = analysis.metadata.price ? priceToCents(analysis.metadata.price) : 289;
+            const boxFields = extractNativeBoxFieldsFromArtwork(artwork, initialPriceCents);
             document = {
               schemaVersion: 1,
               id: crypto.randomUUID(),
@@ -846,7 +964,7 @@ export function useCartaz(options?: UseCartazOptions) {
                 name: (titleText || 'PRODUTO').toUpperCase(),
                 complement: (compText || '').toUpperCase(),
                 unit: (packText || 'UN').toUpperCase(),
-                priceCents: analysis.metadata.price ? priceToCents(analysis.metadata.price) : 289,
+                priceCents: initialPriceCents,
                 productCode: null,
                 category: catText.toUpperCase(),
                 validityText: valText,
@@ -1129,11 +1247,12 @@ export function useCartaz(options?: UseCartazOptions) {
           const valPart = d.layout.artwork.priceParts.find(p => p.role === 'validity');
           const wholeVal = formatCentsBr(d.product.priceCents).split(',')[0];
           const fractionVal = formatCentsBr(d.product.priceCents).split(',')[1];
-          const boxWholeVal = (d.product as any).hasBoxPrice && (d.product as any).boxPriceCents
-            ? String(Math.floor((d.product as any).boxPriceCents / 100))
+          const effectiveBoxCents = resolveEffectiveBoxPriceCents(d.product);
+          const boxWholeVal = effectiveBoxCents !== undefined
+            ? String(Math.floor(effectiveBoxCents / 100))
             : undefined;
-          const boxFractionVal = (d.product as any).hasBoxPrice && (d.product as any).boxPriceCents
-            ? String((d.product as any).boxPriceCents % 100).padStart(2, '0')
+          const boxFractionVal = effectiveBoxCents !== undefined
+            ? String(effectiveBoxCents % 100).padStart(2, '0')
             : undefined;
 
           let sourceBuffer: ArrayBuffer | undefined;

@@ -1,6 +1,7 @@
 import type { Cartaz, ImportedArtwork, ImportedLayout } from './types';
 import type { Poster } from '../../components/editor/PosterView';
 import { priceToCents } from './validation';
+import { normalizeBoxQuantity, resolveEffectiveBoxPriceCents } from './boxPrice';
 
 export function formatCentsBr(priceCents: number): string {
   if (!Number.isSafeInteger(priceCents) || priceCents < 0) return '0,00';
@@ -32,13 +33,9 @@ export function posterFromDocument(document: Cartaz, priceOverride?: string): Po
     document.layout.template === 'imported-psd' ? (document.layout as ImportedLayout).artwork : undefined;
   const effectiveCents = safePriceCents(priceOverride, product.priceCents);
   const hasBoxPrice = Boolean(product.hasBoxPrice);
-  const boxQuantity = product.boxQuantity ? Number(product.boxQuantity) : 12;
-  const boxPrice =
-    product.boxPriceCents
-      ? formatCentsBr(product.boxPriceCents)
-      : hasBoxPrice
-        ? formatCentsBr(effectiveCents * boxQuantity)
-        : undefined;
+  const boxQuantity = normalizeBoxQuantity(product.boxQuantity);
+  const effectiveBoxCents = resolveEffectiveBoxPriceCents(product, effectiveCents);
+  const boxPrice = effectiveBoxCents !== undefined ? formatCentsBr(effectiveBoxCents) : undefined;
 
   return {
     name: product.name,

@@ -80,6 +80,7 @@ export type CartazProduct = {
   boxQuantity?: number;
   boxUnitLabel?: string;
   boxPriceCents?: number;
+  boxPriceManual?: boolean;
   boxPackageType?: BoxPackageType;
   boxPackageLabel?: string;
   unitBadgeMode?: UnitBadgeMode;

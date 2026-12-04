@@ -161,4 +161,26 @@ fn large_imported_psd_document_updates_and_restores_over_1mb() {
     assert_eq!(restored.entries[0].result,"restored");
     assert_eq!(storage::document(&storage::read(&path).unwrap()).unwrap()["product"]["priceCents"],299);
 }
+#[test]
+fn box_price_updates_automatically_unless_manual_and_restores_cleanly() {
+    let (_temp,root,base)=setup();
+    let auto_path=root.join("caixa-auto.skcartaz");
+    let manual_path=root.join("caixa-manual.skcartaz");
+    let auto_doc = json!({"schemaVersion":1,"id":Uuid::new_v4().to_string(),"product":{"name":"CERVEJA","complement":"LATA","priceCents":500,"unit":"UN","productCode":"001245","hasBoxPrice":true,"boxQuantity":12,"boxPriceCents":6000},"layout":{"template":"oferta-classica","paper":"A5","orientation":"portrait"},"metadata":{"createdAt":"2026-10-26T12:00:00Z","updatedAt":"2026-10-26T12:00:00Z"}});
+    let manual_doc = json!({"schemaVersion":1,"id":Uuid::new_v4().to_string(),"product":{"name":"REFRIGERANTE","complement":"2L","priceCents":500,"unit":"UN","productCode":"001245","hasBoxPrice":true,"boxQuantity":6,"boxPriceCents":2750,"boxPriceManual":true},"layout":{"template":"oferta-classica","paper":"A5","orientation":"portrait"},"metadata":{"createdAt":"2026-10-26T12:00:00Z","updatedAt":"2026-10-26T12:00:00Z"}});
+    storage::write(&auto_path,&serde_json::to_string_pretty(&auto_doc).unwrap(),false).unwrap();
+    storage::write(&manual_path,&serde_json::to_string_pretty(&manual_doc).unwrap(),false).unwrap();
+    let mut engine=Engine::default();
+    let review=prepare(&mut engine,&root,vec![proposal(&auto_path,450), proposal(&manual_path,450)]);
+    let outcome=engine.commit(&root,&base,&review.id,true,&[]).unwrap();
+    assert!(!outcome.stopped);
+    let after_auto=storage::document(&storage::read(&auto_path).unwrap()).unwrap();
+    assert_eq!(after_auto["product"]["priceCents"],450);
+    assert_eq!(after_auto["product"]["boxPriceCents"],5400);
+    assert_eq!(after_auto["product"]["boxPriceManual"],false);
+    let after_manual=storage::document(&storage::read(&manual_path).unwrap()).unwrap();
+    assert_eq!(after_manual["product"]["priceCents"],450);
+    assert_eq!(after_manual["product"]["boxPriceCents"],2750);
+    assert_eq!(after_manual["product"]["boxPriceManual"],true);
+}
 

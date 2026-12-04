@@ -2,6 +2,7 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 import { findCartazesByF7, getF7, type IndexedCartaz } from '../cartazes/f7';
 import type { Cartaz, PaperFormat } from '../cartazes/types';
 import { formatCentsBr, posterFromDocument } from '../cartazes/presentation';
+import { applyUnitPriceToProduct } from '../cartazes/boxPrice';
 import { priceToCents } from '../cartazes/validation';
 import { sanitizePrice, type Poster } from '../../components/editor/PosterView';
 import { hasInvertedPsdPriceParts, importedPriceWarning } from '../../components/editor/importedRenderer';
@@ -730,8 +731,7 @@ export function buildScheduledDocument(
 ): Cartaz {
   const clone = structuredClone(libraryDocument);
   clone.product = {
-    ...clone.product,
-    priceCents: scheduledPriceCents,
+    ...applyUnitPriceToProduct(clone.product, scheduledPriceCents),
     ...(scheduledValidityText ? { validityText: scheduledValidityText } : {}),
   };
   return clone;

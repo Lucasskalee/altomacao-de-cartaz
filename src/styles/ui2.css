@@ -4600,10 +4600,72 @@
     outline: none;
     box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.38);
   }
+
+  /* ==========================================================================
+     34. ACABAMENTO VISUAL FINAL (ETAPA 10.7)
+         - Espaçamento de teclas longas (ex.: Shift + Arrastar) no ShortcutsModal
+         - Sidebar expandida a 232px sem truncamento em "Condutor de Impressão"
+         - Regiões protegidas (artes, prévias e miniaturas) estritamente intocadas
+     ========================================================================== */
+
+  html[data-ui="2"] .sk-shortcuts-modal {
+    max-width: 840px;
+    width: min(94vw, 840px);
+  }
+
+  html[data-ui="2"] .sk-shortcuts-grid {
+    gap: 18px 26px;
+  }
+
+  html[data-ui="2"] .sk-shortcut-row {
+    grid-template-columns: minmax(140px, 162px) minmax(0, 1fr);
+    gap: 12px;
+    align-items: start;
+  }
+
+  html[data-ui="2"] .sk-shortcut-keys {
+    min-width: 0;
+    gap: 4px;
+  }
+
+  html[data-ui="2"] .sk-shortcut-key-wrap {
+    max-width: 100%;
+    flex-wrap: wrap;
+  }
+
+  html[data-ui="2"] .sk-shortcuts-modal .sk-kbd {
+    max-width: 100%;
+    white-space: normal;
+    text-align: center;
+    line-height: 1.25;
+  }
+
+  html[data-ui="2"] aside.sk-sidebar:not(.collapsed) .sk-sidebar-item,
+  html[data-ui="2"] aside.sk-sidebar.collapsed:hover .sk-sidebar-item,
+  html[data-ui="2"] aside.sk-sidebar.collapsed:has(:focus-visible) .sk-sidebar-item {
+    padding: 0 6px 0 11px;
+    gap: 6px;
+    font-size: 12px;
+  }
+
+  html[data-ui="2"] aside.sk-sidebar:not(.collapsed) .sk-sidebar-label,
+  html[data-ui="2"] aside.sk-sidebar.collapsed:hover .sk-sidebar-label,
+  html[data-ui="2"] aside.sk-sidebar.collapsed:has(:focus-visible) .sk-sidebar-label {
+    max-width: 190px;
+    letter-spacing: -0.015em;
+  }
+
+  html[data-ui="2"] aside.sk-sidebar:not(.collapsed) .sk-sidebar-kbd,
+  html[data-ui="2"] aside.sk-sidebar.collapsed:hover .sk-sidebar-kbd,
+  html[data-ui="2"] aside.sk-sidebar.collapsed:has(:focus-visible) .sk-sidebar-kbd {
+    min-width: 20px;
+    padding: 0 3px;
+    font-size: 9.5px;
+  }
 }
 
 /* ==========================================================================
-   34. ACESSIBILIDADE — RESPEITO A PREFERS-REDUCED-MOTION
+   35. ACESSIBILIDADE — RESPEITO A PREFERS-REDUCED-MOTION
    ========================================================================== */
 
 @media screen and (prefers-reduced-motion: reduce) {

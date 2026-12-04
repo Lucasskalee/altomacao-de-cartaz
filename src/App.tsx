@@ -12,6 +12,7 @@ import type { Cartaz, Library as LibraryData } from './features/cartazes/types';
 import { F7Field } from './components/editor/F7Field';
 import { useF7Matches } from './hooks/useF7Matches';
 import { formatCentsBr, posterFromDocument } from './features/cartazes/presentation';
+import { calculateBoxPriceCents, normalizeBoxQuantity, resolveEffectiveBoxPriceCents } from './features/cartazes/boxPrice';
 import { PriceImport } from './components/importacao/PriceImport';
 import { OfferFolders, type BatchEditItem } from './components/ofertas/OfferFolders';
 import type { OfferCampaign } from './features/ofertas/types';
@@ -644,11 +645,14 @@ export default function App() {
       return editor.document.product.priceCents;
     }
   })();
-  const editorBoxQty = Number(editor.document.product.boxQuantity) || 12;
+  const editorBoxQty = normalizeBoxQuantity(editor.document.product.boxQuantity);
+  const editorEffectiveBoxCents =
+    resolveEffectiveBoxPriceCents(editor.document.product, safeEditorUnitCents) ??
+    calculateBoxPriceCents(safeEditorUnitCents, editorBoxQty);
   const editorBoxPriceDisplay =
     boxPriceDraft !== null
       ? boxPriceDraft
-      : formatCentsBr(editor.document.product.boxPriceCents ?? safeEditorUnitCents * editorBoxQty);
+      : formatCentsBr(editorEffectiveBoxCents);
   const imported = editor.document.layout.template === 'imported-psd';
   const editableParts = poster.artwork ? getEditableParts(poster.artwork, poster) : [];
   const selectedParts = selectedPartKeys.length > 0
@@ -1702,11 +1706,12 @@ export default function App() {
 
     const wholeVal = formatCentsBr(d.product.priceCents).split(',')[0];
     const fractionVal = formatCentsBr(d.product.priceCents).split(',')[1];
-    const boxWholeVal = d.product.hasBoxPrice && d.product.boxPriceCents
-      ? formatCentsBr(d.product.boxPriceCents).split(',')[0]
+    const effectiveBoxCents = resolveEffectiveBoxPriceCents(d.product);
+    const boxWholeVal = effectiveBoxCents !== undefined
+      ? formatCentsBr(effectiveBoxCents).split(',')[0]
       : undefined;
-    const boxFractionVal = d.product.hasBoxPrice && d.product.boxPriceCents
-      ? formatCentsBr(d.product.boxPriceCents).split(',')[1]
+    const boxFractionVal = effectiveBoxCents !== undefined
+      ? formatCentsBr(effectiveBoxCents).split(',')[1]
       : undefined;
 
     let sourcePath = d.layout.template === 'imported-psd' ? d.layout.artwork.source.sourcePath : undefined;
@@ -2744,11 +2749,6 @@ export default function App() {
                       editor.change('hasBoxPrice', checked);
                       setBoxPriceDraft(null);
                       if (checked) {
-                        editor.change('boxQuantity', editorBoxQty);
-                        editor.change('boxUnitLabel', editor.document.product.boxUnitLabel || 'UND.');
-                        if (!editor.document.product.boxPriceCents) {
-                          editor.change('boxPriceCents', safeEditorUnitCents * editorBoxQty);
-                        }
                         if (editor.posterModel !== 'caixa' && editor.posterModel !== 'destaque') {
                           await editor.switchModel('caixa');
                           setMessage('Layout ajustado automaticamente para Caixa Fechada.');
@@ -2815,7 +2815,7 @@ export default function App() {
                         title="Recalcular = Preço unitário × Quantidade"
                         onClick={() => {
                           setBoxPriceDraft(null);
-                          editor.change('boxPriceCents', safeEditorUnitCents * editorBoxQty);
+                          editor.recalculateBoxPrice();
                         }}
                       >
                         Calcular

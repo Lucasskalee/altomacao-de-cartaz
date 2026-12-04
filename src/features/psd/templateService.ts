@@ -1,4 +1,5 @@
 import type { Cartaz, ImportedArtwork, PosterTemplateModel } from '../cartazes/types';
+import { calculateBoxPriceCents, normalizeBoxQuantity, resolveEffectiveBoxPriceCents } from '../cartazes/boxPrice';
 import { isVirtualBoxLayerId } from '../../components/editor/importedRenderer';
 import { analyzePsd, buildArtwork } from './importer';
 
@@ -67,6 +68,11 @@ export async function createOfficialDocument(
   const artwork = await getOfficialArtwork(model);
   const now = new Date().toISOString();
   const hasBoxPrice = model === 'caixa' ? true : Boolean((initial as any)?.hasBoxPrice);
+  const priceCents = initial?.priceCents ?? (model === 'caixa' ? 269 : 1197);
+  const boxQuantity = hasBoxPrice ? normalizeBoxQuantity((initial as any)?.boxQuantity) : (initial as any)?.boxQuantity;
+  const boxPriceCents = hasBoxPrice
+    ? ((initial as any)?.boxPriceCents ?? calculateBoxPriceCents(priceCents, boxQuantity))
+    : (initial as any)?.boxPriceCents;
   return {
     schemaVersion: 1,
     id: crypto.randomUUID(),
@@ -75,14 +81,19 @@ export async function createOfficialDocument(
       complement: initial?.complement || (model === 'vencimento' ? 'SABORES' : model === 'caixa' ? 'LAGER LATA 269ML' : 'SABORES'),
       category: initial?.category || (model === 'vencimento' ? 'RAÇÃO' : model === 'caixa' ? 'BEBIDAS' : model === 'destaque' ? 'DESTAQUE' : 'MERCEARIA'),
       unit: initial?.unit || (model === 'vencimento' ? '900G' : 'UN'),
-      priceCents: initial?.priceCents ?? (model === 'caixa' ? 269 : 1197),
+      priceCents,
       productCode: initial?.productCode ?? null,
       validityText: initial?.validityText || (model === 'vencimento' ? '02/12' : ''),
       posterModel: model,
       hasBoxPrice,
-      boxQuantity: hasBoxPrice ? ((initial as any)?.boxQuantity ?? 12) : (initial as any)?.boxQuantity,
+      boxQuantity,
       boxUnitLabel: ((initial as any)?.boxUnitLabel as string) || 'UND.',
-      boxPriceCents: hasBoxPrice ? ((initial as any)?.boxPriceCents ?? 3228) : (initial as any)?.boxPriceCents,
+      boxPriceCents,
+      ...(hasBoxPrice && (initial as any)?.boxPriceManual === undefined && (initial as any)?.boxPriceCents === undefined
+        ? { boxPriceManual: false }
+        : (initial as any)?.boxPriceManual !== undefined
+          ? { boxPriceManual: Boolean((initial as any).boxPriceManual) }
+          : {}),
     },
     layout: {
       template: 'imported-psd',
@@ -237,9 +248,11 @@ export async function switchPosterModel(
       : targetModel === 'destaque'
       ? Boolean(currentProd.hasBoxPrice)
       : false;
-  const boxQuantity = currentProd.boxQuantity ?? 12;
+  const boxQuantity = normalizeBoxQuantity(currentProd.boxQuantity);
   const boxUnitLabel = currentProd.boxUnitLabel ?? 'UND.';
-  const boxPriceCents = currentProd.boxPriceCents ?? (currentDoc.product.priceCents * boxQuantity);
+  const boxPriceCents =
+    resolveEffectiveBoxPriceCents({ ...currentDoc.product, hasBoxPrice: true, boxQuantity }) ??
+    calculateBoxPriceCents(currentDoc.product.priceCents, boxQuantity);
 
   return {
     ...currentDoc,

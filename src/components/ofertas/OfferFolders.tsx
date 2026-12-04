@@ -1,8 +1,9 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { isTauri } from '@tauri-apps/api/core';
 import { PosterView, type Poster } from '../editor/PosterView';
-import { hasInvertedPsdPriceParts, repairInvertedPsdArtwork } from '../editor/importedRenderer';
+import { hasInvertedPsdPriceParts, isVirtualBoxLayerId, repairInvertedPsdArtwork } from '../editor/importedRenderer';
 import { posterFromDocument } from '../../features/cartazes/presentation';
+import { applyUnitPriceToProduct, resolveEffectiveBoxPriceCents } from '../../features/cartazes/boxPrice';
 import { serialize } from '../../features/cartazes/serialization';
 import { findCartazesByF7, indexCartazes, type IndexedCartaz } from '../../features/cartazes/f7';
 import { chooseSave, remove as removeLibraryFile, saveDocument, saveExportDocument } from '../../features/cartazes/storage';
@@ -1246,11 +1247,13 @@ export function OfferFolders({
 
               const wholeVal = parts.whole;
               const fractionVal = parts.fraction;
-              const boxWholeVal = (doc.product as any).hasBoxPrice && (doc.product as any).boxPriceCents
-                ? String(Math.floor((doc.product as any).boxPriceCents / 100))
+              const projectedProduct = applyUnitPriceToProduct(doc.product, item.scheduledPriceCents);
+              const effectiveBoxCents = resolveEffectiveBoxPriceCents(projectedProduct);
+              const boxWholeVal = effectiveBoxCents !== undefined
+                ? String(Math.floor(effectiveBoxCents / 100))
                 : undefined;
-              const boxFractionVal = (doc.product as any).hasBoxPrice && (doc.product as any).boxPriceCents
-                ? String((doc.product as any).boxPriceCents % 100).padStart(2, '0')
+              const boxFractionVal = effectiveBoxCents !== undefined
+                ? String(effectiveBoxCents % 100).padStart(2, '0')
                 : undefined;
 
               const titlePart = artwork.templateParts?.find(p => p.role === 'title');
@@ -1286,6 +1289,13 @@ export function OfferFolders({
                     complementLayerId: compPart?.layerId,
                     packagingLayerId: packPart?.layerId,
                     categoryLayerId: catPart?.layerId,
+                    boxDividerLayerId: artwork.boxParts?.find(p => p.role === 'boxDivider' && !isVirtualBoxLayerId(p.layerId))?.layerId,
+                    boxLabelLayerId: artwork.boxParts?.find(p => p.role === 'boxLabel' && !isVirtualBoxLayerId(p.layerId))?.layerId,
+                    boxQtyLayerId: artwork.boxParts?.find(p => p.role === 'boxQuantity' && !isVirtualBoxLayerId(p.layerId))?.layerId,
+                    boxWholeLayerId: artwork.boxParts?.find(p => p.role === 'boxWhole' && !isVirtualBoxLayerId(p.layerId))?.layerId,
+                    boxFractionLayerId: artwork.boxParts?.find(p => p.role === 'boxFraction' && !isVirtualBoxLayerId(p.layerId))?.layerId,
+                    boxFractionRuleLayerId: artwork.boxParts?.find(p => p.role === 'boxFractionRule' && !isVirtualBoxLayerId(p.layerId))?.layerId,
+                    boxDecimalLayerId: artwork.boxParts?.find(p => p.role === 'boxDecimal' && !isVirtualBoxLayerId(p.layerId))?.layerId,
                   },
                 });
 
@@ -1430,10 +1440,7 @@ export function OfferFolders({
   const handleApplyPriceToLibrary = async (cartazPath: string, doc: Cartaz, newPriceCents: number) => {
     const updatedDoc: Cartaz = {
       ...doc,
-      product: {
-        ...doc.product,
-        priceCents: newPriceCents,
-      },
+      product: applyUnitPriceToProduct(doc.product, newPriceCents),
       metadata: {
         ...doc.metadata,
         updatedAt: new Date().toISOString(),
@@ -2117,11 +2124,13 @@ export function OfferFolders({
         ? doc.product.validityText.trim()
         : campaignValidity;
 
-    const boxWholeVal = (doc.product as any).hasBoxPrice && (doc.product as any).boxPriceCents
-      ? String(Math.floor((doc.product as any).boxPriceCents / 100))
+    const projectedProduct = applyUnitPriceToProduct(doc.product, scheduledCents);
+    const effectiveBoxCents = resolveEffectiveBoxPriceCents(projectedProduct);
+    const boxWholeVal = effectiveBoxCents !== undefined
+      ? String(Math.floor(effectiveBoxCents / 100))
       : undefined;
-    const boxFractionVal = (doc.product as any).hasBoxPrice && (doc.product as any).boxPriceCents
-      ? String((doc.product as any).boxPriceCents % 100).padStart(2, '0')
+    const boxFractionVal = effectiveBoxCents !== undefined
+      ? String(effectiveBoxCents % 100).padStart(2, '0')
       : undefined;
 
     const titlePart = artwork.templateParts?.find(p => p.role === 'title');
@@ -2156,6 +2165,13 @@ export function OfferFolders({
         complementLayerId: compPart?.layerId,
         packagingLayerId: packPart?.layerId,
         categoryLayerId: catPart?.layerId,
+        boxDividerLayerId: artwork.boxParts?.find(p => p.role === 'boxDivider' && !isVirtualBoxLayerId(p.layerId))?.layerId,
+        boxLabelLayerId: artwork.boxParts?.find(p => p.role === 'boxLabel' && !isVirtualBoxLayerId(p.layerId))?.layerId,
+        boxQtyLayerId: artwork.boxParts?.find(p => p.role === 'boxQuantity' && !isVirtualBoxLayerId(p.layerId))?.layerId,
+        boxWholeLayerId: artwork.boxParts?.find(p => p.role === 'boxWhole' && !isVirtualBoxLayerId(p.layerId))?.layerId,
+        boxFractionLayerId: artwork.boxParts?.find(p => p.role === 'boxFraction' && !isVirtualBoxLayerId(p.layerId))?.layerId,
+        boxFractionRuleLayerId: artwork.boxParts?.find(p => p.role === 'boxFractionRule' && !isVirtualBoxLayerId(p.layerId))?.layerId,
+        boxDecimalLayerId: artwork.boxParts?.find(p => p.role === 'boxDecimal' && !isVirtualBoxLayerId(p.layerId))?.layerId,
       },
     });
 

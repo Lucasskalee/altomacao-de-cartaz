@@ -163,7 +163,16 @@ impl Engine {
                 if outcome.stopped { entry.result = "skipped".into(); entry.message = "Não executado: lote interrompido após uma falha.".into(); return Ok(()); }
                 let (path, _) = validate_proposal(root, proposal, dirty_paths)?;
                 let mut doc = storage::document(&proposal.source)?;
-                doc["product"]["priceCents"] = proposal.new_price_cents.into(); doc["metadata"]["updatedAt"] = now().into();
+                doc["product"]["priceCents"] = proposal.new_price_cents.into();
+                if doc["product"]["hasBoxPrice"].as_bool() == Some(true)
+                    && doc["product"]["boxPriceManual"].as_bool() != Some(true)
+                {
+                    let qty = doc["product"]["boxQuantity"].as_u64().filter(|&q| q >= 1).unwrap_or(12);
+                    let next_box = proposal.new_price_cents.saturating_mul(qty).min(99_999_999);
+                    doc["product"]["boxPriceCents"] = next_box.into();
+                    doc["product"]["boxPriceManual"] = false.into();
+                }
+                doc["metadata"]["updatedAt"] = now().into();
                 let after = serde_json::to_string_pretty(&doc).map_err(error)?;
                 storage::document(&after)?; entry.after_hash = hash(&after);
                 fs::create_dir_all(&directory).map_err(error)?;
