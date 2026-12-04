@@ -1,9 +1,16 @@
 import { readPsd, writePsd, initializeCanvas, type Layer, type Psd } from 'ag-psd';
 import type { ScantechExportJob, ScantechExportJobResult, ScantechExportBatchResult } from './types';
-import type { ImportedArtwork, PosterTemplateModel } from '../cartazes/types';
+import type {
+  ImportedArtwork,
+  ImportedLayerInfo,
+  ImportedPricePart,
+  ImportedTextRole,
+  PosterTemplateModel,
+} from '../cartazes/types';
 import { isTauri, invoke } from '@tauri-apps/api/core';
 import { readPsdByPath } from '../psd/service';
 import { colorHex } from '../psd/importer';
+import { computeTextLayoutAdjustment } from '../psd/textAdjustment';
 import {
   isVirtualBoxLayerId,
   isVirtualLayerId,
@@ -250,7 +257,8 @@ export function renderTextLayerToBitmap(
   layer: Layer,
   newText: string,
   docWidth?: number,
-  docHeight?: number
+  docHeight?: number,
+  previousTextLength?: number
 ): void {
   // Descarta os pixels legados antigos em cache
   delete layer.imageData;
@@ -263,31 +271,79 @@ export function renderTextLayerToBitmap(
   const transform = layer.text?.transform;
   const hasTransform = Array.isArray(transform) && transform.length === 6;
 
-  const oldLen = layer.text?.text?.trim().length ?? 1;
-  const newLen = newText.trim().length;
-  const charDiff = Math.max(0, newLen - oldLen);
+  const style = layer.text?.style ?? layer.text?.styleRuns?.[0]?.style;
+  const hScale =
+    typeof style?.horizontalScale === 'number' && Number.isFinite(style.horizontalScale) && style.horizontalScale > 0
+      ? style.horizontalScale
+      : 1;
+  const vScale =
+    typeof style?.verticalScale === 'number' && Number.isFinite(style.verticalScale) && style.verticalScale > 0
+      ? style.verticalScale
+      : 1;
+  const lines = newText
+    .split(/\r?\n/)
+    .map(l => l.trim())
+    .filter((l, idx, arr) => l.length > 0 || arr.length === 1);
+  const longestLineLen = Math.max(1, ...lines.map(l => l.length));
+
+  const oldLen =
+    typeof previousTextLength === 'number' && previousTextLength > 0
+      ? previousTextLength
+      : Math.max(1, (layer.text?.text ?? '').trim().length);
+  const charDiff = Math.max(0, longestLineLen - oldLen);
   const extraWidth = charDiff * 160;
+
+  let estimatedHalfW = 0;
+  let estimatedExtraBottom = 0;
+  if (hasTransform) {
+    const [a, b, c, d] = transform;
+    const fontSize = typeof style?.fontSize === 'number' && style.fontSize > 0 ? style.fontSize : 50;
+    const effSx = Math.hypot(a, b) * hScale;
+    const effSy = Math.hypot(c, d) * vScale;
+    const effLeading =
+      style?.autoLeading === false && typeof style.leading === 'number' && style.leading > 0
+        ? style.leading
+        : fontSize * 1.1;
+    estimatedHalfW = Math.ceil((longestLineLen * fontSize * 0.72 * effSx) / 2) + 80;
+    if (lines.length > 1) {
+      estimatedExtraBottom = Math.ceil((lines.length - 1) * effLeading * effSy) + 60;
+    }
+  }
 
   // Margem generosa para nunca cortar glifos inclinados (Zullia 15.6°) nem traçados de 74px e sombras projetadas
   const padX = 140 + extraWidth;
   const padY = 70;
 
-  const newLeft = Math.max(0, Math.round(rawLeft - padX));
+  let baseLeft = rawLeft - padX;
+  let baseRight = rawRight + padX;
+  let baseTop = rawTop - padY;
+  let baseBottom = rawBottom + padY + estimatedExtraBottom;
+
+  if (hasTransform && estimatedHalfW > 0) {
+    const tx = transform[4];
+    const ty = transform[5];
+    baseLeft = Math.min(baseLeft, tx - estimatedHalfW);
+    baseRight = Math.max(baseRight, tx + estimatedHalfW);
+    baseTop = Math.min(baseTop, ty - padY * 2);
+    baseBottom = Math.max(baseBottom, ty + padY + estimatedExtraBottom);
+  }
+
+  const newLeft = Math.max(0, Math.round(baseLeft));
   const newRight = typeof docWidth === 'number' && docWidth > 0
-    ? Math.min(docWidth, Math.round(rawRight + padX))
-    : Math.round(rawRight + padX);
-  const newTop = Math.max(0, Math.round(rawTop - padY));
+    ? Math.min(docWidth, Math.round(baseRight))
+    : Math.round(baseRight);
+  const newTop = Math.max(0, Math.round(baseTop));
   const newBottom = typeof docHeight === 'number' && docHeight > 0
-    ? Math.min(docHeight, Math.round(rawBottom + padY))
-    : Math.round(rawBottom + padY);
+    ? Math.min(docHeight, Math.round(baseBottom))
+    : Math.round(baseBottom);
 
   layer.left = newLeft;
-  layer.right = newRight;
+  layer.right = Math.max(newLeft + 1, newRight);
   layer.top = newTop;
-  layer.bottom = newBottom;
+  layer.bottom = Math.max(newTop + 1, newBottom);
 
-  const width = Math.max(1, newRight - newLeft);
-  const height = Math.max(1, newBottom - newTop);
+  const width = Math.max(1, layer.right - layer.left);
+  const height = Math.max(1, layer.bottom - layer.top);
 
   const canvas = createLayerCanvas(width, height);
   layer.canvas = canvas;
@@ -298,7 +354,6 @@ export function renderTextLayerToBitmap(
       ctx.clearRect?.(0, 0, width, height);
       ctx.save?.();
 
-      const style = layer.text?.style ?? layer.text?.styleRuns?.[0]?.style;
       const fontName = style?.font?.name ?? 'Zullia';
       const fontFamily = resolveFontFamily(fontName, '"Brush Hand New", Arial, Impact, sans-serif');
       const fontWeight = style?.fauxBold ? '700' : resolveFontWeight(fontName, '400');
@@ -310,46 +365,67 @@ export function renderTextLayerToBitmap(
       const strokeColor = activeStroke ? colorHex(activeStroke.color as any, 'title') : '#000000';
       ctx.fillStyle = colorHex(style?.fillColor as any, 'title');
 
+      const justification = layer.text?.paragraphStyle?.justification ?? layer.text?.paragraphStyleRuns?.[0]?.style?.justification;
+      const resolvedAlign: CanvasTextAlign =
+        justification === 'left' || justification === 'justify-left'
+          ? 'left'
+          : justification === 'right' || justification === 'justify-right'
+            ? 'right'
+            : 'center';
+
       if (hasTransform) {
         const [a, b, c, d, tx, ty] = transform;
         const localTx = tx - newLeft;
         const localTy = ty - newTop;
 
-        // Aplica a matriz afim do texto posicionando a âncora localmente no canvas
-        ctx.setTransform?.(a, b, c, d, localTx, localTy);
-        ctx.textAlign = 'center';
+        // Aplica a matriz afim + horizontalScale/verticalScale nativos do Photoshop
+        ctx.setTransform?.(a * hScale, b * hScale, c * vScale, d * vScale, localTx, localTy);
+        ctx.textAlign = resolvedAlign;
         ctx.textBaseline = 'alphabetic';
 
         const fontSize = typeof style?.fontSize === 'number' && style.fontSize > 0 ? style.fontSize : 50;
+        const effLeading =
+          style?.autoLeading === false && typeof style.leading === 'number' && style.leading > 0
+            ? style.leading
+            : fontSize * 1.1;
         ctx.font = `${fontStyle}${fontWeight} ${fontSize}px ${fontFamily}`;
-        if (strokeSize > 0 && typeof ctx.strokeText === 'function') {
-          const avgScale = Math.max(0.1, (Math.hypot(a, b) + Math.hypot(c, d)) / 2);
-          ctx.save?.();
-          ctx.lineJoin = 'round';
-          ctx.miterLimit = 2;
-          ctx.lineWidth = Math.max(1, (strokeSize / avgScale) * 2);
-          ctx.strokeStyle = strokeColor;
-          ctx.strokeText(newText.trim(), 0, 0);
-          ctx.restore?.();
-          (layer as any).__skaleeBitmapHasStroke = true;
-        }
-        ctx.fillText?.(newText.trim(), 0, 0);
+
+        lines.forEach((lineText, idx) => {
+          const lineY = idx * effLeading;
+          if (strokeSize > 0 && typeof ctx.strokeText === 'function') {
+            const avgScale = Math.max(0.1, (Math.hypot(a * hScale, b * hScale) + Math.hypot(c * vScale, d * vScale)) / 2);
+            ctx.save?.();
+            ctx.lineJoin = 'round';
+            ctx.miterLimit = 2;
+            ctx.lineWidth = Math.max(1, (strokeSize / avgScale) * 2);
+            ctx.strokeStyle = strokeColor;
+            ctx.strokeText(lineText, 0, lineY);
+            ctx.restore?.();
+            (layer as any).__skaleeBitmapHasStroke = true;
+          }
+          ctx.fillText?.(lineText, 0, lineY);
+        });
       } else {
-        const fontSize = Math.max(12, Math.round(height * 0.75));
+        const fontSize = Math.max(12, Math.round((height / Math.max(1, lines.length)) * 0.75));
+        const effLeading = fontSize * 1.15;
         ctx.font = `${fontStyle}${fontWeight} ${fontSize}px ${fontFamily}`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        if (strokeSize > 0 && typeof ctx.strokeText === 'function') {
-          ctx.save?.();
-          ctx.lineJoin = 'round';
-          ctx.miterLimit = 2;
-          ctx.lineWidth = Math.max(1, strokeSize * 2);
-          ctx.strokeStyle = strokeColor;
-          ctx.strokeText(newText.trim(), width / 2, height / 2);
-          ctx.restore?.();
-          (layer as any).__skaleeBitmapHasStroke = true;
-        }
-        ctx.fillText?.(newText.trim(), width / 2, height / 2);
+        const startY = height / 2 - ((lines.length - 1) * effLeading) / 2;
+        lines.forEach((lineText, idx) => {
+          const lineY = startY + idx * effLeading;
+          if (strokeSize > 0 && typeof ctx.strokeText === 'function') {
+            ctx.save?.();
+            ctx.lineJoin = 'round';
+            ctx.miterLimit = 2;
+            ctx.lineWidth = Math.max(1, strokeSize * 2);
+            ctx.strokeStyle = strokeColor;
+            ctx.strokeText(lineText, width / 2, lineY);
+            ctx.restore?.();
+            (layer as any).__skaleeBitmapHasStroke = true;
+          }
+          ctx.fillText?.(lineText, width / 2, lineY);
+        });
       }
 
       ctx.restore?.();
@@ -1148,6 +1224,306 @@ export function extractLayerAdjustmentsFromArtwork(
 }
 
 /**
+ * Synchronizes `layer.text.style`, `styleRuns`, and `paragraphStyleRuns` so that
+ * Photoshop's TySh text engine applies the updated fontSize, horizontalScale, and leading
+ * uniformly across 100% of the new text (even when the new text is longer than the original).
+ */
+export function syncTextLayerStyleRuns(
+  layer: Layer,
+  text: string,
+  patch?: {
+    fontSize?: number;
+    horizontalScale?: number;
+    verticalScale?: number;
+    leading?: number;
+    autoLeading?: boolean;
+  }
+): void {
+  if (!layer.text) return;
+  const firstRunStyle = Array.isArray(layer.text.styleRuns) ? layer.text.styleRuns[0]?.style : undefined;
+  const mergedStyle: Record<string, any> = {
+    ...(firstRunStyle ?? {}),
+    ...(layer.text.style ?? {}),
+  };
+  if (patch) {
+    if (patch.fontSize !== undefined) mergedStyle.fontSize = patch.fontSize;
+    if (patch.horizontalScale !== undefined) mergedStyle.horizontalScale = patch.horizontalScale;
+    if (patch.verticalScale !== undefined) mergedStyle.verticalScale = patch.verticalScale;
+    if (patch.leading !== undefined) mergedStyle.leading = patch.leading;
+    if (patch.autoLeading !== undefined) mergedStyle.autoLeading = patch.autoLeading;
+  }
+  layer.text.style = mergedStyle;
+  // Photoshop TySh expects run lengths to cover text.length + 1 (trailing \r).
+  const fullLen = text.length + 1;
+  if (Array.isArray(layer.text.styleRuns) && layer.text.styleRuns.length > 0) {
+    layer.text.styleRuns = [{ length: fullLen, style: { ...mergedStyle } }];
+  } else if (patch && (patch.fontSize !== undefined || patch.horizontalScale !== undefined || patch.leading !== undefined)) {
+    layer.text.styleRuns = [{ length: fullLen, style: { ...mergedStyle } }];
+  }
+  if (Array.isArray(layer.text.paragraphStyleRuns) && layer.text.paragraphStyleRuns.length > 0) {
+    const basePara = {
+      ...(layer.text.paragraphStyle ?? {}),
+      ...(layer.text.paragraphStyleRuns[0]?.style ?? {}),
+    };
+    layer.text.paragraphStyleRuns = [{ length: fullLen, style: basePara }];
+  }
+}
+
+function buildArtworkContextFromPsd(
+  psd: Psd,
+  roles: DerivedPsdPayload['roles']
+): ImportedArtwork {
+  const layers: ImportedLayerInfo[] = [];
+  const collect = (nodes: Layer[] | undefined, prefix = '', depth = 0) => {
+    if (!nodes) return;
+    nodes.forEach((node, idx) => {
+      const id = prefix ? `${prefix}/${idx}` : String(idx);
+      const hasKids = Array.isArray(node.children) && node.children.length > 0;
+      const type: ImportedLayerInfo['type'] = hasKids
+        ? 'group'
+        : node.text
+          ? 'text'
+          : node.vectorMask || node.vectorFill
+            ? 'vector'
+            : node.canvas || node.imageData
+              ? 'raster'
+              : 'empty';
+      layers.push({
+        id,
+        name: node.name ?? '',
+        type,
+        visible: !node.hidden,
+        depth,
+        text: node.text?.text,
+        font: node.text?.style?.font?.name ?? node.text?.styleRuns?.[0]?.style?.font?.name,
+        bounds: {
+          left: node.left ?? 0,
+          top: node.top ?? 0,
+          right: node.right ?? 0,
+          bottom: node.bottom ?? 0,
+        },
+      });
+      if (hasKids) collect(node.children, id, depth + 1);
+    });
+  };
+  collect(psd.children);
+
+  const makePartStub = (role: ImportedPricePart['role'], layerId?: string): ImportedPricePart | null => {
+    if (!layerId) return null;
+    const info = layers.find(l => l.id === layerId);
+    if (!info) return null;
+    return {
+      role,
+      layerId,
+      bounds: { ...info.bounds },
+      color: '#000000',
+      originalText: info.text,
+    };
+  };
+
+  const priceParts = [
+    makePartStub('whole', roles.wholeLayerId),
+    makePartStub('fraction', roles.fractionLayerId),
+    makePartStub('decimal', roles.decimalLayerId),
+    makePartStub('fractionRule', roles.fractionRuleLayerId),
+    makePartStub('validity', roles.validityLayerId),
+  ].filter((p): p is ImportedPricePart => Boolean(p));
+
+  const templateParts = [
+    makePartStub('category', roles.categoryLayerId),
+    makePartStub('title', roles.titleLayerId),
+    makePartStub('complement', roles.complementLayerId),
+    makePartStub('packaging', roles.packagingLayerId),
+  ].filter((p): p is ImportedPricePart => Boolean(p));
+
+  return {
+    kind: 'imported-psd',
+    compatibility: 'ready',
+    source: { fileName: 'derived.psd', sha256: '' },
+    canvas: { width: psd.width || 1178, height: psd.height || 1770, resolutionPpi: 150, fit: 'contain' },
+    staticBackground: '',
+    originalPreview: '',
+    priceParts,
+    templateParts,
+    layers,
+    warnings: [],
+  };
+}
+
+/**
+ * Applies the exact same `computeTextLayoutAdjustment` used by the live Skalee preview
+ * (`importedRenderer.ts`) directly onto a PSD template text layer (`category`, `title`,
+ * `complement`, `packaging`), updating `text`, `fontSize`, `horizontalScale`, `leading`,
+ * `styleRuns`, and multiline vertical centering so Photoshop displays and edits the text
+ * at the exact reduced size and position shown in Skalee.
+ */
+export function applyTemplateTextLayoutToPsdLayer(
+  psd: Psd,
+  layer: Layer,
+  role: ImportedTextRole,
+  layerId: string,
+  rawText: string,
+  artworkCtx: ImportedArtwork,
+  origBoundsOverride?: { left: number; top: number; right: number; bottom: number }
+): {
+  text: string;
+  multilineShiftY: number;
+  previousTextLength: number;
+  appliedAutoLayout: boolean;
+} {
+  const previousTextLength = Math.max(1, (layer.text?.text ?? '').trim().length);
+  const trimmed = rawText.trim();
+  if (!layer.text) {
+    return { text: trimmed, multilineShiftY: 0, previousTextLength, appliedAutoLayout: false };
+  }
+
+  const bounds = origBoundsOverride ?? {
+    left: layer.left ?? 0,
+    top: layer.top ?? 0,
+    right: layer.right ?? 0,
+    bottom: layer.bottom ?? 0,
+  };
+  const hasRealBounds = bounds.right > bounds.left && bounds.bottom > bounds.top;
+
+  const baseStyle = layer.text.style ?? layer.text.styleRuns?.[0]?.style;
+  const currentFontSize =
+    typeof baseStyle?.fontSize === 'number' && baseStyle.fontSize > 0
+      ? baseStyle.fontSize
+      : undefined;
+
+  // Fallback compatível para PSDs sintéticos sem bounds reais (ex.: testes legados)
+  if (!hasRealBounds) {
+    layer.text.text = trimmed;
+    if (role === 'title' && currentFontSize && (trimmed.length > 20 || trimmed.includes('\n'))) {
+      const charCount = trimmed.length;
+      let scaleFactor = 1.0;
+      if (charCount > 35) scaleFactor = 0.65;
+      else if (charCount > 26) scaleFactor = 0.75;
+      else if (charCount > 20) scaleFactor = 0.85;
+      const newFontSize = Math.round(currentFontSize * scaleFactor);
+      syncTextLayerStyleRuns(layer, trimmed, { fontSize: newFontSize });
+      return { text: trimmed, multilineShiftY: 0, previousTextLength, appliedAutoLayout: true };
+    }
+    syncTextLayerStyleRuns(layer, trimmed);
+    return { text: trimmed, multilineShiftY: 0, previousTextLength, appliedAutoLayout: false };
+  }
+
+  const fontName = baseStyle?.font?.name;
+  const fallbackFont =
+    role === 'title' || role === 'packaging'
+      ? '"Brush Hand New", BrushHandNew, cursive, sans-serif'
+      : 'ArialMT, Arial, Helvetica, sans-serif';
+  const resolvedFamily = resolveFontFamily(fontName, fallbackFont);
+  const fallbackWeight = /black|ariblk|impact/i.test(resolvedFamily) ? '900' : '400';
+  const baseWeight = resolveFontWeight(fontName, fallbackWeight);
+  const fontWeight = baseStyle?.fauxBold && baseWeight === '400' ? '700' : baseWeight;
+  const fontStyle = baseStyle?.fauxItalic ? 'italic ' : '';
+
+  const useNativeMeasure =
+    typeof document !== 'undefined' &&
+    typeof document.createElement === 'function' &&
+    typeof HTMLCanvasElement !== 'undefined';
+  const measureCanvas = useNativeMeasure ? createLayerCanvas(1, 1) : null;
+  const measureCtx = measureCanvas?.getContext?.('2d');
+  const measureTextWidth = (txt: string, fontPx: number): number => {
+    if (measureCtx && typeof measureCtx.measureText === 'function') {
+      try {
+        measureCtx.font = `${fontStyle}${fontWeight} ${fontPx}px ${resolvedFamily}`;
+        const m = measureCtx.measureText(txt);
+        if (m && typeof m.width === 'number' && Number.isFinite(m.width) && m.width > 0) {
+          return Math.max(1, m.width);
+        }
+      } catch {
+        // fall through to deterministic approximation
+      }
+    }
+    return Math.max(1, txt.length * fontPx * 0.62);
+  };
+
+  const part: ImportedPricePart = {
+    role,
+    layerId,
+    bounds,
+    fontFamily: fontName,
+    fontSize: currentFontSize,
+    originalText: layer.text.text,
+    transform:
+      Array.isArray(layer.text.transform) && layer.text.transform.length === 6
+        ? ([...layer.text.transform] as [number, number, number, number, number, number])
+        : undefined,
+    fauxBold: Boolean(baseStyle?.fauxBold),
+    fauxItalic: Boolean(baseStyle?.fauxItalic),
+    horizontalScale:
+      typeof baseStyle?.horizontalScale === 'number' && baseStyle.horizontalScale > 0
+        ? baseStyle.horizontalScale
+        : undefined,
+    verticalScale:
+      typeof baseStyle?.verticalScale === 'number' && baseStyle.verticalScale > 0
+        ? baseStyle.verticalScale
+        : undefined,
+    color: colorHex(baseStyle?.fillColor as any, role),
+  };
+
+  const adj = computeTextLayoutAdjustment(part, trimmed, measureTextWidth, artworkCtx);
+  const finalText = adj.lines.join('\n');
+  layer.text.text = finalText;
+
+  const origHScale =
+    typeof baseStyle?.horizontalScale === 'number' && Number.isFinite(baseStyle.horizontalScale) && baseStyle.horizontalScale > 0
+      ? baseStyle.horizontalScale
+      : 1;
+  const origVScale =
+    typeof baseStyle?.verticalScale === 'number' && Number.isFinite(baseStyle.verticalScale) && baseStyle.verticalScale > 0
+      ? baseStyle.verticalScale
+      : 1;
+
+  if (adj.appliedAdjustment) {
+    const nextFontSize = Math.max(8, Math.round(adj.fontSize));
+    const nextHScale = Number(Math.max(0.35, Math.min(2.5, origHScale * adj.horizontalScale)).toFixed(4));
+    const needsLeadingUpdate = adj.lines.length > 1 || nextFontSize < (currentFontSize ?? adj.originalFontSize);
+    syncTextLayerStyleRuns(layer, finalText, {
+      fontSize: nextFontSize,
+      horizontalScale: nextHScale,
+      ...(needsLeadingUpdate
+        ? { leading: Number(adj.lineHeight.toFixed(2)), autoLeading: false }
+        : {}),
+    });
+  } else {
+    syncTextLayerStyleRuns(layer, finalText);
+  }
+
+  let multilineShiftY = 0;
+  if (adj.lines.length > 1 && Array.isArray(layer.text.transform) && layer.text.transform.length === 6) {
+    const scaleY = Math.hypot(layer.text.transform[2], layer.text.transform[3]) * origVScale;
+    multilineShiftY = -(((adj.lines.length - 1) * adj.lineHeight) / 2) * scaleY;
+    layer.text.transform[5] += multilineShiftY;
+
+    const currentJust = layer.text.paragraphStyle?.justification;
+    if (currentJust === 'left' || currentJust === 'right') {
+      layer.text.transform[4] = (bounds.left + bounds.right) / 2;
+      if (!layer.text.paragraphStyle) layer.text.paragraphStyle = {};
+      layer.text.paragraphStyle.justification = 'center';
+      if (Array.isArray(layer.text.paragraphStyleRuns) && layer.text.paragraphStyleRuns.length > 0) {
+        layer.text.paragraphStyleRuns = [{ length: finalText.length + 1, style: { ...layer.text.paragraphStyle } }];
+      }
+    }
+  }
+
+  // Keep canvas bounds within the PSD page after auto-layout so subsequent manual adjustments have valid centers
+  if (typeof psd.width === 'number' && psd.width > 0 && typeof layer.left === 'number' && typeof layer.right === 'number') {
+    layer.left = Math.max(0, Math.min(psd.width, layer.left));
+    layer.right = Math.max(layer.left + 1, Math.min(psd.width, layer.right));
+  }
+
+  return {
+    text: finalText,
+    multilineShiftY,
+    previousTextLength,
+    appliedAutoLayout: adj.appliedAdjustment,
+  };
+}
+
+/**
  * Applies a user's manual layer adjustment (dx, dy, scale, scaleX, scaleY, rotation)
  * and property overrides (customText, customColor, hidden) to a Photoshop layer
  * (text transform, fontSize fallback, fill color, bounds, and vectorMask knots) idempotently.
@@ -1166,6 +1542,7 @@ export function applyPartAdjustmentToPsdLayer(
 
   if (adj.customText !== undefined && layer.text) {
     layer.text.text = adj.customText;
+    syncTextLayerStyleRuns(layer, adj.customText);
     propertyChanged = true;
   }
 
@@ -1468,13 +1845,33 @@ export async function exportDerivedPsdDirect(
   let resolvedFractionLayer: Layer | null = null;
   const appliedAdjustmentLayerIds = new Set<string>();
   const layerAdjustments = payload.layerAdjustments ?? {};
+  const artworkCtx = buildArtworkContextFromPsd(psd, payload.roles);
 
-  const applySavedAdjustmentIfAny = (layer: Layer | null, layerId?: string, isAutoAdjustedWhole = false) => {
+  const applySavedAdjustmentIfAny = (
+    layer: Layer | null,
+    layerId?: string,
+    isAutoAdjustedWhole = false,
+    multilineShiftY = 0
+  ) => {
     if (!layer || !layerId) return false;
     const spec = layerAdjustments[layerId];
     if (!spec) return false;
     appliedAdjustmentLayerIds.add(layerId);
-    return applyPartAdjustmentToPsdLayer(layer, spec, isAutoAdjustedWhole);
+    const effectiveSpec: PsdLayerAdjustmentSpec =
+      multilineShiftY !== 0 && Array.isArray(spec.origTransform) && spec.origTransform.length === 6
+        ? {
+            ...spec,
+            origTransform: [
+              spec.origTransform[0],
+              spec.origTransform[1],
+              spec.origTransform[2],
+              spec.origTransform[3],
+              spec.origTransform[4],
+              spec.origTransform[5] + multilineShiftY,
+            ],
+          }
+        : spec;
+    return applyPartAdjustmentToPsdLayer(layer, effectiveSpec, isAutoAdjustedWhole);
   };
 
   if (payload.roles.wholeLayerId) {
@@ -1512,9 +1909,17 @@ export async function exportDerivedPsdDirect(
   if (payload.category && payload.roles.categoryLayerId) {
     const catLayer = resolveLayerByPath(psd, payload.roles.categoryLayerId);
     if (catLayer && catLayer.text) {
-      catLayer.text.text = payload.category.trim();
-      applySavedAdjustmentIfAny(catLayer, payload.roles.categoryLayerId);
-      renderTextLayerToBitmap(catLayer, catLayer.text.text, psd.width, psd.height);
+      const layoutRes = applyTemplateTextLayoutToPsdLayer(
+        psd,
+        catLayer,
+        'category',
+        payload.roles.categoryLayerId,
+        payload.category,
+        artworkCtx,
+        layerAdjustments[payload.roles.categoryLayerId]?.origBounds
+      );
+      applySavedAdjustmentIfAny(catLayer, payload.roles.categoryLayerId, false, layoutRes.multilineShiftY);
+      renderTextLayerToBitmap(catLayer, catLayer.text.text, psd.width, psd.height, layoutRes.previousTextLength);
       updatedAnyText = true;
     }
   }
@@ -1522,39 +1927,17 @@ export async function exportDerivedPsdDirect(
   if (payload.title && payload.roles.titleLayerId) {
     const titleLayer = resolveLayerByPath(psd, payload.roles.titleLayerId);
     if (titleLayer && titleLayer.text) {
-      const trimmedTitle = payload.title.trim();
-      titleLayer.text.text = trimmedTitle;
-
-      // Se o título for extenso (ex.: mais de 20 caracteres ou com quebra de linha),
-      // reduz proporcionalmente o tamanho da fonte no PSD derivado para evitar que o
-      // Photoshop CS6 quebre linhas sobre elementos decorativos subjacentes.
-      const currentFontSize =
-        titleLayer.text.style?.fontSize ??
-        titleLayer.text.styleRuns?.[0]?.style?.fontSize;
-
-      if (currentFontSize && (trimmedTitle.length > 20 || trimmedTitle.includes('\n'))) {
-        const charCount = trimmedTitle.length;
-        let scaleFactor = 1.0;
-        if (charCount > 35) {
-          scaleFactor = 0.65;
-        } else if (charCount > 26) {
-          scaleFactor = 0.75;
-        } else if (charCount > 20) {
-          scaleFactor = 0.85;
-        }
-        const newFontSize = Math.round(currentFontSize * scaleFactor);
-        if (titleLayer.text.style) {
-          titleLayer.text.style.fontSize = newFontSize;
-        }
-        if (titleLayer.text.styleRuns) {
-          for (const run of titleLayer.text.styleRuns) {
-            if (run.style) run.style.fontSize = newFontSize;
-          }
-        }
-      }
-
-      applySavedAdjustmentIfAny(titleLayer, payload.roles.titleLayerId);
-      renderTextLayerToBitmap(titleLayer, titleLayer.text.text, psd.width, psd.height);
+      const layoutRes = applyTemplateTextLayoutToPsdLayer(
+        psd,
+        titleLayer,
+        'title',
+        payload.roles.titleLayerId,
+        payload.title,
+        artworkCtx,
+        layerAdjustments[payload.roles.titleLayerId]?.origBounds
+      );
+      applySavedAdjustmentIfAny(titleLayer, payload.roles.titleLayerId, false, layoutRes.multilineShiftY);
+      renderTextLayerToBitmap(titleLayer, titleLayer.text.text, psd.width, psd.height, layoutRes.previousTextLength);
       updatedAnyText = true;
     }
   }
@@ -1562,9 +1945,17 @@ export async function exportDerivedPsdDirect(
   if (payload.complement && payload.roles.complementLayerId) {
     const compLayer = resolveLayerByPath(psd, payload.roles.complementLayerId);
     if (compLayer && compLayer.text) {
-      compLayer.text.text = payload.complement.trim();
-      applySavedAdjustmentIfAny(compLayer, payload.roles.complementLayerId);
-      renderTextLayerToBitmap(compLayer, compLayer.text.text, psd.width, psd.height);
+      const layoutRes = applyTemplateTextLayoutToPsdLayer(
+        psd,
+        compLayer,
+        'complement',
+        payload.roles.complementLayerId,
+        payload.complement,
+        artworkCtx,
+        layerAdjustments[payload.roles.complementLayerId]?.origBounds
+      );
+      applySavedAdjustmentIfAny(compLayer, payload.roles.complementLayerId, false, layoutRes.multilineShiftY);
+      renderTextLayerToBitmap(compLayer, compLayer.text.text, psd.width, psd.height, layoutRes.previousTextLength);
       updatedAnyText = true;
     }
   }
@@ -1572,9 +1963,17 @@ export async function exportDerivedPsdDirect(
   if (payload.packaging && payload.roles.packagingLayerId) {
     const packLayer = resolveLayerByPath(psd, payload.roles.packagingLayerId);
     if (packLayer && packLayer.text) {
-      packLayer.text.text = payload.packaging.trim();
-      applySavedAdjustmentIfAny(packLayer, payload.roles.packagingLayerId);
-      renderTextLayerToBitmap(packLayer, packLayer.text.text, psd.width, psd.height);
+      const layoutRes = applyTemplateTextLayoutToPsdLayer(
+        psd,
+        packLayer,
+        'packaging',
+        payload.roles.packagingLayerId,
+        payload.packaging,
+        artworkCtx,
+        layerAdjustments[payload.roles.packagingLayerId]?.origBounds
+      );
+      applySavedAdjustmentIfAny(packLayer, payload.roles.packagingLayerId, false, layoutRes.multilineShiftY);
+      renderTextLayerToBitmap(packLayer, packLayer.text.text, psd.width, psd.height, layoutRes.previousTextLength);
       updatedAnyText = true;
     }
   }

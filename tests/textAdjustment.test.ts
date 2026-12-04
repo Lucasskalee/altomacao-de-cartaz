@@ -8,7 +8,15 @@ import {
   MIN_TITLE_HORIZONTAL_SCALE,
   MIN_TITLE_FONT_SIZE_RATIO,
 } from '../src/features/psd/textAdjustment';
-import { exportDerivedPsdDirect, type DerivedPsdPayload } from '../src/features/scantech/directExport';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import {
+  exportDerivedPsdDirect,
+  renderTextLayerToBitmap,
+  syncTextLayerStyleRuns,
+  type DerivedPsdPayload,
+} from '../src/features/scantech/directExport';
+import { analyzePsd, buildArtwork } from '../src/features/psd/importer';
 
 // Mock Canvas para ag-psd e testes unitários em Node.js
 const pixel = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
@@ -396,5 +404,195 @@ test('11. Exportação PSD direta: preserva camadas de imagem e dimensões das c
   assert.ok((fractionLayer.bottom ?? 0) > (fractionLayer.top ?? 0), 'Camada de Centavos deve ter altura positiva');
   assert.ok(wholeLayer.imageData, 'Camada de Reais deve conter canal de bitmap renderizado para Photoshop CS6');
   assert.ok(fractionLayer.imageData, 'Camada de Centavos deve conter canal de bitmap renderizado para Photoshop CS6');
+});
+
+test('12. Exportação PSD real (modelo_oferta.psd): texto longo em gramagem/complemento ("SABORES EXCETO RECHEADO") reduz TySh, normaliza styleRuns/leading e compõe ajustes manuais', async () => {
+  const templatePath = join(process.cwd(), 'public', 'templates', 'modelo_oferta.psd');
+  assert.ok(existsSync(templatePath), 'public/templates/modelo_oferta.psd deve existir');
+  const rawBuf = readFileSync(templatePath);
+  const arrayBuf = rawBuf.buffer.slice(rawBuf.byteOffset, rawBuf.byteOffset + rawBuf.byteLength);
+
+  const origPsd = readPsd(Buffer.from(arrayBuf), { skipLayerImageData: true, skipCompositeImageData: true });
+  const analysis = await analyzePsd(arrayBuf, 'modelo_oferta.psd', null);
+  const artwork = buildArtwork(analysis, analysis.suggested, analysis.templateSuggested);
+
+  const packPart = artwork.templateParts?.find(p => p.role === 'packaging');
+  const titlePart = artwork.templateParts?.find(p => p.role === 'title');
+  const catPart = artwork.templateParts?.find(p => p.role === 'category');
+  const wholePart = artwork.priceParts.find(p => p.role === 'whole');
+  const fracPart = artwork.priceParts.find(p => p.role === 'fraction');
+  assert.ok(packPart?.layerId, 'modelo_oferta.psd deve possuir camada de gramagem/packaging');
+
+  const origPackLayer = origPsd.children![Number(packPart!.layerId)];
+  const origPackFontSize = origPackLayer.text!.style!.fontSize!;
+  const origPackTransform = [...origPackLayer.text!.transform!];
+
+  const exp = await exportDerivedPsdDirect({
+    sourcePsdBuffer: arrayBuf,
+    outputPsdPath: 'C:/fake/outra-pasta/biscoito-sabores.psd',
+    allowSamePath: true,
+    category: 'BISCOITO',
+    title: 'ROSQUINHA MABEL',
+    packaging: 'SABORES EXCETO RECHEADO',
+    whole: '4',
+    fraction: '99',
+    layerAdjustments: {
+      [packPart!.layerId]: {
+        layerId: packPart!.layerId,
+        dx: -45,
+        dy: -18,
+        scale: 0.8,
+        scaleX: 0.9,
+        origBounds: { ...packPart!.bounds },
+        origTransform: origPackTransform as [number, number, number, number, number, number],
+      },
+    },
+    roles: {
+      categoryLayerId: catPart?.layerId,
+      titleLayerId: titlePart?.layerId,
+      packagingLayerId: packPart?.layerId,
+      wholeLayerId: wholePart?.layerId,
+      fractionLayerId: fracPart?.layerId,
+    },
+  });
+
+  assert.equal(exp.ok, true, exp.ok ? '' : exp.error);
+  assert.ok(exp.bytes && exp.bytes.byteLength > 1000);
+
+  const reloaded = readPsd(Buffer.from(exp.bytes!), { skipLayerImageData: true, skipCompositeImageData: true });
+  // Dimensões do PSD permanecem idênticas
+  assert.equal(reloaded.width, origPsd.width);
+  assert.equal(reloaded.height, origPsd.height);
+
+  const packOut = reloaded.children![Number(packPart!.layerId)];
+  assert.ok(packOut?.text, 'Camada de gramagem deve permanecer editável (TySh)');
+  assert.match(packOut.text!.text, /SABORES/i);
+  assert.match(packOut.text!.text, /RECHEADO/i);
+
+  // Deve ter reduzido fontSize OU horizontalScale no TySh (não ficar preso em 50pt 100%)
+  const outStyle = packOut.text!.style!;
+  const effectiveLocalRatio = ((outStyle.fontSize ?? origPackFontSize) / origPackFontSize) * (outStyle.horizontalScale ?? 1);
+  assert.ok(
+    effectiveLocalRatio < 0.95,
+    `TySh deve persistir redução real para edição no Photoshop (ratio=${effectiveLocalRatio.toFixed(3)}, fontSize=${outStyle.fontSize}, hScale=${outStyle.horizontalScale})`
+  );
+
+  // Leading não pode permanecer no valor gigante 136.689 do template quando reduzido/quebrado
+  if (packOut.text!.text.includes('\n')) {
+    assert.ok(
+      typeof outStyle.leading === 'number' && outStyle.leading < 80,
+      `Leading em texto multilinha deve ser proporcional à fonte, recebido: ${outStyle.leading}`
+    );
+  }
+
+  // styleRuns não pode manter runs antigos curtos (ex.: len 1 + 3 = 4 para 23 chars)
+  if (Array.isArray(packOut.text!.styleRuns) && packOut.text!.styleRuns.length > 0) {
+    const totalRunLen = packOut.text!.styleRuns.reduce((sum, r) => sum + (r.length ?? 0), 0);
+    assert.ok(totalRunLen >= packOut.text!.text.length, 'styleRuns deve cobrir 100% do novo texto');
+  }
+
+  // Transform deve compor a escala manual (0.8 * 0.9 = 0.72 em X, 0.8 em Y) sobre a matriz original
+  const outSx = Math.hypot(packOut.text!.transform![0], packOut.text!.transform![1]);
+  const origSx = Math.hypot(origPackTransform[0], origPackTransform[1]);
+  const outSy = Math.hypot(packOut.text!.transform![2], packOut.text!.transform![3]);
+  const origSy = Math.hypot(origPackTransform[2], origPackTransform[3]);
+  assert.ok(Math.abs(outSx / origSx - 0.72) < 0.02, `Escala X esperada ~0.72, obtida ${(outSx / origSx).toFixed(3)}`);
+  assert.ok(Math.abs(outSy / origSy - 0.80) < 0.02, `Escala Y esperada ~0.80, obtida ${(outSy / origSy).toFixed(3)}`);
+});
+
+test('13. syncTextLayerStyleRuns colapsa runs antigos curtos para cobrir 100% do novo texto longo', () => {
+  const layer: any = {
+    text: {
+      text: '397G',
+      style: { font: { name: 'BrushHandNew' }, fontSize: 50, horizontalScale: 1, leading: 136.689 },
+      styleRuns: [
+        { length: 1, style: {} },
+        { length: 3, style: {} },
+      ],
+      paragraphStyle: { justification: 'center' },
+      paragraphStyleRuns: [{ length: 5, style: { justification: 'center' } }],
+    },
+  };
+  const nextText = 'SABORES EXCETO\nRECHEADO';
+  layer.text.text = nextText;
+  syncTextLayerStyleRuns(layer, nextText, { fontSize: 32, horizontalScale: 0.75, leading: 34, autoLeading: false });
+
+  assert.equal(layer.text.style.fontSize, 32);
+  assert.equal(layer.text.style.horizontalScale, 0.75);
+  assert.equal(layer.text.style.leading, 34);
+  assert.equal(layer.text.style.autoLeading, false);
+  assert.equal(layer.text.styleRuns.length, 1);
+  assert.equal(layer.text.styleRuns[0].length, nextText.length + 1);
+  assert.equal(layer.text.styleRuns[0].style.fontSize, 32);
+  assert.equal(layer.text.styleRuns[0].style.horizontalScale, 0.75);
+  assert.equal(layer.text.paragraphStyleRuns[0].length, nextText.length + 1);
+});
+
+test('14. renderTextLayerToBitmap aplica horizontalScale/verticalScale, alinhamento real e múltiplas linhas', () => {
+  const docObj = (globalThis as any).document;
+  const origCreateElement = docObj?.createElement;
+  const setTransformCalls: number[][] = [];
+  const fillTextCalls: Array<{ text: string; x: number; y: number; align: string }> = [];
+
+  const mockCreateElement = () => {
+    const ctx: any = {
+      textAlign: 'center',
+      textBaseline: 'alphabetic',
+      font: '',
+      fillStyle: '',
+      clearRect() {},
+      save() {},
+      restore() {},
+      setTransform(a: number, b: number, c: number, d: number, e: number, f: number) {
+        setTransformCalls.push([a, b, c, d, e, f]);
+      },
+      fillText(text: string, x: number, y: number) {
+        fillTextCalls.push({ text, x, y, align: ctx.textAlign });
+      },
+    };
+    return { width: 100, height: 100, getContext: () => ctx };
+  };
+
+  if (docObj) {
+    docObj.createElement = mockCreateElement;
+  } else {
+    Object.defineProperty(globalThis, 'document', {
+      value: { createElement: mockCreateElement },
+      configurable: true,
+      writable: true,
+    });
+  }
+
+  try {
+    const layer: any = {
+      left: 200,
+      top: 600,
+      right: 600,
+      bottom: 700,
+      text: {
+        text: 'SABORES EXCETO\nRECHEADO',
+        transform: [2, 0, 0, 3, 400, 650],
+        style: { fontSize: 30, horizontalScale: 0.75, verticalScale: 0.9, leading: 34, autoLeading: false },
+        paragraphStyle: { justification: 'left' },
+      },
+    };
+    renderTextLayerToBitmap(layer, 'SABORES EXCETO\nRECHEADO', 1178, 1770, 4);
+
+    assert.equal(setTransformCalls.length, 1);
+    assert.ok(Math.abs(setTransformCalls[0][0] - 1.5) < 0.001, 'a * horizontalScale deve ser 2 * 0.75 = 1.5');
+    assert.ok(Math.abs(setTransformCalls[0][3] - 2.7) < 0.001, 'd * verticalScale deve ser 3 * 0.9 = 2.7');
+    assert.equal(fillTextCalls.length, 2, 'Deve desenhar ambas as linhas separadamente');
+    assert.equal(fillTextCalls[0].text, 'SABORES EXCETO');
+    assert.equal(fillTextCalls[0].y, 0);
+    assert.equal(fillTextCalls[0].align, 'left');
+    assert.equal(fillTextCalls[1].text, 'RECHEADO');
+    assert.equal(fillTextCalls[1].y, 34);
+  } finally {
+    if (docObj) {
+      docObj.createElement = origCreateElement;
+    } else {
+      delete (globalThis as any).document;
+    }
+  }
 });
 
