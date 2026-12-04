@@ -596,3 +596,143 @@ test('14. renderTextLayerToBitmap aplica horizontalScale/verticalScale, alinhame
   }
 });
 
+test('15. Exportação PSD com Caixa Fechada, 2 dígitos (10,99) e descrição longa: sem dupla redução, sem dupla compressão, sem corte lateral e cor terracota RGB preservada', async () => {
+  const terracotta = { r: 200, g: 71, b: 36 };
+  const rawPsd: any = {
+    width: 1179,
+    height: 1770,
+    channels: 3,
+    bitsPerChannel: 8,
+    colorMode: 3,
+    children: [
+      {
+        name: 'Rectangle 2',
+        hidden: true,
+        left: 0,
+        top: 0,
+        right: 1179,
+        bottom: 1770,
+        vectorFill: { type: 'color', color: { r: 56, g: 48, b: 136 } },
+      },
+      {
+        name: 'Rectangle 1',
+        hidden: false,
+        left: 0,
+        top: 0,
+        right: 1179,
+        bottom: 364,
+        vectorFill: { type: 'color', color: { r: 255, g: 255, b: 255 } },
+      },
+      {
+        name: 'COMPLEMENTO',
+        left: 0,
+        top: 756,
+        right: 1179,
+        bottom: 971,
+        text: { text: 'TRADICIONAL', transform: [1.55, 0, 0, 1.98, 589, 898], style: { font: { name: 'ArialMT' }, fontSize: 50, fillColor: { r: 0, g: 0, b: 0 } } },
+      },
+      {
+        name: '4',
+        left: 72,
+        top: 808,
+        right: 801,
+        bottom: 1505,
+        text: { text: '4', transform: [13.5, 0, 3.5, 18.8, 462, 1405], style: { font: { name: 'Zullia' }, fontSize: 50, fillColor: terracotta } },
+      },
+      {
+        name: '99',
+        left: 560,
+        top: 860,
+        right: 1107,
+        bottom: 1342,
+        text: { text: '98', transform: [8.0, 0, 2.1, 12.1, 764, 1228], style: { font: { name: 'Zullia' }, fontSize: 50, fillColor: terracotta } },
+      },
+      {
+        name: '250ML',
+        left: 700,
+        top: 1300,
+        right: 1100,
+        bottom: 1500,
+        text: { text: '250ML', transform: [2.5, 0, 0.5, 3.7, 900, 1450], style: { font: { name: 'BrushHandNew' }, fontSize: 50, fillColor: { r: 0, g: 0, b: 0 } } },
+      },
+    ],
+  };
+
+  const buf = writePsd(rawPsd);
+  const res = await exportDerivedPsdDirect({
+    sourcePsdBuffer: buf,
+    outputPsdPath: 'C:/fake/empanado-heineken-caixa.psd',
+    allowSamePath: true,
+    title: 'HEINEKEN',
+    complement: 'PRESUNTOS / TRADICIONAL / QJO COM OREGANO',
+    packaging: '250ML',
+    whole: '13',
+    fraction: '49',
+    hasBoxPrice: true,
+    boxQuantity: 12,
+    boxUnitLabel: 'UND.',
+    boxWhole: '59',
+    boxFraction: '76',
+    unitBadgeMode: 'text',
+    roles: {
+      complementLayerId: '2',
+      wholeLayerId: '3',
+      fractionLayerId: '4',
+      packagingLayerId: '5',
+    },
+  });
+
+  assert.equal(res.ok, true, res.ok ? '' : res.error);
+  assert.ok(res.bytes);
+
+  const reloaded = readPsd(Buffer.from(res.bytes!), { useImageData: true });
+  assert.equal(reloaded.width, 1179);
+  assert.equal(reloaded.height, 1770);
+
+  // 1. Índices originais e transparência para papel amarelo pré-impresso preservados (sem injetar Fundo Branco)
+  assert.equal(reloaded.children![0].name, 'Rectangle 2');
+
+  // 2. Descrição longa ("PRESUNTOS / TRADICIONAL / QJO COM OREGANO") reduzida no espaço local (nunca vaza da página!)
+  const compOut = reloaded.children![2];
+  assert.ok(compOut?.text);
+  const compStyle = compOut.text!.style!;
+  const compEffRatio = ((compStyle.fontSize ?? 50) / 50) * (compStyle.horizontalScale ?? 1);
+  assert.ok(
+    compEffRatio < 0.85 || compOut.text!.text.includes('\n'),
+    `Descrição longa deve ser reduzida/quebrada para não vazar das laterais (ratio=${compEffRatio.toFixed(2)}, text=${JSON.stringify(compOut.text!.text)})`
+  );
+
+  // 3. Sem dupla redução (fontSize continua 50) e sem dupla compressão horizontal (style.horizontalScale == 1) no 13,49
+  const unitWhole = reloaded.children![3];
+  assert.ok(unitWhole?.text);
+  assert.equal(unitWhole.text!.style!.fontSize, 50, 'fontSize não deve sofrer dupla redução quando há transform');
+  assert.equal(unitWhole.text!.style!.horizontalScale ?? 1, 1, 'style.horizontalScale não pode duplicar a compressão do transform (evita hScale²)');
+
+  // 4. Cor do preço da caixa (59, 76 e traço) herda o terracota RGB (200, 71, 36) do preço unitário
+  const boxWhole = reloaded.children!.find(l => l.name === '46');
+  const boxFrac = reloaded.children!.find(l => l.name === '68');
+  const boxRule = reloaded.children!.find(l => l.name === 'Rectangle 3 cópia 2');
+  const boxDivider = reloaded.children!.find(l => l.name === 'Rectangle 2 cópia');
+  const boxLabel = reloaded.children!.find(l => (l.name || '').includes('CAIXA COM'));
+  const boxQty = reloaded.children!.find(l => (l.name || '').includes('UND.'));
+
+  assert.ok(boxWhole?.text && boxFrac?.text && boxRule && boxDivider && boxLabel?.text && boxQty?.text);
+  const bwColor: any = boxWhole!.text!.style!.fillColor;
+  assert.equal(Math.round(bwColor.r), 200);
+  assert.equal(Math.round(bwColor.g), 71);
+  assert.equal(Math.round(bwColor.b), 36);
+  const ruleColor: any = (boxRule!.vectorFill as any)?.color;
+  assert.equal(Math.round(ruleColor.r), 200);
+  assert.equal(Math.round(ruleColor.g), 71);
+  assert.equal(Math.round(ruleColor.b), 36);
+
+  // Camadas pretas da caixa em RGB puro (sem CMYK misturado) e proporção equilibrada em CAIXA COM
+  const labelColor: any = boxLabel!.text!.style!.fillColor;
+  assert.ok('r' in labelColor && !('c' in labelColor), 'CAIXA COM deve usar cor RGB em PSD RGB');
+  const lblSx = Math.hypot(boxLabel!.text!.transform![0], boxLabel!.text!.transform![1]);
+  const lblSy = Math.hypot(boxLabel!.text!.transform![2], boxLabel!.text!.transform![3]);
+  assert.ok(lblSy / lblSx <= 1.40, `CAIXA COM não deve ficar excessivamente esticado (sy/sx=${(lblSy / lblSx).toFixed(2)})`);
+  assert.ok((boxDivider!.vectorMask?.paths?.[0]?.knots?.length ?? 0) >= 4, 'Rectangle 2 cópia deve preservar vectorMask completo');
+  assert.ok((boxRule!.vectorMask?.paths?.[0]?.knots?.length ?? 0) >= 4, 'Rectangle 3 cópia 2 deve preservar vectorMask completo');
+});
+

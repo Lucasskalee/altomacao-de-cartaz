@@ -979,12 +979,16 @@ export async function executeScantechDirectExportJob(
   if (adjJob) {
     wholeLayer.text.transform = adjJob.transform;
     normalizedTransformApplied = true;
+    if (wholeLayer.text.style) wholeLayer.text.style.horizontalScale = 1;
+    if (Array.isArray(wholeLayer.text.styleRuns)) {
+      for (const run of wholeLayer.text.styleRuns) {
+        if (run.style) run.style.horizontalScale = 1;
+      }
+    }
     if (adjJob.horizontalScale < 1) {
       appliedHScale = Math.min(appliedHScale, adjJob.horizontalScale);
     }
-  }
-
-  if (typeof job.horizontalScale === 'number' && job.horizontalScale > 0 && job.horizontalScale < 1) {
+  } else if (typeof job.horizontalScale === 'number' && job.horizontalScale > 0 && job.horizontalScale < 1) {
     appliedHScale = job.horizontalScale;
     if (wholeLayer.text.style) {
       wholeLayer.text.style.horizontalScale = appliedHScale;
@@ -1377,13 +1381,20 @@ export function applyTemplateTextLayoutToPsdLayer(
     return { text: trimmed, multilineShiftY: 0, previousTextLength, appliedAutoLayout: false };
   }
 
-  const bounds = origBoundsOverride ?? {
+  const rawBounds = origBoundsOverride ?? {
     left: layer.left ?? 0,
     top: layer.top ?? 0,
     right: layer.right ?? 0,
     bottom: layer.bottom ?? 0,
   };
-  const hasRealBounds = bounds.right > bounds.left && bounds.bottom > bounds.top;
+  const hasRealBounds = rawBounds.right > rawBounds.left && rawBounds.bottom > rawBounds.top;
+  const hasTransform =
+    Array.isArray(layer.text.transform) &&
+    layer.text.transform.length === 6 &&
+    (Math.abs(layer.text.transform[0] - 1) > 0.001 ||
+      Math.abs(layer.text.transform[3] - 1) > 0.001 ||
+      Math.abs(layer.text.transform[4]) > 0.001 ||
+      Math.abs(layer.text.transform[5]) > 0.001);
 
   const baseStyle = layer.text.style ?? layer.text.styleRuns?.[0]?.style;
   const currentFontSize =
@@ -1391,8 +1402,8 @@ export function applyTemplateTextLayoutToPsdLayer(
       ? baseStyle.fontSize
       : undefined;
 
-  // Fallback compatível para PSDs sintéticos sem bounds reais (ex.: testes legados)
-  if (!hasRealBounds) {
+  // Fallback compatível apenas para PSDs sintéticos sem bounds E sem transform (ex.: testes legados)
+  if (!hasRealBounds && !hasTransform) {
     layer.text.text = trimmed;
     if (role === 'title' && currentFontSize && (trimmed.length > 20 || trimmed.includes('\n'))) {
       const charCount = trimmed.length;
@@ -1407,6 +1418,20 @@ export function applyTemplateTextLayoutToPsdLayer(
     syncTextLayerStyleRuns(layer, trimmed);
     return { text: trimmed, multilineShiftY: 0, previousTextLength, appliedAutoLayout: false };
   }
+
+  const bounds = hasRealBounds
+    ? rawBounds
+    : (() => {
+        const t = layer.text!.transform!;
+        const sy = Math.max(0.1, Math.hypot(t[2], t[3]));
+        const estH = Math.max(24, Math.round((currentFontSize ?? 50) * sy));
+        return {
+          left: 40,
+          right: Math.max(200, (psd.width || 1178) - 40),
+          top: Math.max(0, Math.round(t[5] - estH)),
+          bottom: Math.round(t[5]),
+        };
+      })();
 
   const fontName = baseStyle?.font?.name;
   const fallbackFont =
@@ -1883,12 +1908,19 @@ export async function exportDerivedPsdDirect(
       resolvedFractionLayer = fractionLayer;
       const adj = computeAdjustedWholeTransform(resolvedWholeLayer, payload.whole, fractionLayer, psd.width);
       if (adj) {
+        // adj.transform já aplica adj.horizontalScale em [a, bm]; NÃO duplicar em style.horizontalScale (evita hScale²)!
         resolvedWholeLayer.text.transform = adj.transform;
-        if (adj.horizontalScale < 1 && resolvedWholeLayer.text.style) {
-          resolvedWholeLayer.text.style.horizontalScale = adj.horizontalScale;
+        if (resolvedWholeLayer.text.style) {
+          resolvedWholeLayer.text.style.horizontalScale = 1;
+        }
+        if (Array.isArray(resolvedWholeLayer.text.styleRuns)) {
+          for (const run of resolvedWholeLayer.text.styleRuns) {
+            if (run.style) run.style.horizontalScale = 1;
+          }
         }
       }
       resolvedWholeLayer.text.text = payload.whole.trim();
+      syncTextLayerStyleRuns(resolvedWholeLayer, resolvedWholeLayer.text.text);
       applySavedAdjustmentIfAny(resolvedWholeLayer, payload.roles.wholeLayerId, Boolean(adj));
       renderTextLayerToBitmap(resolvedWholeLayer, payload.whole, psd.width, psd.height);
       updatedAnyText = true;
@@ -2044,6 +2076,64 @@ function removeBoxLayersRecursively(container: { children?: Layer[] }, names: Se
   }
 }
 
+function resolveRgbFillColorFromLayer(
+  layer: Layer | null | undefined,
+  fallback: { r: number; g: number; b: number } = { r: 199, g: 70, b: 36 }
+): { r: number; g: number; b: number } {
+  const fc = layer?.text?.style?.fillColor ?? layer?.text?.styleRuns?.[0]?.style?.fillColor;
+  if (fc && typeof fc === 'object') {
+    if ('r' in fc && 'g' in fc && 'b' in fc) {
+      const r = Math.max(0, Math.min(255, Math.round(Number((fc as any).r) || 0)));
+      const g = Math.max(0, Math.min(255, Math.round(Number((fc as any).g) || 0)));
+      const b = Math.max(0, Math.min(255, Math.round(Number((fc as any).b) || 0)));
+      if (r + g + b > 30) return { r, g, b };
+    } else if ('fr' in fc && 'fg' in fc && 'fb' in fc) {
+      const r = Math.max(0, Math.min(255, Math.round((Number((fc as any).fr) || 0) * 255)));
+      const g = Math.max(0, Math.min(255, Math.round((Number((fc as any).fg) || 0) * 255)));
+      const b = Math.max(0, Math.min(255, Math.round((Number((fc as any).fb) || 0) * 255)));
+      if (r + g + b > 30) return { r, g, b };
+    }
+  }
+  return { ...fallback };
+}
+
+function updateBoundsFromVectorMask(layer: Layer): void {
+  const paths = layer.vectorMask?.paths;
+  if (!paths || paths.length === 0) return;
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const path of paths) {
+    for (const knot of path.knots ?? []) {
+      const pts = knot.points;
+      if (!Array.isArray(pts)) continue;
+      for (let i = 0; i < pts.length; i += 2) {
+        const px = pts[i];
+        const py = pts[i + 1];
+        if (Number.isFinite(px) && Number.isFinite(py)) {
+          if (px < minX) minX = px;
+          if (px > maxX) maxX = px;
+          if (py < minY) minY = py;
+          if (py > maxY) maxY = py;
+        }
+      }
+    }
+  }
+  if (Number.isFinite(minX) && maxX > minX && maxY > minY) {
+    layer.left = Math.round(minX);
+    layer.right = Math.round(maxX);
+    layer.top = Math.round(minY);
+    layer.bottom = Math.round(maxY);
+    if (layer.mask) {
+      layer.mask.left = layer.left;
+      layer.mask.right = layer.right;
+      layer.mask.top = layer.top;
+      layer.mask.bottom = layer.bottom;
+    }
+  }
+}
+
 function scaleAndCenterPriceLayer(
   layer: Layer,
   canvasW: number,
@@ -2055,47 +2145,49 @@ function scaleAndCenterPriceLayer(
 ): void {
   const centerX = canvasW / 2;
 
-  if (layer.text?.transform) {
-    const t = layer.text.transform;
-    const a = t[0] * scale;
-    const b = t[1] * scale;
-    const c = t[2] * scale;
-    const d = t[3] * scale;
-    const tx = centerX + (t[4] - centerX) * scale;
-    let ty = targetCenterY + (t[5] - origCenterY) * scale;
-    if (typeof maxBottom === 'number' && ty > maxBottom) {
-      ty = maxBottom;
+  let clampShiftY = 0;
+  if (typeof layer.top === 'number' && typeof layer.bottom === 'number') {
+    const h = (layer.bottom - layer.top) * scale;
+    let midY = targetCenterY + ((layer.top + layer.bottom) / 2 - origCenterY) * scale;
+    const currentBottom = Math.round(midY + h / 2);
+    if (typeof maxBottom === 'number' && currentBottom > maxBottom) {
+      clampShiftY = -(currentBottom - maxBottom);
+      midY += clampShiftY;
     }
-    layer.text.transform = [a, b, c, d, tx, ty];
+    layer.top = Math.round(midY - h / 2);
+    layer.bottom = Math.round(midY + h / 2);
   }
-
-  // Reduz explicitamente o fontSize do texto e styleRuns para renderização nativa no Photoshop CS6
-  if (layer.text?.style?.fontSize) {
-    layer.text.style.fontSize = Math.round(layer.text.style.fontSize * scale);
-  }
-  if (layer.text?.styleRuns) {
-    for (const run of layer.text.styleRuns) {
-      if (run.style?.fontSize) {
-        run.style.fontSize = Math.round(run.style.fontSize * scale);
-      }
-    }
-  }
-
   if (typeof layer.left === 'number' && typeof layer.right === 'number') {
     const w = (layer.right - layer.left) * scale;
     const midX = centerX + ((layer.left + layer.right) / 2 - centerX) * scale;
     layer.left = Math.round(midX - w / 2);
     layer.right = Math.round(midX + w / 2);
   }
-  if (typeof layer.top === 'number' && typeof layer.bottom === 'number') {
-    const h = (layer.bottom - layer.top) * scale;
-    let midY = targetCenterY + ((layer.top + layer.bottom) / 2 - origCenterY) * scale;
-    const currentBottom = Math.round(midY + h / 2);
-    if (typeof maxBottom === 'number' && currentBottom > maxBottom) {
-      midY -= (currentBottom - maxBottom);
+
+  if (layer.text?.transform && layer.text.transform.length === 6) {
+    const t = layer.text.transform;
+    const a = t[0] * scale;
+    const b = t[1] * scale;
+    const c = t[2] * scale;
+    const d = t[3] * scale;
+    const tx = centerX + (t[4] - centerX) * scale;
+    let ty = targetCenterY + (t[5] - origCenterY) * scale + clampShiftY;
+    if (typeof maxBottom === 'number' && ty > maxBottom) {
+      ty = maxBottom;
     }
-    layer.top = Math.round(midY - h / 2);
-    layer.bottom = Math.round(midY + h / 2);
+    layer.text.transform = [a, b, c, d, tx, ty];
+  } else {
+    // Somente quando NÃO existe matriz transform aplicamos a escala em fontSize (evita redução dupla scale²!)
+    if (layer.text?.style?.fontSize) {
+      layer.text.style.fontSize = Math.round(layer.text.style.fontSize * scale);
+    }
+    if (layer.text?.styleRuns) {
+      for (const run of layer.text.styleRuns) {
+        if (run.style?.fontSize) {
+          run.style.fontSize = Math.round(run.style.fontSize * scale);
+        }
+      }
+    }
   }
 
   if (layer.vectorMask?.paths) {
@@ -2107,12 +2199,13 @@ function scaleAndCenterPriceLayer(
               const realX = knot.points[i];
               const realY = knot.points[i + 1];
               knot.points[i] = centerX + (realX - centerX) * scale;
-              knot.points[i + 1] = targetCenterY + (realY - origCenterY) * scale;
+              knot.points[i + 1] = targetCenterY + (realY - origCenterY) * scale + clampShiftY;
             }
           }
         }
       }
     }
+    updateBoundsFromVectorMask(layer);
   }
 }
 
@@ -2397,13 +2490,18 @@ function scaleAndCenterPriceLayer(
       // 3. Injeta as 7 camadas oficiais calibradas fielmente a partir do modelo_de_caixa.psd
       const scaleX = canvasW / BOX_TEMPLATE_CANVAS.width;
       const scaleY = canvasH / BOX_TEMPLATE_CANVAS.height;
+      const uniformTextScale = Math.min(scaleX, scaleY);
+      // Garante margem inferior confortável (~2.2% da altura) sem colar o preço da caixa na borda da folha
+      const safeBottomShiftY = Math.round(canvasH * 0.015);
 
       const bWhole = payload.boxWhole ?? '0';
       const bFrac = payload.boxFraction ?? '00';
       const qtyStr = `${payload.boxQuantity ?? 12} ${(payload.boxUnitLabel ?? 'UND.').toUpperCase()} `;
 
       const newBoxLayers: Layer[] = [];
-      const redColor = { r: 215, g: 37, b: 2 };
+      // Herda a cor RGB exata do preço unitário do próprio cartaz (terracota #c84724 / fallback #c74624)
+      const boxPriceRgb = resolveRgbFillColorFromLayer(mainWhole, { r: 199, g: 70, b: 36 });
+      const blackRgb = { r: 0, g: 0, b: 0 };
 
       // Injeta selo oval UN oficial se ativado
       if (shouldUseUnBadge) {
@@ -2427,16 +2525,17 @@ function scaleAndCenterPriceLayer(
 
         if (typeof cloned.left === 'number') cloned.left = Math.round(cloned.left * scaleX);
         if (typeof cloned.right === 'number') cloned.right = Math.round(cloned.right * scaleX);
-        if (typeof cloned.top === 'number') cloned.top = Math.round(cloned.top * scaleY);
-        if (typeof cloned.bottom === 'number') cloned.bottom = Math.round(cloned.bottom * scaleY);
+        if (typeof cloned.top === 'number') cloned.top = Math.round(cloned.top * scaleY) - safeBottomShiftY;
+        if (typeof cloned.bottom === 'number') cloned.bottom = Math.round(cloned.bottom * scaleY) - safeBottomShiftY;
 
         if (cloned.text && cloned.text.transform) {
-          cloned.text.transform[0] *= scaleX;
-          cloned.text.transform[1] *= scaleX;
-          cloned.text.transform[2] *= scaleY;
-          cloned.text.transform[3] *= scaleY;
+          // Usa escala uniforme nos vetores da fonte para evitar esticamento vertical extra entre 886x1240 e 1179x1770
+          cloned.text.transform[0] *= uniformTextScale;
+          cloned.text.transform[1] *= uniformTextScale;
+          cloned.text.transform[2] *= uniformTextScale;
+          cloned.text.transform[3] *= uniformTextScale;
           cloned.text.transform[4] *= scaleX;
-          cloned.text.transform[5] *= scaleY;
+          cloned.text.transform[5] = cloned.text.transform[5] * scaleY - safeBottomShiftY;
         }
 
         // Escala proporcionalmente distância e tamanho da sombra projetada das camadas da caixa
@@ -2452,7 +2551,7 @@ function scaleAndCenterPriceLayer(
           }
         }
 
-        // Escala knots do vectorMask para o canvas destino
+        // Escala knots do vectorMask para o canvas destino e recalcula bounds reais
         if (cloned.vectorMask?.paths) {
           for (const path of cloned.vectorMask.paths) {
             if (path.knots) {
@@ -2460,12 +2559,13 @@ function scaleAndCenterPriceLayer(
                 if (Array.isArray(knot.points)) {
                   for (let i = 0; i < knot.points.length; i += 2) {
                     knot.points[i] *= scaleX;
-                    knot.points[i + 1] *= scaleY;
+                    knot.points[i + 1] = knot.points[i + 1] * scaleY - safeBottomShiftY;
                   }
                 }
               }
             }
           }
+          updateBoundsFromVectorMask(cloned);
         }
 
         let virtualBoxId: string | null = null;
@@ -2474,60 +2574,107 @@ function scaleAndCenterPriceLayer(
           cloned.name = '46';
           if (cloned.text) {
             cloned.text.text = bWhole;
-            if (cloned.text.style) cloned.text.style.fillColor = redColor;
+            if (cloned.text.style) cloned.text.style.fillColor = { ...boxPriceRgb };
             if (cloned.text.styleRuns) {
               for (const run of cloned.text.styleRuns) {
-                if (run.style) run.style.fillColor = redColor;
+                if (run.style) run.style.fillColor = { ...boxPriceRgb };
               }
             }
             // Para valores de caixa com 3 dígitos (ex: R$ 131,88), comprime horizontalmente
-            // e ajusta a âncora à direita junto à vírgula para não invadir o rótulo "CAIXA COM 12 UND."
+            // apenas 1x na matriz transform (sem duplicar em style.horizontalScale!)
             if (bWhole.length >= 3 && cloned.text.transform) {
               const hComp = bWhole.length === 3 ? 0.76 : 0.66;
               cloned.text.transform[0] *= hComp;
-              if (cloned.text.style) cloned.text.style.horizontalScale = hComp;
+              if (cloned.text.style) cloned.text.style.horizontalScale = 1;
               if (cloned.text.styleRuns) {
                 for (const run of cloned.text.styleRuns) {
-                  if (run.style) run.style.horizontalScale = hComp;
+                  if (run.style) run.style.horizontalScale = 1;
                 }
               }
               cloned.text.transform[4] += (1 - hComp) * 55 * scaleX;
             }
+            syncTextLayerStyleRuns(cloned, cloned.text.text);
           }
         } else if (cloned.name === '68' || cloned.name === '28') {
           virtualBoxId = VIRTUAL_BOX_LAYER_IDS.boxFraction;
           cloned.name = '68';
           if (cloned.text) {
             cloned.text.text = bFrac;
-            if (cloned.text.style) cloned.text.style.fillColor = redColor;
+            if (cloned.text.style) cloned.text.style.fillColor = { ...boxPriceRgb };
             if (cloned.text.styleRuns) {
               for (const run of cloned.text.styleRuns) {
-                if (run.style) run.style.fillColor = redColor;
+                if (run.style) run.style.fillColor = { ...boxPriceRgb };
               }
             }
+            syncTextLayerStyleRuns(cloned, cloned.text.text);
           }
         } else if (cloned.name === ',  cópia 3' || cloned.name === ', cópia 3') {
           virtualBoxId = VIRTUAL_BOX_LAYER_IDS.boxDecimal;
-          if (cloned.text?.style) cloned.text.style.fillColor = redColor;
+          if (cloned.text?.style) cloned.text.style.fillColor = { ...boxPriceRgb };
           if (cloned.text?.styleRuns) {
             for (const run of cloned.text.styleRuns) {
-              if (run.style) run.style.fillColor = redColor;
+              if (run.style) run.style.fillColor = { ...boxPriceRgb };
             }
           }
+          if (cloned.text) syncTextLayerStyleRuns(cloned, cloned.text.text);
         } else if (cloned.name === 'Rectangle 2 cópia') {
           virtualBoxId = VIRTUAL_BOX_LAYER_IDS.boxDivider;
+          if (cloned.vectorFill && 'color' in cloned.vectorFill) {
+            (cloned.vectorFill as { color: { r: number; g: number; b: number } }).color = { ...blackRgb };
+          }
         } else if (cloned.name === 'Rectangle 3 cópia 2') {
           virtualBoxId = VIRTUAL_BOX_LAYER_IDS.boxFractionRule;
+          if (cloned.vectorFill && 'color' in cloned.vectorFill) {
+            (cloned.vectorFill as { color: { r: number; g: number; b: number } }).color = { ...boxPriceRgb };
+          }
         } else if (cloned.name && cloned.name.includes('UND.')) {
           virtualBoxId = VIRTUAL_BOX_LAYER_IDS.boxQuantity;
           cloned.name = '12 UND. ';
-          if (cloned.text) cloned.text.text = qtyStr;
+          if (cloned.text) {
+            cloned.text.text = qtyStr;
+            if (cloned.text.style) cloned.text.style.fillColor = { ...blackRgb };
+            if (cloned.text.styleRuns) {
+              for (const run of cloned.text.styleRuns) {
+                if (run.style) run.style.fillColor = { ...blackRgb };
+              }
+            }
+            // Limita razão vertical excessiva para legibilidade limpa no Photoshop
+            if (cloned.text.transform && cloned.text.transform.length === 6) {
+              const sxT = Math.hypot(cloned.text.transform[0], cloned.text.transform[1]);
+              const syT = Math.hypot(cloned.text.transform[2], cloned.text.transform[3]);
+              if (sxT > 0.01 && syT / sxT > 1.38) {
+                const factor = (sxT * 1.38) / syT;
+                cloned.text.transform[2] *= factor;
+                cloned.text.transform[3] *= factor;
+              }
+            }
+            syncTextLayerStyleRuns(cloned, cloned.text.text);
+          }
         } else if (cloned.name && (cloned.name.includes('CAIXA COM') || cloned.name.includes('FARDO COM'))) {
           virtualBoxId = VIRTUAL_BOX_LAYER_IDS.boxLabel;
           const isFardo = payload.boxPackageType === 'fardo' || /fardo/i.test(payload.boxPackageLabel ?? '');
           const labelText = isFardo ? 'FARDO COM ' : 'CAIXA COM ';
           cloned.name = labelText;
-          if (cloned.text) cloned.text.text = labelText;
+          if (cloned.text) {
+            cloned.text.text = labelText;
+            if (cloned.text.style) cloned.text.style.fillColor = { ...blackRgb };
+            if (cloned.text.styleRuns) {
+              for (const run of cloned.text.styleRuns) {
+                if (run.style) run.style.fillColor = { ...blackRgb };
+              }
+            }
+            // Limita razão vertical excessiva (evita CAIXA COM super espremido)
+            if (cloned.text.transform && cloned.text.transform.length === 6) {
+              const sxT = Math.hypot(cloned.text.transform[0], cloned.text.transform[1]);
+              const syT = Math.hypot(cloned.text.transform[2], cloned.text.transform[3]);
+              if (sxT > 0.01 && syT / sxT > 1.38) {
+                const factor = (sxT * 1.38) / syT;
+                cloned.text.transform[2] *= factor;
+                cloned.text.transform[3] *= factor;
+              }
+            }
+            syncTextLayerStyleRuns(cloned, cloned.text.text);
+          }
         }
 
         if (virtualBoxId && layerAdjustments[virtualBoxId]) {

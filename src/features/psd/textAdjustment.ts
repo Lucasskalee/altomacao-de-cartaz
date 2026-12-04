@@ -84,15 +84,33 @@ export function computeTextLayoutAdjustment(
   const b = part.bounds;
   const originalFontSize = part.fontSize || Math.max(16, (b.bottom - b.top) * 0.85);
   const boundsWidth = Math.max(120, b.right - b.left);
-  const sx = part.transform ? Math.hypot(part.transform[0], part.transform[1]) : 1;
+  const partHScale =
+    typeof part.horizontalScale === 'number' && Number.isFinite(part.horizontalScale) && part.horizontalScale > 0
+      ? part.horizontalScale
+      : 1;
+  const partVScale =
+    typeof part.verticalScale === 'number' && Number.isFinite(part.verticalScale) && part.verticalScale > 0
+      ? part.verticalScale
+      : 1;
+  const sx = part.transform ? Math.hypot(part.transform[0], part.transform[1]) * partHScale : 1;
+  const sy = part.transform ? Math.hypot(part.transform[2], part.transform[3]) * partVScale : 1;
   const canvasW = artwork?.canvas?.width ?? 1178;
-  const pageLimitLocal = (canvasW - 140) / Math.max(0.1, sx);
-  // Se a camada original tinha bounds muito estreitos (ex: NATA ou palavras curtas), permite expandir até a página
-  const safeWidth = boundsWidth < 500 && (part.role === 'category' || part.role === 'title' || part.role === 'complement')
-    ? Math.max(boundsWidth, pageLimitLocal)
-    : boundsWidth;
+  const pageLimitLocal = (canvasW - 100) / Math.max(0.1, sx);
+  const boundsLocal = part.transform ? boundsWidth / Math.max(0.1, sx) : boundsWidth;
+  // Quando existe matriz transform (PSDs reais com sx != 1), safeWidth DEVE ficar em unidades locais
+  // e NUNCA ultrapassar a largura útil da página (impede cortes laterais em descrições/complementos longos).
+  const safeWidth = part.transform
+    ? (part.role === 'category' || part.role === 'title' || part.role === 'complement')
+      ? pageLimitLocal
+      : Math.min(pageLimitLocal, Math.max(boundsLocal, pageLimitLocal * 0.42))
+    : boundsWidth < 500 && (part.role === 'category' || part.role === 'title' || part.role === 'complement')
+      ? Math.max(boundsWidth, pageLimitLocal)
+      : boundsWidth;
   const safeBottomLimit = computeSafeBottomLimit(part, artwork);
-  const safeAvailableHeight = Math.max(originalFontSize, safeBottomLimit - b.top);
+  const safeAvailableHeightCanvas = Math.max(originalFontSize * sy, safeBottomLimit - b.top);
+  const safeAvailableHeight = part.transform
+    ? safeAvailableHeightCanvas / Math.max(0.1, sy)
+    : safeAvailableHeightCanvas;
 
   if (!text) {
     return {
