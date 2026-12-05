@@ -74,7 +74,11 @@ import {
   chooseScantechExportFolder,
   chooseScantechPsdFolder,
   executeScantechDirectExportJob,
+  openFolderInExplorer,
+  resolveUniqueExportSubfolder,
   scanScantechPsdFolder,
+  stripWindowsExtendedPrefix,
+  type UniqueExportSubfolderResult,
 } from '../../features/scantech/service';
 import { exportDerivedPsdDirect, extractLayerAdjustmentsFromArtwork } from '../../features/scantech/directExport';
 import type { ScannedPsdEntry, ScantechExportJob } from '../../features/scantech/types';
@@ -499,6 +503,7 @@ export function OfferFolders({
   const [exportFormatFilter, setExportFormatFilter] = useState<FormatTab>('todos');
   const [exportOrganizeByFormat, setExportOrganizeByFormat] = useState(true);
   const [exportFolder, setExportFolder] = useState<string | null>(null);
+  const [exportSubfolderPreview, setExportSubfolderPreview] = useState<UniqueExportSubfolderResult | null>(null);
   const [exporting, setExporting] = useState(false);
   const [exportProgress, setExportProgress] = useState<{ current: number; total: number; message: string } | null>(null);
   const [exportResult, setExportResult] = useState<{
@@ -506,6 +511,8 @@ export function OfferFolders({
     skCount: number;
     candidateCount: number;
     errors: string[];
+    exportedFolderPath?: string;
+    exportedFolderName?: string;
   } | null>(null);
 
   // Envio em lote para o Condutor de Impressão com formato definido pelo usuário
@@ -1075,9 +1082,43 @@ export function OfferFolders({
     }
   };
 
+  const desiredExportSubfolderName = useMemo(() => {
+    if (!activeCampaign) return '';
+    const cleanCampName = activeCampaign.name
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-zA-Z0-9_-]+/g, '-')
+      .replace(/^-|-$/g, '');
+    return `${cleanCampName || 'ofertas'}_${activeCampaign.campaignDate}`;
+  }, [activeCampaign]);
+
+  const refreshExportSubfolderPreview = useCallback(async (folder: string | null, desiredName: string) => {
+    if (!folder || !desiredName) {
+      setExportSubfolderPreview(null);
+      return;
+    }
+    try {
+      const info = await resolveUniqueExportSubfolder(folder, desiredName);
+      setExportSubfolderPreview(info);
+    } catch {
+      setExportSubfolderPreview(null);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!showExportModal || !exportFolder || !desiredExportSubfolderName) {
+      if (!exportFolder) setExportSubfolderPreview(null);
+      return;
+    }
+    void refreshExportSubfolderPreview(exportFolder, desiredExportSubfolderName);
+  }, [showExportModal, exportFolder, desiredExportSubfolderName, refreshExportSubfolderPreview]);
+
   const handleChooseExportFolder = async () => {
     const chosen = await chooseScantechExportFolder();
-    if (chosen) setExportFolder(chosen);
+    if (chosen) {
+      setExportFolder(chosen);
+      await refreshExportSubfolderPreview(chosen, desiredExportSubfolderName);
+    }
   };
 
   const handleRunBatchExport = async () => {
@@ -1088,37 +1129,49 @@ export function OfferFolders({
       throw new Error('Selecione pelo menos um formato de exportação (.PSD ou .skcartaz).');
     }
 
+    const candidates = selectExportCandidates(matchViews, exportScope, selectedItemIds, exportFormatFilter).sort(
+      (a, b) =>
+        compareAlphabeticalPtBr(a.item.description, b.item.description) ||
+        compareAlphabeticalPtBr(a.item.f7, b.item.f7)
+    );
+
+    if (candidates.length === 0) {
+      const formatSuffix = exportFormatFilter !== 'todos' ? ` no tamanho ${formatTabLabel(exportFormatFilter)}` : '';
+      throw new Error(
+        exportScope === 'checked-rows'
+          ? `Nenhum dos produtos selecionados possui cartaz vinculado${formatSuffix} pronto para exportar.`
+          : `Nenhum cartaz com arte vinculada${formatSuffix} disponível para exportar.`
+      );
+    }
+
+    const subFolderName = desiredExportSubfolderName || `ofertas_${activeCampaign.campaignDate}`;
+    const exportFolderBase = (exportFolder || '').replace(/[\\/]+$/, '');
+    let targetFolder = `${exportFolderBase}\\${subFolderName}`;
+    let resolvedFolderName = subFolderName;
+
+    if (desktopMode && exportFolderBase) {
+      const folderCheck = await resolveUniqueExportSubfolder(exportFolderBase, subFolderName);
+      setExportSubfolderPreview(folderCheck);
+      if (folderCheck.alreadyExists) {
+        const confirmed = await askConfirm({
+          title: 'Pasta já existe — criar nova pasta numerada?',
+          description: `A pasta "${folderCheck.originalName}" já existe neste destino.`,
+          note: `Para não misturar com exportações anteriores, os ${candidates.length} cartaz(es) serão salvos na nova pasta "${folderCheck.resolvedName}".`,
+          confirmLabel: `Exportar em "${folderCheck.resolvedName}"`,
+          cancelLabel: 'Cancelar',
+          tone: 'primary',
+        });
+        if (!confirmed) return;
+      }
+      targetFolder = folderCheck.resolvedPath;
+      resolvedFolderName = folderCheck.resolvedName;
+    }
+
     setExporting(true);
-    setExportProgress({ current: 0, total: 0, message: 'Preparando cartazes...' });
+    setExportProgress({ current: 0, total: candidates.length, message: 'Preparando cartazes...' });
     setExportResult(null);
 
     try {
-      const cleanCampName = activeCampaign.name
-        .normalize('NFD')
-        .replace(/[\u0300-\u036f]/g, '')
-        .replace(/[^a-zA-Z0-9_-]+/g, '-')
-        .replace(/^-|-$/g, '');
-      const subFolderName = `${cleanCampName}_${activeCampaign.campaignDate}`;
-      const exportFolderBase = (exportFolder || '').replace(/[\\/]+$/, '');
-      const isAlreadyCampFolder =
-        exportFolderBase.toLowerCase().includes(activeCampaign.campaignDate) ||
-        exportFolderBase.toLowerCase().includes(cleanCampName.toLowerCase());
-      const targetFolder = isAlreadyCampFolder ? exportFolderBase : `${exportFolderBase}\\${subFolderName}`;
-
-      const candidates = selectExportCandidates(matchViews, exportScope, selectedItemIds, exportFormatFilter).sort(
-        (a, b) =>
-          compareAlphabeticalPtBr(a.item.description, b.item.description) ||
-          compareAlphabeticalPtBr(a.item.f7, b.item.f7)
-      );
-
-      if (candidates.length === 0) {
-        const formatSuffix = exportFormatFilter !== 'todos' ? ` no tamanho ${formatTabLabel(exportFormatFilter)}` : '';
-        throw new Error(
-          exportScope === 'checked-rows'
-            ? `Nenhum dos produtos selecionados possui cartaz vinculado${formatSuffix} pronto para exportar.`
-            : `Nenhum cartaz com arte vinculada${formatSuffix} disponível para exportar.`
-        );
-      }
 
       setExportProgress({ current: 0, total: candidates.length, message: 'Iniciando exportação...' });
 
@@ -1360,7 +1413,17 @@ export function OfferFolders({
         }
       }
 
-      setExportResult({ psdCount, skCount, candidateCount: candidates.length, errors });
+      setExportResult({
+        psdCount,
+        skCount,
+        candidateCount: candidates.length,
+        errors,
+        exportedFolderPath: desktopMode ? targetFolder : undefined,
+        exportedFolderName: desktopMode ? resolvedFolderName : undefined,
+      });
+      if (desktopMode && exportFolder) {
+        void refreshExportSubfolderPreview(exportFolder, desiredExportSubfolderName);
+      }
     } finally {
       setExporting(false);
       setExportProgress(null);
@@ -5068,7 +5131,7 @@ export function OfferFolders({
                   <input
                     readOnly
                     placeholder="Selecione a pasta no computador..."
-                    value={exportFolder || ''}
+                    value={stripWindowsExtendedPrefix(exportFolder || '')}
                     style={{ flex: 1 }}
                   />
                   <button onClick={() => run(handleChooseExportFolder)}>
@@ -5076,9 +5139,26 @@ export function OfferFolders({
                   </button>
                 </div>
                 {exportFolder && activeCampaign && (
-                  <small style={{ color: '#64748b', display: 'block', marginTop: 4 }}>
-                    Será organizada na subpasta: <code>{activeCampaign.name}_{activeCampaign.campaignDate}</code>
-                  </small>
+                  exportSubfolderPreview?.alreadyExists ? (
+                    <div
+                      style={{
+                        marginTop: 8,
+                        padding: '8px 12px',
+                        borderRadius: 6,
+                        background: 'rgba(245, 158, 11, 0.14)',
+                        border: '1px solid rgba(245, 158, 11, 0.45)',
+                        fontSize: 12,
+                        lineHeight: 1.45,
+                      }}
+                    >
+                      ⚠️ A pasta <code>{exportSubfolderPreview.originalName}</code> já existe neste destino. Para não misturar com exportações anteriores, será criada a nova pasta numerada:{' '}
+                      <strong><code>{exportSubfolderPreview.resolvedName}</code></strong>
+                    </div>
+                  ) : (
+                    <small style={{ color: '#64748b', display: 'block', marginTop: 4 }}>
+                      Será criada a nova pasta: <code>{exportSubfolderPreview?.resolvedName || desiredExportSubfolderName}</code>
+                    </small>
+                  )
                 )}
               </div>
             ) : (
@@ -5122,7 +5202,26 @@ export function OfferFolders({
 
             {exportResult && (
               <div className="import-warning" style={{ margin: '14px 0', padding: 12 }}>
-                <strong>{exportResult.errors.length ? 'Exportação parcial' : 'Exportação concluída'}</strong>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+                  <strong>{exportResult.errors.length ? 'Exportação parcial' : 'Exportação concluída'}</strong>
+                  {exportResult.exportedFolderPath && isTauri() && (
+                    <button
+                      type="button"
+                      className="subtle"
+                      style={{ padding: '4px 10px', fontSize: 12, fontWeight: 600 }}
+                      onClick={() => run(async () => {
+                        await openFolderInExplorer(exportResult.exportedFolderPath!);
+                      })}
+                    >
+                      📂 Abrir Pasta Exportada
+                    </button>
+                  )}
+                </div>
+                {exportResult.exportedFolderPath && (
+                  <div style={{ marginTop: 6, fontSize: 12, wordBreak: 'break-all' }}>
+                    Pasta criada: <code>{stripWindowsExtendedPrefix(exportResult.exportedFolderPath)}</code>
+                  </div>
+                )}
                 <ul style={{ margin: '6px 0 0 16px', padding: 0, fontSize: 13 }}>
                   {exportFormatPsd && isTauri() && <li><strong>{exportResult.psdCount} de {exportResult.candidateCount}</strong> arquivos .PSD gerados.</li>}
                   {exportFormatSk && <li><strong>{exportResult.skCount} de {exportResult.candidateCount}</strong> arquivos .skcartaz gerados.</li>}

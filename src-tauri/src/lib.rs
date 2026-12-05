@@ -40,6 +40,8 @@ pub fn run() {
             scantech::write_scantech_psd,
             scantech::export_scantech_psds,
             scantech::open_in_photoshop,
+            scantech::resolve_unique_export_subfolder,
+            scantech::open_folder_in_explorer,
             price_updates::prepare_price_updates,
             price_updates::prepare_price_restore,
             price_updates::commit_price_updates,

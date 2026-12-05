@@ -704,9 +704,53 @@ export async function chooseScantechPsdFolder(): Promise<string | null> {
   return await invoke<string | null>('choose_scantech_psd_folder');
 }
 
+export type UniqueExportSubfolderResult = {
+  alreadyExists: boolean;
+  originalName: string;
+  resolvedName: string;
+  resolvedPath: string;
+  suffixNumber: number | null;
+};
+
+export function stripWindowsExtendedPrefix(path: string): string {
+  if (!path) return '';
+  if (path.startsWith('\\\\?\\UNC\\')) {
+    return '\\\\' + path.slice(8);
+  }
+  if (path.startsWith('\\\\?\\')) {
+    return path.slice(4);
+  }
+  return path;
+}
+
 export async function chooseScantechExportFolder(): Promise<string | null> {
   if (!isTauri()) throw new Error('Abra o aplicativo desktop para selecionar a pasta de exportação.');
   return await invoke<string | null>('choose_scantech_export_folder');
+}
+
+export async function resolveUniqueExportSubfolder(
+  baseFolder: string,
+  desiredName: string
+): Promise<UniqueExportSubfolderResult> {
+  const cleanBase = baseFolder.replace(/[\\/]+$/, '');
+  if (!isTauri()) {
+    return {
+      alreadyExists: false,
+      originalName: desiredName,
+      resolvedName: desiredName,
+      resolvedPath: `${cleanBase}\\${desiredName}`,
+      suffixNumber: null,
+    };
+  }
+  return await invoke<UniqueExportSubfolderResult>('resolve_unique_export_subfolder', {
+    baseFolder: cleanBase,
+    desiredName,
+  });
+}
+
+export async function openFolderInExplorer(folderPath: string): Promise<boolean> {
+  if (!isTauri()) return false;
+  return await invoke<boolean>('open_folder_in_explorer', { folderPath });
 }
 
 export async function scanScantechPsdFolder(folderPath: string): Promise<ScannedPsdEntry[]> {

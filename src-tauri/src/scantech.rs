@@ -1287,6 +1287,94 @@ pub fn write_scantech_psd(
     Ok(WriteScantechPsdResponse { file_size })
 }
 
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct UniqueExportSubfolderResult {
+    pub already_exists: bool,
+    pub original_name: String,
+    pub resolved_name: String,
+    pub resolved_path: String,
+    pub suffix_number: Option<u32>,
+}
+
+pub(crate) fn resolve_unique_subfolder_on_disk(
+    base_dir: &Path,
+    desired_name: &str,
+) -> Result<UniqueExportSubfolderResult, String> {
+    let trimmed = desired_name.trim();
+    if trimmed.is_empty()
+        || trimmed.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
+        || trimmed == "."
+        || trimmed == ".."
+    {
+        return Err("Nome de subpasta de exportação inválido.".into());
+    }
+
+    let first_candidate = base_dir.join(trimmed);
+    if !first_candidate.exists() {
+        return Ok(UniqueExportSubfolderResult {
+            already_exists: false,
+            original_name: trimmed.to_string(),
+            resolved_name: trimmed.to_string(),
+            resolved_path: first_candidate.to_string_lossy().into_owned(),
+            suffix_number: None,
+        });
+    }
+
+    for n in 2..=999u32 {
+        let numbered_name = format!("{trimmed} ({n})");
+        let candidate = base_dir.join(&numbered_name);
+        if !candidate.exists() {
+            return Ok(UniqueExportSubfolderResult {
+                already_exists: true,
+                original_name: trimmed.to_string(),
+                resolved_name: numbered_name,
+                resolved_path: candidate.to_string_lossy().into_owned(),
+                suffix_number: Some(n),
+            });
+        }
+    }
+
+    Err("Muitas pastas de exportação numeradas já existem neste destino.".into())
+}
+
+#[tauri::command]
+pub fn resolve_unique_export_subfolder(
+    base_folder: String,
+    desired_name: String,
+) -> Result<UniqueExportSubfolderResult, String> {
+    let raw = PathBuf::from(&base_folder);
+    let base_dir = if raw.exists() { raw } else { clean_windows_path(&raw) };
+    if !base_dir.is_dir() {
+        return Err("A pasta de destino selecionada não está disponível.".into());
+    }
+    resolve_unique_subfolder_on_disk(&base_dir, &desired_name)
+}
+
+#[tauri::command]
+pub fn open_folder_in_explorer(folder_path: String) -> Result<bool, String> {
+    let p = clean_windows_path(&PathBuf::from(&folder_path));
+    if !p.is_dir() {
+        return Err(format!("Pasta não encontrada: {}", p.display()));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer")
+            .arg(&p)
+            .spawn()
+            .map_err(|e| format!("Não foi possível abrir a pasta no Explorador: {e}"))?;
+        return Ok(true);
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(&p)
+            .spawn()
+            .map_err(|e| format!("Não foi possível abrir a pasta: {e}"))?;
+        Ok(true)
+    }
+}
+
 #[tauri::command]
 pub async fn export_scantech_psds(
     request: ScantechExportRequest,
@@ -1347,5 +1435,26 @@ mod tests {
         let res = validate_export_job(&job);
         assert!(res.is_err());
         assert!(res.unwrap_err().contains("Bloqueado por segurança"));
+    }
+
+    #[test]
+    fn resolves_unique_numbered_export_subfolder() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = resolve_unique_subfolder_on_disk(dir.path(), "oferta-sexta-feira_2026-12-04").unwrap();
+        assert!(!first.already_exists);
+        assert_eq!(first.resolved_name, "oferta-sexta-feira_2026-12-04");
+        assert_eq!(first.suffix_number, None);
+
+        fs::create_dir(dir.path().join("oferta-sexta-feira_2026-12-04")).unwrap();
+        let second = resolve_unique_subfolder_on_disk(dir.path(), "oferta-sexta-feira_2026-12-04").unwrap();
+        assert!(second.already_exists);
+        assert_eq!(second.resolved_name, "oferta-sexta-feira_2026-12-04 (2)");
+        assert_eq!(second.suffix_number, Some(2));
+
+        fs::create_dir(dir.path().join("oferta-sexta-feira_2026-12-04 (2)")).unwrap();
+        let third = resolve_unique_subfolder_on_disk(dir.path(), "oferta-sexta-feira_2026-12-04").unwrap();
+        assert!(third.already_exists);
+        assert_eq!(third.resolved_name, "oferta-sexta-feira_2026-12-04 (3)");
+        assert_eq!(third.suffix_number, Some(3));
     }
 }
