@@ -857,6 +857,41 @@ test('useMarqueeSelection helpers: normalizeMarqueeRect e computeMarqueeSelectio
   assert.deepEqual([...additive].sort(), ['item-1', 'item-2', 'item-3']);
 });
 
+test('useMarqueeSelection auto-scroll e seleção em espaço de conteúdo permitem selecionar 100+ itens ao rolar', async () => {
+  const { computeAutoScrollDelta, normalizeMarqueeRect, computeMarqueeSelection } = await import(
+    '../src/hooks/useMarqueeSelection'
+  );
+
+  // Meio da lista: não rola
+  assert.equal(computeAutoScrollDelta(350, 100, 600, 200, 8000), 0);
+
+  // Perto da borda inferior: rola para baixo e acelera ao puxar além da borda
+  const nearBottom = computeAutoScrollDelta(580, 100, 600, 200, 8000);
+  const pastBottom = computeAutoScrollDelta(650, 100, 600, 200, 8000);
+  assert.ok(nearBottom > 0, 'Deve rolar para baixo perto da borda inferior');
+  assert.ok(pastBottom >= nearBottom, 'Deve acelerar quando o ponteiro passa da borda inferior');
+
+  // Perto da borda superior: rola para cima
+  const nearTop = computeAutoScrollDelta(115, 100, 600, 500, 8000);
+  assert.ok(nearTop < 0, 'Deve rolar para cima perto da borda superior');
+
+  // Limites: não ultrapassa 0 nem maxScroll
+  assert.equal(computeAutoScrollDelta(80, 100, 600, 0, 8000), 0);
+  assert.equal(computeAutoScrollDelta(650, 100, 600, 8000, 8000), 0);
+
+  // Simula 120 linhas (cada uma com 80px) em coordenadas de conteúdo rolável:
+  // Arrastando do item 1 (y=20) até o item 100 (y=7950), todos os 100 itens permanecem selecionados
+  const rows120 = Array.from({ length: 120 }, (_, i) => ({
+    id: `item-${i + 1}`,
+    bounds: { left: 10, top: i * 80, right: 600, bottom: (i + 1) * 80 - 2 },
+  }));
+  const scrolledRect = normalizeMarqueeRect(120, 20, 260, 7950);
+  const selected100 = computeMarqueeSelection(rows120, scrolledRect, new Set(), false);
+  assert.equal(selected100.size, 100, 'Todos os 100 itens entre a âncora inicial e a posição rolada devem ficar selecionados');
+  assert.ok(selected100.has('item-1') && selected100.has('item-50') && selected100.has('item-100'));
+  assert.ok(!selected100.has('item-101'));
+});
+
 test('selectExportCandidates filtra corretamente por escopo (checked-rows, print-marked e all)', async () => {
   const { selectExportCandidates } = await import('../src/components/ofertas/OfferFolders');
   const docA = createDocument();

@@ -937,3 +937,65 @@ test('16. Cura automática de PSD antigo de Caixa Fechada já salvo em versões 
   assert.ok(qtyRatio <= 1.40, `12 UND. curado não pode ficar esticado (ratio=${qtyRatio.toFixed(2)})`);
 });
 
+test('17. renderTextLayerToBitmap não assa strokeText em layer.canvas quando há layer.effects.stroke (evita traçado duplo no Photoshop CS6)', () => {
+  const strokeCalls: string[] = [];
+  const fillCalls: string[] = [];
+
+  const mockCtx = {
+    clearRect() {},
+    save() {},
+    restore() {},
+    setTransform() {},
+    measureText(t: string) { return { width: t.length * 20 }; },
+    strokeText(text: string) { strokeCalls.push(text); },
+    fillText(text: string) { fillCalls.push(text); },
+    font: '',
+    fillStyle: '',
+    strokeStyle: '',
+    textAlign: 'center',
+    textBaseline: 'alphabetic',
+    lineWidth: 1,
+    lineJoin: 'round',
+    miterLimit: 2,
+  };
+
+  const docObj = (globalThis as any).document;
+  const origCreateElement = docObj?.createElement;
+  const mockCreateElement = () => ({ width: 0, height: 0, getContext: () => mockCtx });
+  if (docObj) {
+    docObj.createElement = mockCreateElement;
+  } else {
+    (globalThis as any).document = { createElement: mockCreateElement };
+  }
+
+  try {
+    const layer: any = {
+      name: 'CAIXA COM ',
+      left: 100,
+      top: 1000,
+      right: 400,
+      bottom: 1120,
+      effects: {
+        stroke: [{ enabled: true, position: 'outside', size: { value: 3, units: 'Pixels' }, color: { r: 0, g: 0, b: 0 } }],
+      },
+      text: {
+        text: 'CAIXA COM ',
+        transform: [0.76, 0, 0, 1.52, 205, 1076],
+        style: { font: { name: 'ArialMT' }, fontSize: 50, fillColor: { r: 0, g: 0, b: 0 } },
+      },
+    };
+
+    renderTextLayerToBitmap(layer, 'CAIXA COM ', 886, 1240, 10);
+
+    assert.equal(fillCalls.length, 1, 'Deve renderizar o texto limpo via fillText');
+    assert.equal(strokeCalls.length, 0, 'Não pode assar strokeText em layer.canvas para não duplicar layer.effects.stroke no Photoshop');
+    assert.equal(Boolean(layer.__skaleeBitmapHasStroke), false, '__skaleeBitmapHasStroke deve permanecer falso para o composite aplicar o stroke uma única vez');
+  } finally {
+    if (docObj) {
+      docObj.createElement = origCreateElement;
+    } else {
+      delete (globalThis as any).document;
+    }
+  }
+});
+

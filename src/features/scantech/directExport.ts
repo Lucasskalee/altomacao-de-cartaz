@@ -358,11 +358,11 @@ export function renderTextLayerToBitmap(
       const fontFamily = resolveFontFamily(fontName, '"Brush Hand New", Arial, Impact, sans-serif');
       const fontWeight = style?.fauxBold ? '700' : resolveFontWeight(fontName, '400');
       const fontStyle = style?.fauxItalic ? 'italic ' : '';
-      const activeStroke = layer.effects?.stroke?.find(item => item.enabled !== false);
-      const strokeSize = activeStroke
-        ? (typeof activeStroke.size === 'number' ? activeStroke.size : (activeStroke.size?.value ?? 0))
-        : 0;
-      const strokeColor = activeStroke ? colorHex(activeStroke.color as any, 'title') : '#000000';
+      // Nunca assamos layer.effects.stroke dentro de layer.canvas: o Photoshop aplica o efeito Stroke
+      // dinamicamente sobre os pixels da camada; assar strokeText aqui causava traçado duplo/borrado
+      // em textos como "PILSEN / LATA - 269ML" e "CAIXA COM" até clicar na camada no Photoshop.
+      // O preview composto (buildCompositeCanvasFromLayers) aplica layer.effects.stroke uma única vez.
+      delete (layer as any).__skaleeBitmapHasStroke;
       ctx.fillStyle = colorHex(style?.fillColor as any, 'title');
 
       const justification = layer.text?.paragraphStyle?.justification ?? layer.text?.paragraphStyleRuns?.[0]?.style?.justification;
@@ -392,17 +392,6 @@ export function renderTextLayerToBitmap(
 
         lines.forEach((lineText, idx) => {
           const lineY = idx * effLeading;
-          if (strokeSize > 0 && typeof ctx.strokeText === 'function') {
-            const avgScale = Math.max(0.1, (Math.hypot(a * hScale, b * hScale) + Math.hypot(c * vScale, d * vScale)) / 2);
-            ctx.save?.();
-            ctx.lineJoin = 'round';
-            ctx.miterLimit = 2;
-            ctx.lineWidth = Math.max(1, (strokeSize / avgScale) * 2);
-            ctx.strokeStyle = strokeColor;
-            ctx.strokeText(lineText, 0, lineY);
-            ctx.restore?.();
-            (layer as any).__skaleeBitmapHasStroke = true;
-          }
           ctx.fillText?.(lineText, 0, lineY);
         });
       } else {
@@ -414,16 +403,6 @@ export function renderTextLayerToBitmap(
         const startY = height / 2 - ((lines.length - 1) * effLeading) / 2;
         lines.forEach((lineText, idx) => {
           const lineY = startY + idx * effLeading;
-          if (strokeSize > 0 && typeof ctx.strokeText === 'function') {
-            ctx.save?.();
-            ctx.lineJoin = 'round';
-            ctx.miterLimit = 2;
-            ctx.lineWidth = Math.max(1, strokeSize * 2);
-            ctx.strokeStyle = strokeColor;
-            ctx.strokeText(lineText, width / 2, lineY);
-            ctx.restore?.();
-            (layer as any).__skaleeBitmapHasStroke = true;
-          }
           ctx.fillText?.(lineText, width / 2, lineY);
         });
       }
