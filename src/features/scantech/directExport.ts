@@ -188,7 +188,7 @@ export function computeAdjustedWholeTransform(
     measuredLocal = ctx.measureText(value).width;
   }
 
-  const estimateZulliaWidth = (text: string) => {
+  const estimateZulliaWidth = (text: string, fs = fontSize) => {
     let units = 0;
     for (const ch of text) {
       if (ch === '1') units += 0.36;
@@ -199,30 +199,49 @@ export function computeAdjustedWholeTransform(
       else if (ch === '8') units += 0.55;
       else units += 0.54;
     }
-    return units * fontSize;
+    return units * fs;
   };
 
   if (origLocal <= 0 || isNaN(origLocal) || origLocal === origText.length * 10) {
-    origLocal = estimateZulliaWidth(origText);
+    origLocal = estimateZulliaWidth(origText, fontSize);
   }
   if (measuredLocal <= 0 || isNaN(measuredLocal) || measuredLocal === value.length * 10) {
-    measuredLocal = estimateZulliaWidth(value);
+    measuredLocal = estimateZulliaWidth(value, fontSize);
   }
 
   const scaleX = Math.hypot(a, bm);
+  const origPxWidth = origLocal * scaleX;
   const unscaledPxWidth = measuredLocal * scaleX;
 
-  // Limite seguro à esquerda e à direita
-  const obstacleLeft = fractionLayer?.left && fractionLayer.left > 100
-    ? fractionLayer.left
-    : canvasWidth * 0.55;
-  const safeRightLimit = Math.max(120, obstacleLeft - 20);
-  const safeLeftLimit = 36;
-  const availableWidth = Math.max(120, safeRightLimit - safeLeftLimit);
+  // Calcula o limite real dos centavos a partir da matriz transform (nunca do layer.left inflado por padding de bitmap!)
+  let obstacleLeft = canvasWidth * 0.52;
+  if (fractionLayer?.text?.transform && fractionLayer.text.transform.length === 6) {
+    const [fa, fb, , , ftx] = fractionLayer.text.transform;
+    const fSx = Math.hypot(fa, fb);
+    const fFs = typeof fractionLayer.text.style?.fontSize === 'number' && fractionLayer.text.style.fontSize > 0
+      ? fractionLayer.text.style.fontSize
+      : 50;
+    const fTxt = (fractionLayer.text.text || '99').trim() || '99';
+    const fHalfW = (estimateZulliaWidth(fTxt, fFs) * fSx) / 2;
+    const realFracLeft = ftx - fHalfW;
+    if (Number.isFinite(realFracLeft) && realFracLeft > canvasWidth * 0.38) {
+      obstacleLeft = realFracLeft;
+    }
+  } else if (typeof fractionLayer?.left === 'number' && fractionLayer.left > canvasWidth * 0.38) {
+    obstacleLeft = fractionLayer.left;
+  }
 
-  const hScale = unscaledPxWidth > availableWidth
-    ? Math.max(0.48, availableWidth / unscaledPxWidth)
-    : 1.0;
+  const safeRightLimit = Math.max(canvasWidth * 0.38, obstacleLeft - 18);
+  const safeLeftLimit = 32;
+  const availableWidth = Math.max(origPxWidth, canvasWidth * 0.34, safeRightLimit - safeLeftLimit);
+
+  // Nunca comprime horizontalmente um inteiro com mesma quantidade (ou menos) de dígitos (ex.: "4" -> "5", "2" -> "2")
+  const sameOrFewerDigits = value.length <= origText.length && measuredLocal <= origLocal * 1.15;
+  const hScale = sameOrFewerDigits
+    ? 1.0
+    : unscaledPxWidth > availableWidth
+      ? Math.max(0.48, availableWidth / unscaledPxWidth)
+      : 1.0;
 
   // Alinhamento à direita preservando a proximidade da vírgula
   const deltaU = (origLocal - measuredLocal * hScale) / 2;
@@ -294,6 +313,8 @@ export function renderTextLayerToBitmap(
   const extraWidth = charDiff * 160;
 
   let estimatedHalfW = 0;
+  let estimatedAscent = 0;
+  let estimatedDescent = 0;
   let estimatedExtraBottom = 0;
   if (hasTransform) {
     const [a, b, c, d] = transform;
@@ -304,28 +325,46 @@ export function renderTextLayerToBitmap(
       style?.autoLeading === false && typeof style.leading === 'number' && style.leading > 0
         ? style.leading
         : fontSize * 1.1;
-    estimatedHalfW = Math.ceil((longestLineLen * fontSize * 0.72 * effSx) / 2) + 80;
+    estimatedHalfW = Math.ceil((longestLineLen * fontSize * 0.68 * effSx) / 2) + 72;
+    estimatedAscent = Math.ceil(fontSize * 1.05 * effSy) + 48;
+    estimatedDescent = Math.ceil(fontSize * 0.35 * effSy) + 48;
     if (lines.length > 1) {
-      estimatedExtraBottom = Math.ceil((lines.length - 1) * effLeading * effSy) + 60;
+      estimatedExtraBottom = Math.ceil((lines.length - 1) * effLeading * effSy) + 48;
     }
   }
 
-  // Margem generosa para nunca cortar glifos inclinados (Zullia 15.6°) nem traçados de 74px e sombras projetadas
-  const padX = 140 + extraWidth;
-  const padY = 70;
-
-  let baseLeft = rawLeft - padX;
-  let baseRight = rawRight + padX;
-  let baseTop = rawTop - padY;
-  let baseBottom = rawBottom + padY + estimatedExtraBottom;
+  // Quando há matriz transform, calcula os bounds diretamente a partir do ponto-âncora (tx, ty)
+  // para evitar que salvamentos repetidos acumulem +280px de padding a cada vez.
+  let baseLeft: number;
+  let baseRight: number;
+  let baseTop: number;
+  let baseBottom: number;
 
   if (hasTransform && estimatedHalfW > 0) {
     const tx = transform[4];
     const ty = transform[5];
-    baseLeft = Math.min(baseLeft, tx - estimatedHalfW);
-    baseRight = Math.max(baseRight, tx + estimatedHalfW);
-    baseTop = Math.min(baseTop, ty - padY * 2);
-    baseBottom = Math.max(baseBottom, ty + padY + estimatedExtraBottom);
+    const justification =
+      layer.text?.paragraphStyle?.justification ??
+      layer.text?.paragraphStyleRuns?.[0]?.style?.justification;
+    if (justification === 'left' || justification === 'justify-left') {
+      baseLeft = tx - 72;
+      baseRight = tx + estimatedHalfW * 2;
+    } else if (justification === 'right' || justification === 'justify-right') {
+      baseLeft = tx - estimatedHalfW * 2;
+      baseRight = tx + 72;
+    } else {
+      baseLeft = tx - estimatedHalfW;
+      baseRight = tx + estimatedHalfW;
+    }
+    baseTop = ty - estimatedAscent;
+    baseBottom = ty + estimatedDescent + estimatedExtraBottom;
+  } else {
+    const padX = 80 + extraWidth;
+    const padY = 50;
+    baseLeft = rawLeft - padX;
+    baseRight = rawRight + padX;
+    baseTop = rawTop - padY;
+    baseBottom = rawBottom + padY + estimatedExtraBottom;
   }
 
   const newLeft = Math.max(0, Math.round(baseLeft));
@@ -2478,8 +2517,12 @@ function scaleAndCenterPriceLayer(
       const qtyStr = `${payload.boxQuantity ?? 12} ${(payload.boxUnitLabel ?? 'UND.').toUpperCase()} `;
 
       const newBoxLayers: Layer[] = [];
-      // Herda a cor RGB exata do preço unitário do próprio cartaz (terracota #c84724 / fallback #c74624)
-      const boxPriceRgb = resolveRgbFillColorFromLayer(mainWhole, { r: 199, g: 70, b: 36 });
+      // Herda a cor EXATA do preço unitário do próprio cartaz (CMYK nativo ou RGB terracota #c84724)
+      const mainWholeFill: any = mainWhole?.text?.style?.fillColor ?? mainWhole?.text?.styleRuns?.[0]?.style?.fillColor;
+      const boxPriceRgb: any =
+        mainWholeFill && typeof mainWholeFill === 'object' && 'c' in mainWholeFill && 'm' in mainWholeFill && 'y' in mainWholeFill && 'k' in mainWholeFill
+          ? { ...mainWholeFill }
+          : resolveRgbFillColorFromLayer(mainWhole, { r: 199, g: 70, b: 36 });
       const blackRgb = { r: 0, g: 0, b: 0 };
 
       // Injeta selo oval UN oficial se ativado
@@ -2719,31 +2762,54 @@ function scaleAndCenterPriceLayer(
 
       const mainUnitWhole = resolvedWholeLayer || resolveLayerByPath(psd, mainWholeId);
       const mainUnitFrac = resolvedFractionLayer || resolveLayerByPath(psd, mainFractionId);
-      const nativeBoxPriceRgb = resolveRgbFillColorFromLayer(mainUnitWhole, { r: 199, g: 70, b: 36 });
       const blackRgb = { r: 0, g: 0, b: 0 };
       const isRgbDoc = psd.colorMode !== 4;
 
+      const isCmykColor = (fc: any): boolean =>
+        Boolean(fc && typeof fc === 'object' && 'c' in fc && 'm' in fc && 'y' in fc && 'k' in fc);
+
+      const isRgbColor = (fc: any): boolean =>
+        Boolean(fc && typeof fc === 'object' && 'r' in fc && 'g' in fc && 'b' in fc);
+
       const isLegacyInjectedNeonRed = (fc: any): boolean => {
-        if (!fc || typeof fc !== 'object') return false;
-        if ('r' in fc && 'g' in fc && 'b' in fc) {
-          const r = Number(fc.r) || 0;
-          const g = Number(fc.g) || 0;
-          const b = Number(fc.b) || 0;
-          return r >= 210 && g <= 45 && b <= 10;
-        }
-        return false;
+        if (!isRgbColor(fc)) return false;
+        const r = Number(fc.r) || 0;
+        const g = Number(fc.g) || 0;
+        const b = Number(fc.b) || 0;
+        return r >= 210 && g <= 45 && b <= 10;
       };
 
-      const isLegacyBoxRedOrCmyk = (fc: any): boolean => {
-        if (!fc || typeof fc !== 'object') return false;
-        if (isRgbDoc && 'c' in fc && 'm' in fc && 'y' in fc && 'k' in fc) return true;
-        return isLegacyInjectedNeonRed(fc);
+      const isLegacyFallbackTerracotta = (fc: any): boolean => {
+        if (!isRgbColor(fc)) return false;
+        const r = Math.round(Number(fc.r) || 0);
+        const g = Math.round(Number(fc.g) || 0);
+        const b = Math.round(Number(fc.b) || 0);
+        return Math.abs(r - 199) <= 2 && Math.abs(g - 70) <= 2 && Math.abs(b - 36) <= 2;
       };
 
       const getLayerFillColor = (layer: Layer | null | undefined): any =>
         layer?.text?.style?.fillColor ??
         layer?.text?.styleRuns?.[0]?.style?.fillColor ??
         (layer?.vectorFill && 'color' in layer.vectorFill ? (layer.vectorFill as any).color : undefined);
+
+      // Espelha a cor EXATA do preço unitário (seja CMYK nativo da loja ou RGB terracota),
+      // evitando divergência entre preço unitário (ex.: 5,99) e preço da caixa (ex.: 47,92).
+      const mainUnitFillColor = getLayerFillColor(mainUnitWhole) ?? getLayerFillColor(mainUnitFrac);
+      const unitIsCmyk = isCmykColor(mainUnitFillColor);
+      const targetBoxPriceColor: any = unitIsCmyk
+        ? { ...mainUnitFillColor }
+        : resolveRgbFillColorFromLayer(mainUnitWhole, { r: 199, g: 70, b: 36 });
+
+      const needsBoxPriceColorHeal = (fc: any): boolean => {
+        if (!fc || typeof fc !== 'object') return false;
+        if (unitIsCmyk) {
+          // Quando o unitário é CMYK, cura apenas camadas de caixa que foram alteradas para RGB (neon red ou fallback terracota)
+          return isLegacyInjectedNeonRed(fc) || isLegacyFallbackTerracotta(fc);
+        }
+        // Quando o unitário é RGB, cura vermelho neon antigo ou CMYK misturado
+        if (isRgbDoc && isCmykColor(fc)) return true;
+        return isLegacyInjectedNeonRed(fc);
+      };
 
       // Detecta PSD de caixa gerado por versões anteriores (< v0.11.2), que injetavam vermelho neon {215,37,2}
       // e aplicavam dupla redução (transform * 0.64 E fontSize * 0.64 -> ~30..34pt) no preço unitário superior.
@@ -2789,18 +2855,18 @@ function scaleAndCenterPriceLayer(
         let healed = false;
         if (layer.text) {
           const fc = layer.text.style?.fillColor ?? layer.text.styleRuns?.[0]?.style?.fillColor;
-          if (isLegacyBoxRedOrCmyk(fc)) {
+          if (needsBoxPriceColorHeal(fc)) {
             if (!layer.text.style) layer.text.style = {};
-            layer.text.style.fillColor = { ...nativeBoxPriceRgb };
+            layer.text.style.fillColor = { ...targetBoxPriceColor };
             if (Array.isArray(layer.text.styleRuns)) {
               for (const run of layer.text.styleRuns) {
-                if (run.style) run.style.fillColor = { ...nativeBoxPriceRgb };
+                if (run.style) run.style.fillColor = { ...targetBoxPriceColor };
               }
             }
             healed = true;
           }
-        } else if (layer.vectorFill && 'color' in layer.vectorFill && isLegacyBoxRedOrCmyk((layer.vectorFill as any).color)) {
-          (layer.vectorFill as { color: { r: number; g: number; b: number } }).color = { ...nativeBoxPriceRgb };
+        } else if (layer.vectorFill && 'color' in layer.vectorFill && needsBoxPriceColorHeal((layer.vectorFill as any).color)) {
+          (layer.vectorFill as { color: any }).color = { ...targetBoxPriceColor };
           healed = true;
         }
         return healed;
@@ -2811,7 +2877,7 @@ function scaleAndCenterPriceLayer(
         let healed = false;
         if (layer.text) {
           const fc = layer.text.style?.fillColor ?? layer.text.styleRuns?.[0]?.style?.fillColor;
-          if (isRgbDoc && fc && typeof fc === 'object' && 'c' in fc) {
+          if (isRgbDoc && !unitIsCmyk && fc && typeof fc === 'object' && 'c' in fc) {
             if (!layer.text.style) layer.text.style = {};
             layer.text.style.fillColor = { ...blackRgb };
             if (Array.isArray(layer.text.styleRuns)) {
@@ -2821,7 +2887,9 @@ function scaleAndCenterPriceLayer(
             }
             healed = true;
           }
-          if (normalizeAspect && layer.text.transform && layer.text.transform.length === 6) {
+          // Só normaliza proporção vertical de CAIXA COM / 12 UND. em PSDs legados injetados pelo app;
+          // nunca distorce camadas desenhadas nativamente no Photoshop (evita desalinhar cópias empilhadas).
+          if (normalizeAspect && hadLegacyInjectedBox && layer.text.transform && layer.text.transform.length === 6) {
             const sxT = Math.hypot(layer.text.transform[0], layer.text.transform[1]);
             const syT = Math.hypot(layer.text.transform[2], layer.text.transform[3]);
             if (sxT > 0.01 && syT / sxT > 1.38) {
@@ -2831,7 +2899,7 @@ function scaleAndCenterPriceLayer(
               healed = true;
             }
           }
-        } else if (isRgbDoc && layer.vectorFill && 'color' in layer.vectorFill && typeof (layer.vectorFill as any).color === 'object' && 'c' in (layer.vectorFill as any).color) {
+        } else if (isRgbDoc && !unitIsCmyk && layer.vectorFill && 'color' in layer.vectorFill && typeof (layer.vectorFill as any).color === 'object' && 'c' in (layer.vectorFill as any).color) {
           (layer.vectorFill as { color: { r: number; g: number; b: number } }).color = { ...blackRgb };
           healed = true;
         }

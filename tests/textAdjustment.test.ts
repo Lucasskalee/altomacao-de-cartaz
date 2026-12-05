@@ -999,3 +999,138 @@ test('17. renderTextLayerToBitmap não assa strokeText em layer.canvas quando h�
   }
 });
 
+test('18. PSD nativo de loja (Corona/Eisenbahn/Petra): não esmaga dígito único quando fraction.left está inflado, preserva cor CMYK idêntica entre unitário e caixa e não desalinhar cópias de CAIXA COM', async () => {
+  const storeCmykRed = { c: 34, m: 216, y: 252, k: 8 };
+  const storeCmykBlack = { c: 160, m: 133, y: 130, k: 255 };
+
+  const storePsd: any = {
+    width: 886,
+    height: 1240,
+    channels: 3,
+    bitsPerChannel: 8,
+    colorMode: 3,
+    children: [
+      {
+        name: '4',
+        left: 0,
+        top: 509,
+        right: 696,
+        bottom: 1139,
+        text: {
+          text: '4',
+          transform: [7.35, 0.04, 2.53, 8.65, 346.25, 994.98],
+          style: { font: { name: 'Zullia' }, fontSize: 50, fillColor: storeCmykRed },
+        },
+      },
+      {
+        // Simula fractionLayer.left = 159 inflado por padding de salvamento anterior (causava esmagamento 0.48x no "5")
+        name: '89',
+        left: 159,
+        top: 511,
+        right: 886,
+        bottom: 971,
+        text: {
+          text: '99',
+          transform: [4.86, -0.04, 1.05, 4.42, 598.9, 829.82],
+          style: { font: { name: 'Zullia' }, fontSize: 50, fillColor: storeCmykRed },
+        },
+      },
+      {
+        name: '39',
+        left: 219,
+        top: 977,
+        right: 694,
+        bottom: 1240,
+        text: {
+          text: '39',
+          transform: [2.83, 0.02, -0.03, 4.06, 455.17, 1209.45],
+          style: { font: { name: 'Zullia' }, fontSize: 50, fillColor: storeCmykRed },
+        },
+      },
+      {
+        name: '12',
+        left: 187,
+        top: 824,
+        right: 886,
+        bottom: 1240,
+        text: {
+          text: '12',
+          transform: [2.74, 0.02, 0.55, 2.3, 686.72, 1127.48],
+          style: { font: { name: 'Zullia' }, fontSize: 50, fillColor: storeCmykRed },
+        },
+      },
+      {
+        name: 'CAIXA COM  cópia 2',
+        left: 123,
+        top: 1037,
+        right: 330,
+        bottom: 1099,
+        text: {
+          text: 'CAIXA COM ',
+          transform: [0.75, 0, 0, 1.68, 232.3, 1097.8],
+          style: { font: { name: 'ArialMT' }, fontSize: 50, fillColor: storeCmykBlack },
+        },
+      },
+      {
+        name: 'CAIXA COM  cópia 3',
+        left: 123,
+        top: 1037,
+        right: 330,
+        bottom: 1099,
+        text: {
+          text: 'CAIXA COM ',
+          transform: [0.75, 0, 0, 1.68, 232.3, 1097.8],
+          style: { font: { name: 'ArialMT' }, fontSize: 50, fillColor: storeCmykBlack },
+        },
+      },
+    ],
+  };
+
+  const buf = writePsd(storePsd);
+  const res = await exportDerivedPsdDirect({
+    sourcePsdBuffer: buf,
+    outputPsdPath: 'C:/fake/corona-eisenbahn-petra.psd',
+    allowSamePath: true,
+    whole: '5',
+    fraction: '99',
+    hasBoxPrice: true,
+    boxQuantity: 8,
+    boxUnitLabel: 'UND.',
+    boxWhole: '47',
+    boxFraction: '92',
+    roles: {
+      wholeLayerId: '0',
+      fractionLayerId: '1',
+      boxWholeLayerId: '2',
+      boxFractionLayerId: '3',
+      boxLabelLayerId: '4',
+    },
+  });
+
+  assert.equal(res.ok, true, res.ok ? '' : res.error);
+  const reloaded = readPsd(Buffer.from(res.bytes!), { useImageData: true });
+
+  // 1. Dígito único "5" mantém largura original (~7.35), sem ser esmagado para ~3.63!
+  const outWhole = reloaded.children![0];
+  assert.ok(outWhole.text?.transform);
+  assert.ok(
+    Math.abs(outWhole.text!.transform![0] - 7.35) < 0.05,
+    `Inteiro "5" não pode perder largura (esperado ~7.35, recebido ${outWhole.text!.transform![0]})`
+  );
+
+  // 2. Cor do preço da caixa (47, 92) permanece CMYK idêntica à cor do preço unitário (5, 99)
+  const unitFc: any = outWhole.text!.style!.fillColor;
+  const boxWholeFc: any = reloaded.children![2].text!.style!.fillColor;
+  assert.ok('c' in unitFc && 'c' in boxWholeFc, 'Unitário e caixa devem manter exatamente o mesmo espaço CMYK');
+  assert.equal(Math.round(boxWholeFc.m), Math.round(unitFc.m));
+  assert.equal(Math.round(boxWholeFc.y), Math.round(unitFc.y));
+
+  // 3. CAIXA COM nativo do Photoshop não tem sy alterado (mantém 1.68 alinhado com cópia 3)
+  const lbl2 = reloaded.children![4];
+  const lbl3 = reloaded.children![5];
+  assert.ok(
+    Math.abs(lbl2.text!.transform![3] - lbl3.text!.transform![3]) < 0.01,
+    `CAIXA COM cópia 2 (${lbl2.text!.transform![3]}) deve continuar alinhada com cópia 3 (${lbl3.text!.transform![3]})`
+  );
+});
+
