@@ -2909,10 +2909,16 @@ function scaleAndCenterPriceLayer(
       const normalizeLabelCompare = (s?: string | null) =>
         (s || '').replace(/\s+/g, ' ').trim().toUpperCase();
 
-      const hideStackedDuplicateTextLayers = (primary: Layer, pattern: RegExp) => {
+      const hasBloatedLegacyBitmap = (layer: Layer): boolean => {
+        const tx = layer.text?.transform?.[4];
+        return layer.left === 0 && typeof tx === 'number' && tx > 150;
+      };
+
+      const hideStackedDuplicateTextLayers = (primary: Layer, pattern: RegExp): boolean => {
         const ptx = primary.text?.transform?.[4];
         const pty = primary.text?.transform?.[5];
-        if (typeof ptx !== 'number' || typeof pty !== 'number') return;
+        if (typeof ptx !== 'number' || typeof pty !== 'number') return false;
+        let hidAny = false;
         const walk = (container: { children?: Layer[] }) => {
           if (!container?.children) return;
           for (const child of container.children) {
@@ -2922,6 +2928,7 @@ function scaleAndCenterPriceLayer(
                 const dist = Math.hypot(child.text.transform[4] - ptx, child.text.transform[5] - pty);
                 if (dist <= 20) {
                   child.hidden = true;
+                  hidAny = true;
                 }
               }
             }
@@ -2929,6 +2936,7 @@ function scaleAndCenterPriceLayer(
           }
         };
         walk(psd);
+        return hidAny;
       };
 
       if (bWholeLayer && bWholeLayer.text) {
@@ -2991,8 +2999,9 @@ function scaleAndCenterPriceLayer(
           payload.roles.boxQtyLayerId,
           VIRTUAL_BOX_LAYER_IDS.boxQuantity
         );
-        if (textChanged || adjChanged || healed) {
-          hideStackedDuplicateTextLayers(bQtyLayer, /^\d+\s*(?:UND|UN|CX|PCT)\.?\s*$/i);
+        const hidDup = hideStackedDuplicateTextLayers(bQtyLayer, /^\d+\s*(?:UND|UN|CX|PCT)\.?\s*$/i);
+        const bloatedLegacy = hasBloatedLegacyBitmap(bQtyLayer);
+        if (textChanged || adjChanged || healed || hidDup || bloatedLegacy) {
           syncTextLayerStyleRuns(bQtyLayer, bQtyLayer.text.text);
           renderTextLayerToBitmap(bQtyLayer, bQtyLayer.text.text, psd.width, psd.height);
           updatedAnyText = true;
@@ -3025,8 +3034,9 @@ function scaleAndCenterPriceLayer(
           payload.roles.boxLabelLayerId,
           VIRTUAL_BOX_LAYER_IDS.boxLabel
         );
-        if (textChanged || adjChanged || healed) {
-          hideStackedDuplicateTextLayers(bLabelLayer, /caixa\s+com|fardo\s+com/i);
+        const hidDup = hideStackedDuplicateTextLayers(bLabelLayer, /caixa\s+com|fardo\s+com/i);
+        const bloatedLegacy = hasBloatedLegacyBitmap(bLabelLayer);
+        if (textChanged || adjChanged || healed || hidDup || bloatedLegacy) {
           syncTextLayerStyleRuns(bLabelLayer, bLabelLayer.text.text);
           renderTextLayerToBitmap(bLabelLayer, bLabelLayer.text.text, psd.width, psd.height);
           updatedAnyText = true;

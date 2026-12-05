@@ -1061,10 +1061,10 @@ test('18. PSD nativo de loja (Corona/Eisenbahn/Petra): não esmaga dígito únic
       },
       {
         name: 'CAIXA COM  cópia 2',
-        left: 123,
-        top: 1037,
-        right: 330,
-        bottom: 1099,
+        left: 0,
+        top: 967,
+        right: 470,
+        bottom: 1169,
         text: {
           text: 'CAIXA COM ',
           transform: [0.75, 0, 0, 1.68, 232.3, 1097.8],
@@ -1125,13 +1125,15 @@ test('18. PSD nativo de loja (Corona/Eisenbahn/Petra): não esmaga dígito únic
   assert.equal(Math.round(boxWholeFc.m), Math.round(unitFc.m));
   assert.equal(Math.round(boxWholeFc.y), Math.round(unitFc.y));
 
-  // 3. CAIXA COM nativo do Photoshop não tem sy alterado e quando texto não muda mantém bounds originais (não sobrescreve bitmap nativo)
+  // 3. CAIXA COM nativo do Photoshop mantém sy=1.68, oculta cópia empilhada (cópia 3) e regenera bitmap legado inflado (left > 0)
   const lbl2 = reloaded.children![4];
   const lbl3 = reloaded.children![5];
   assert.ok(
-    Math.abs(lbl2.text!.transform![3] - lbl3.text!.transform![3]) < 0.01,
-    `CAIXA COM cópia 2 (${lbl2.text!.transform![3]}) deve continuar alinhada com cópia 3 (${lbl3.text!.transform![3]})`
+    Math.abs(lbl2.text!.transform![3] - 1.68) < 0.01,
+    `CAIXA COM cópia 2 (${lbl2.text!.transform![3]}) deve manter sy=1.68`
   );
+  assert.equal(Boolean(lbl3.hidden), true, 'Cópia empilhada CAIXA COM cópia 3 deve ser ocultada para evitar sobreposição/borrão');
+  assert.ok((lbl2.left ?? 0) > 0, `Bitmap legado inflado (left=0) deve ser regenerado com bounds limpos (left=${lbl2.left})`);
 
   // 4. Quando o rótulo/quantidade realmente muda (ex.: CAIXA COM -> FARDO COM), oculta cópia empilhada atrás para evitar efeito fantasma
   const resFardo = await exportDerivedPsdDirect({
