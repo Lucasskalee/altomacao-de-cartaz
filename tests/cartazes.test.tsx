@@ -951,6 +951,94 @@ test('selectExportCandidates filtra corretamente por escopo (checked-rows, print
   assert.equal(allLinked.length, 3);
 });
 
+test('selectExportCandidates e buildOfferConductorBatchEntries respeitam filtro de tamanho único (ex.: apenas Pequenos A6)', async () => {
+  const { selectExportCandidates, buildOfferConductorBatchEntries } = await import(
+    '../src/components/ofertas/OfferFolders'
+  );
+  const docA6 = createDocument();
+  docA6.product.name = 'SABONETE DOVE';
+  docA6.layout.paper = 'A6';
+  const docA5 = createDocument();
+  docA5.product.name = 'SABONETE DOVE';
+  docA5.layout.paper = 'A5';
+  const docOnlyA5 = createDocument();
+  docOnlyA5.product.name = 'ARROZ TIO JOAO';
+  docOnlyA5.layout.paper = 'A5';
+
+  const makePoster = (doc: typeof docA6, path: string) => ({
+    state: {
+      cartazId: doc.id,
+      cartazPath: path,
+      selected: true,
+      copies: 1,
+      status: 'preparado' as const,
+      printedAt: null,
+    },
+    libraryCartaz: null,
+    currentPriceCents: 499,
+    scheduledDocument: doc,
+    appliedPriceCents: 499,
+    hasInvertedLayers: false,
+    priceMismatchReason: null,
+  });
+
+  const views = [
+    {
+      item: {
+        id: 'row-multi',
+        rowNumber: 1,
+        f7: '101',
+        description: 'SABONETE DOVE',
+        scheduledPriceCents: 499,
+        conflicting: false,
+        issues: [],
+        posters: [],
+      },
+      matchedPosters: [
+        makePoster(docA6, 'C:\\Pequenos (A6)\\sabonete.skcartaz'),
+        makePoster(docA5, 'C:\\Medios (A5)\\sabonete.skcartaz'),
+      ],
+      unlinkedLibraryPosters: [],
+      hasConflict: false,
+      missingPoster: false,
+    },
+    {
+      item: {
+        id: 'row-a5',
+        rowNumber: 2,
+        f7: '202',
+        description: 'ARROZ TIO JOAO',
+        scheduledPriceCents: 1999,
+        conflicting: false,
+        issues: [],
+        posters: [],
+      },
+      matchedPosters: [makePoster(docOnlyA5, 'C:\\Medios (A5)\\arroz.skcartaz')],
+      unlinkedLibraryPosters: [],
+      hasConflict: false,
+      missingPoster: false,
+    },
+  ];
+
+  const selected = new Set(['row-multi', 'row-a5']);
+  const onlyA6 = selectExportCandidates(views, 'checked-rows', selected, 'A6');
+  assert.deepEqual(onlyA6.map(c => c.cartazPath), ['C:\\Pequenos (A6)\\sabonete.skcartaz']);
+
+  const onlyA5 = selectExportCandidates(views, 'checked-rows', selected, 'A5');
+  assert.deepEqual(
+    onlyA5.map(c => c.cartazPath),
+    ['C:\\Medios (A5)\\sabonete.skcartaz', 'C:\\Medios (A5)\\arroz.skcartaz']
+  );
+
+  const conductorA6 = buildOfferConductorBatchEntries(views, selected, {
+    useOriginalFormat: true,
+    formatConfig: { paper: 'A6', orientation: 'portrait' },
+    formatFilter: 'A6',
+  });
+  assert.deepEqual(conductorA6.entries.map(e => e.path), ['C:\\Pequenos (A6)\\sabonete.skcartaz']);
+  assert.equal(conductorA6.skippedWithoutPoster, 1);
+});
+
 test('App.tsx expõe useMarqueeSelection e renderiza a superfície de seleção de arraste (sk-marquee-surface)', async () => {
   const appModule = await import('../src/App');
   assert.equal(typeof appModule.useMarqueeSelection, 'function');

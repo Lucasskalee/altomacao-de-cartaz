@@ -106,6 +106,41 @@ type PsdPairingFilter =
 
 export type FormatTab = 'todos' | 'A6' | 'A5' | 'A5-flv' | 'A4' | 'A3' | 'expositor-a3-2x2';
 
+export function formatTabLabel(tab: FormatTab): string {
+  switch (tab) {
+    case 'A6':
+      return 'Pequenos (A6)';
+    case 'A5':
+      return 'Médios (A5)';
+    case 'A5-flv':
+      return 'Médios FLV (A5)';
+    case 'A4':
+      return 'Cartaz A4';
+    case 'A3':
+      return 'Açougue (A3)';
+    case 'expositor-a3-2x2':
+      return 'Externos (2×2)';
+    default:
+      return 'Todos os tamanhos';
+  }
+}
+
+export function posterMatchesFormatTab(
+  poster: CampaignMatchView['matchedPosters'][number],
+  item: CampaignItem,
+  formatTab: FormatTab,
+  isFlvOverride?: boolean
+): boolean {
+  if (formatTab === 'todos') return true;
+  const doc = poster.scheduledDocument || poster.libraryCartaz?.document;
+  if (!doc) return false;
+  const fmt = getPosterPaperFormat(doc, poster.state.cartazPath);
+  const flv = isFlvOverride ?? isFlvItem(item.description, doc.product?.name);
+  if (formatTab === 'A5-flv') return fmt === 'A5' && flv;
+  if (formatTab === 'A5') return fmt === 'A5' && !flv;
+  return fmt === formatTab;
+}
+
 export function isFlvItem(description?: string, posterProductName?: string): boolean {
   const d = (description || '').trim();
   const n = (posterProductName || '').trim();
@@ -170,16 +205,20 @@ export type ExportCandidate = {
 export function selectExportCandidates(
   views: CampaignMatchView[],
   scope: OfferExportScope,
-  selectedItemIds: Set<string>
+  selectedItemIds: Set<string>,
+  formatFilter: FormatTab = 'todos'
 ): ExportCandidate[] {
   const candidates: ExportCandidate[] = [];
   const candidateKeys = new Set<string>();
 
   for (const v of views) {
     if (scope === 'checked-rows' && !selectedItemIds.has(v.item.id)) continue;
+    const firstMatchedDoc = v.matchedPosters[0]?.scheduledDocument || v.matchedPosters[0]?.libraryCartaz?.document;
+    const isFlv = isFlvItem(v.item.description, firstMatchedDoc?.product?.name);
     for (const m of v.matchedPosters) {
       if (!m.scheduledDocument) continue;
       if (scope === 'print-marked' && !m.state.selected) continue;
+      if (!posterMatchesFormatTab(m, v.item, formatFilter, isFlv)) continue;
       const candidateKey = `${v.item.id}::${m.state.cartazPath.replace(/\//g, '\\').toLocaleLowerCase('en-US')}`;
       if (candidateKeys.has(candidateKey)) continue;
       candidateKeys.add(candidateKey);
@@ -197,6 +236,7 @@ export type OfferConductorBatchOptions = {
   useOriginalFormat: boolean;
   formatConfig: PosterFormatConfig;
   overrideCopies?: number | null;
+  formatFilter?: FormatTab;
 };
 
 export function normalizeOfferConductorFormatConfig(config: PosterFormatConfig): PosterFormatConfig {
@@ -241,12 +281,16 @@ export function buildOfferConductorBatchEntries(
   let skippedWithoutPoster = 0;
   let totalCopies = 0;
 
+  const formatFilter = options.formatFilter ?? 'todos';
   for (const v of views) {
     if (!selectedItemIds.has(v.item.id)) continue;
+    const firstMatchedDoc = v.matchedPosters[0]?.scheduledDocument || v.matchedPosters[0]?.libraryCartaz?.document;
+    const isFlv = isFlvItem(v.item.description, firstMatchedDoc?.product?.name);
     let addedForItem = 0;
     for (const m of v.matchedPosters) {
       const doc = m.scheduledDocument || m.libraryCartaz?.document;
       if (!doc) continue;
+      if (!posterMatchesFormatTab(m, v.item, formatFilter, isFlv)) continue;
       const normPath = m.state.cartazPath.replace(/\//g, '\\').toLocaleLowerCase('en-US');
       if (seenPaths.has(normPath)) {
         addedForItem++;
@@ -452,6 +496,7 @@ export function OfferFolders({
   const [exportFormatPsd, setExportFormatPsd] = useState(true);
   const [exportFormatSk, setExportFormatSk] = useState(true);
   const [exportScope, setExportScope] = useState<OfferExportScope>('all');
+  const [exportFormatFilter, setExportFormatFilter] = useState<FormatTab>('todos');
   const [exportOrganizeByFormat, setExportOrganizeByFormat] = useState(true);
   const [exportFolder, setExportFolder] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
@@ -1060,17 +1105,18 @@ export function OfferFolders({
         exportFolderBase.toLowerCase().includes(cleanCampName.toLowerCase());
       const targetFolder = isAlreadyCampFolder ? exportFolderBase : `${exportFolderBase}\\${subFolderName}`;
 
-      const candidates = selectExportCandidates(matchViews, exportScope, selectedItemIds).sort(
+      const candidates = selectExportCandidates(matchViews, exportScope, selectedItemIds, exportFormatFilter).sort(
         (a, b) =>
           compareAlphabeticalPtBr(a.item.description, b.item.description) ||
           compareAlphabeticalPtBr(a.item.f7, b.item.f7)
       );
 
       if (candidates.length === 0) {
+        const formatSuffix = exportFormatFilter !== 'todos' ? ` no tamanho ${formatTabLabel(exportFormatFilter)}` : '';
         throw new Error(
           exportScope === 'checked-rows'
-            ? 'Nenhum dos produtos selecionados possui cartaz vinculado pronto para exportar.'
-            : 'Nenhum cartaz com arte vinculada disponível para exportar.'
+            ? `Nenhum dos produtos selecionados possui cartaz vinculado${formatSuffix} pronto para exportar.`
+            : `Nenhum cartaz com arte vinculada${formatSuffix} disponível para exportar.`
         );
       }
 
@@ -1521,24 +1567,25 @@ export function OfferFolders({
       if (q && !`${v.item.f7} ${v.item.description}`.toLocaleLowerCase('pt-BR').includes(q)) {
         return false;
       }
-      if (statusFilter === 'com-cartaz') return v.matchedPosters.some(m => Boolean(m.libraryCartaz));
-      if (statusFilter === 'sem-cartaz') return v.missingPoster;
-      if (statusFilter === 'pendente' || statusFilter === 'preparado' || statusFilter === 'impresso') {
-        return v.matchedPosters.some(m => m.state.status === statusFilter);
+      const postersInTab =
+        formatTab === 'todos'
+          ? v.matchedPosters
+          : v.matchedPosters.filter(m => Boolean(m.libraryCartaz) && posterMatchesFormatTab(m, v.item, formatTab, isFlv));
+
+      if (formatTab !== 'todos' && postersInTab.length === 0) {
+        return false;
       }
-      if (formatTab !== 'todos') {
-        const hasMatchingFormat = v.matchedPosters.some(m => {
-          if (!m.libraryCartaz) return false;
-          const fmt = getPosterPaperFormat(m.scheduledDocument || m.libraryCartaz.document, m.state.cartazPath);
-          if (formatTab === 'A5-flv') {
-            return fmt === 'A5' && isFlv;
-          }
-          if (formatTab === 'A5') {
-            return fmt === 'A5' && !isFlv;
-          }
-          return fmt === formatTab;
-        });
-        if (!hasMatchingFormat) return false;
+      if (statusFilter === 'com-cartaz' && !postersInTab.some(m => Boolean(m.libraryCartaz))) {
+        return false;
+      }
+      if (statusFilter === 'sem-cartaz' && !v.missingPoster) {
+        return false;
+      }
+      if (
+        (statusFilter === 'pendente' || statusFilter === 'preparado' || statusFilter === 'impresso') &&
+        !postersInTab.some(m => m.state.status === statusFilter)
+      ) {
+        return false;
       }
       return true;
     });
@@ -1644,6 +1691,28 @@ export function OfferFolders({
     setSelectedItemIds(new Set(ids));
   };
 
+  const handleChangeFormatTab = useCallback(
+    (nextTab: FormatTab) => {
+      setFormatTab(nextTab);
+      if (nextTab !== 'todos' && selectedItemIdsRef.current.size > 0) {
+        const allowedIds = new Set<string>();
+        for (const v of matchViews) {
+          if (!selectedItemIdsRef.current.has(v.item.id)) continue;
+          const firstDoc = v.matchedPosters[0]?.scheduledDocument || v.matchedPosters[0]?.libraryCartaz?.document;
+          const isFlv = isFlvItem(v.item.description, firstDoc?.product?.name);
+          if (v.matchedPosters.some(m => Boolean(m.libraryCartaz) && posterMatchesFormatTab(m, v.item, nextTab, isFlv))) {
+            allowedIds.add(v.item.id);
+          }
+        }
+        if (allowedIds.size !== selectedItemIdsRef.current.size) {
+          setSelectedItemIds(allowedIds);
+          lastSelectedItemIdRef.current = null;
+        }
+      }
+    },
+    [matchViews, setSelectedItemIds]
+  );
+
   const selectedViews = useMemo(
     () => matchViews.filter(v => selectedItemIds.has(v.item.id)),
     [matchViews, selectedItemIds]
@@ -1651,11 +1720,29 @@ export function OfferFolders({
 
   const selectedLinkedPosterCount = useMemo(
     () =>
-      selectedViews.reduce(
-        (acc, v) => acc + v.matchedPosters.filter(m => Boolean(m.scheduledDocument || m.libraryCartaz?.document)).length,
-        0
-      ),
-    [selectedViews]
+      selectedViews.reduce((acc, v) => {
+        const firstMatchedDoc = v.matchedPosters[0]?.scheduledDocument || v.matchedPosters[0]?.libraryCartaz?.document;
+        const isFlv = isFlvItem(v.item.description, firstMatchedDoc?.product?.name);
+        return (
+          acc +
+          v.matchedPosters.filter(
+            m =>
+              Boolean(m.scheduledDocument || m.libraryCartaz?.document) &&
+              posterMatchesFormatTab(m, v.item, formatTab, isFlv)
+          ).length
+        );
+      }, 0),
+    [selectedViews, formatTab]
+  );
+
+  const exportModalCheckedCount = useMemo(
+    () => selectExportCandidates(matchViews, 'checked-rows', selectedItemIds, exportFormatFilter).length,
+    [matchViews, selectedItemIds, exportFormatFilter]
+  );
+
+  const exportModalCandidateCount = useMemo(
+    () => selectExportCandidates(matchViews, exportScope, selectedItemIds, exportFormatFilter).length,
+    [matchViews, exportScope, selectedItemIds, exportFormatFilter]
   );
 
   const allVisibleSelected =
@@ -1677,14 +1764,8 @@ export function OfferFolders({
       const matchingPosters =
         formatTab === 'todos'
           ? v.matchedPosters
-          : v.matchedPosters.filter(m => {
-              if (!m.libraryCartaz) return false;
-              const fmt = getPosterPaperFormat(m.scheduledDocument || m.libraryCartaz.document, m.state.cartazPath);
-              if (formatTab === 'A5-flv') return fmt === 'A5' && isFlv;
-              if (formatTab === 'A5') return fmt === 'A5' && !isFlv;
-              return fmt === formatTab;
-            });
-      const target = matchingPosters.find(m => m.libraryCartaz) ?? v.matchedPosters.find(m => m.libraryCartaz);
+          : v.matchedPosters.filter(m => Boolean(m.libraryCartaz) && posterMatchesFormatTab(m, v.item, formatTab, isFlv));
+      const target = matchingPosters.find(m => m.libraryCartaz);
       if (target) {
         items.push({
           path: target.state.cartazPath,
@@ -1757,6 +1838,7 @@ export function OfferFolders({
         useOriginalFormat: conductorUseOriginalFormat,
         formatConfig: conductorBatchFormatConfig,
         overrideCopies: conductorOverrideCopiesEnabled ? conductorOverrideCopies : null,
+        formatFilter: formatTab,
       }),
     [
       matchViews,
@@ -1765,6 +1847,7 @@ export function OfferFolders({
       conductorBatchFormatConfig,
       conductorOverrideCopiesEnabled,
       conductorOverrideCopies,
+      formatTab,
     ]
   );
 
@@ -1800,6 +1883,14 @@ export function OfferFolders({
 
   const handleOpenExportSelected = () => {
     setExportScope('checked-rows');
+    setExportFormatFilter(formatTab);
+    setExportResult(null);
+    setExportProgress(null);
+    setShowExportModal(true);
+  };
+
+  const handleOpenExportAll = () => {
+    setExportFormatFilter(formatTab);
     setExportResult(null);
     setExportProgress(null);
     setShowExportModal(true);
@@ -2668,7 +2759,7 @@ export function OfferFolders({
                             key={tab.id}
                             className={`sk-offer-stage-card ${isSelected ? 'is-selected' : ''}`}
                             aria-pressed={isSelected}
-                            onClick={() => setFormatTab(tab.id as FormatTab)}
+                            onClick={() => handleChangeFormatTab(tab.id as FormatTab)}
                           >
                             <div className="sk-offer-stage-top">
                               <span className="sk-offer-stage-icon" aria-hidden="true">{tab.icon}</span>
@@ -2748,7 +2839,7 @@ export function OfferFolders({
                       <button
                         type="button"
                         className="sk-offer-btn-export"
-                        onClick={() => setShowExportModal(true)}
+                        onClick={handleOpenExportAll}
                       >
                         📦 Exportar (PSD / SK)
                       </button>
@@ -4130,6 +4221,7 @@ export function OfferFolders({
                         <span className="sk-floating-bar-sub sk-tabular">
                           · {selectedLinkedPosterCount}{' '}
                           {selectedLinkedPosterCount === 1 ? 'cartaz vinculado' : 'cartazes vinculados'}
+                          {formatTab !== 'todos' ? ` (${formatTabLabel(formatTab)})` : ''}
                         </span>
                       </div>
                       <div className="sk-floating-bar-actions">
@@ -4901,6 +4993,34 @@ export function OfferFolders({
             </fieldset>
 
             <fieldset style={{ border: '1px solid #cbd5e1', borderRadius: 6, padding: '12px 16px', margin: '12px 0' }}>
+              <legend style={{ fontWeight: 'bold', fontSize: 13, padding: '0 6px' }}>Tamanho dos Cartazes</legend>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                <label htmlFor="offer-export-format-filter" style={{ fontSize: 12.5, fontWeight: 600 }}>
+                  Filtrar por tamanho:
+                </label>
+                <select
+                  id="offer-export-format-filter"
+                  value={exportFormatFilter}
+                  onChange={e => setExportFormatFilter(e.target.value as FormatTab)}
+                  style={{ flex: 1, minWidth: 210, padding: '6px 10px', borderRadius: 6 }}
+                >
+                  <option value="todos">Todos os tamanhos</option>
+                  <option value="A6">Apenas Pequenos (A6)</option>
+                  <option value="A5">Apenas Médios (A5)</option>
+                  <option value="A5-flv">Apenas Médios FLV (A5)</option>
+                  <option value="A4">Apenas Cartaz A4</option>
+                  <option value="A3">Apenas Açougue (A3)</option>
+                  <option value="expositor-a3-2x2">Apenas Externos (2×2)</option>
+                </select>
+              </div>
+              {exportFormatFilter !== 'todos' && (
+                <small style={{ color: '#64748b', display: 'block', marginTop: 6 }}>
+                  Somente os cartazes do tamanho <strong>{formatTabLabel(exportFormatFilter)}</strong> serão exportados (outros tamanhos vinculados aos mesmos produtos serão ignorados).
+                </small>
+              )}
+            </fieldset>
+
+            <fieldset style={{ border: '1px solid #cbd5e1', borderRadius: 6, padding: '12px 16px', margin: '12px 0' }}>
               <legend style={{ fontWeight: 'bold', fontSize: 13, padding: '0 6px' }}>Escopo da Exportação</legend>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                 <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
@@ -4913,8 +5033,9 @@ export function OfferFolders({
                   />
                   <span>
                     Apenas os produtos selecionados na lista (<strong className="sk-tabular">{selectedItemIds.size}</strong>{' '}
-                    {selectedItemIds.size === 1 ? 'item' : 'itens'} · <strong className="sk-tabular">{selectedLinkedPosterCount}</strong>{' '}
-                    {selectedLinkedPosterCount === 1 ? 'cartaz' : 'cartazes'})
+                    {selectedItemIds.size === 1 ? 'item' : 'itens'} · <strong className="sk-tabular">{exportModalCheckedCount}</strong>{' '}
+                    {exportModalCheckedCount === 1 ? 'cartaz' : 'cartazes'}
+                    {exportFormatFilter !== 'todos' ? ` ${formatTabLabel(exportFormatFilter)}` : ''})
                   </span>
                 </label>
                 <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
@@ -5020,14 +5141,19 @@ export function OfferFolders({
             <div className="toolbar" style={{ marginTop: 18, justifyContent: 'flex-end' }}>
               <button
                 className="editor-btn primary"
-                disabled={exporting || (isTauri() && !exportFolder) || (!exportFormatPsd && !exportFormatSk)}
+                disabled={
+                  exporting ||
+                  (isTauri() && !exportFolder) ||
+                  (!exportFormatPsd && !exportFormatSk) ||
+                  exportModalCandidateCount === 0
+                }
                 onClick={() => run(handleRunBatchExport)}
               >
                 {exporting
                   ? 'Exportando…'
                   : exportScope === 'checked-rows'
-                  ? `Exportar Selecionados (${selectedLinkedPosterCount})`
-                  : 'Iniciar Exportação em Lote'}
+                  ? `Exportar Selecionados (${exportModalCandidateCount})`
+                  : `Iniciar Exportação (${exportModalCandidateCount})`}
               </button>
               <button
                 className="subtle"
