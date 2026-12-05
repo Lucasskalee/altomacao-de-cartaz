@@ -1153,6 +1153,7 @@ pub struct WriteScantechPsdResponse {
 
 #[tauri::command]
 pub fn write_scantech_psd(
+    storage_access: tauri::State<'_, storage::Access>,
     request: WriteScantechPsdRequest,
 ) -> Result<WriteScantechPsdResponse, String> {
     let raw_out = PathBuf::from(&request.output_path);
@@ -1282,6 +1283,7 @@ pub fn write_scantech_psd(
     }
 
     let file_size = validate_editable_psd_file(&out_path)?;
+    let _ = storage_access.authorize_document_family(&out_path);
     Ok(WriteScantechPsdResponse { file_size })
 }
 

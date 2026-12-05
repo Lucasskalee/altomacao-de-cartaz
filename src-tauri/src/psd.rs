@@ -13,12 +13,16 @@ pub(crate) fn validate_path(path: &std::path::Path) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn choose_psd(access: tauri::State<'_, PsdAccess>) -> Result<Option<String>, String> {
+pub async fn choose_psd(
+    access: tauri::State<'_, PsdAccess>,
+    storage_access: tauri::State<'_, crate::storage::Access>,
+) -> Result<Option<String>, String> {
     let chosen = rfd::AsyncFileDialog::new().add_filter("Arte do Photoshop", &["psd"]).pick_file().await;
     let Some(file) = chosen else { return Ok(None); };
     let path = file.path().canonicalize().map_err(error)?;
     validate_path(&path)?;
     access.0.lock().map_err(error)?.insert(path.clone());
+    let _ = storage_access.authorize_document_family(&path);
     Ok(Some(path.to_string_lossy().into_owned()))
 }
 
@@ -34,12 +38,17 @@ pub fn read_psd(access: tauri::State<'_, PsdAccess>, path: String) -> Result<Res
 }
 
 #[tauri::command]
-pub fn read_psd_path(access: tauri::State<'_, PsdAccess>, path: String) -> Result<Response, String> {
+pub fn read_psd_path(
+    access: tauri::State<'_, PsdAccess>,
+    storage_access: tauri::State<'_, crate::storage::Access>,
+    path: String,
+) -> Result<Response, String> {
     let path = PathBuf::from(path).canonicalize().map_err(error)?;
     validate_path(&path)?;
     let bytes = fs::read(&path).map_err(error)?;
     if bytes.get(0..4) != Some(b"8BPS") { return Err("Arquivo inválido: assinatura PSD não encontrada.".into()); }
-    access.0.lock().map_err(error)?.insert(path);
+    access.0.lock().map_err(error)?.insert(path.clone());
+    let _ = storage_access.authorize_document_family(&path);
     Ok(Response::new(bytes))
 }
 

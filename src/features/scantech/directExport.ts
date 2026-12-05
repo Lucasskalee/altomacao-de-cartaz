@@ -2738,17 +2738,140 @@ function scaleAndCenterPriceLayer(
         return null;
       };
 
+      const mainUnitWhole = resolvedWholeLayer || resolveLayerByPath(psd, mainWholeId);
+      const mainUnitFrac = resolvedFractionLayer || resolveLayerByPath(psd, mainFractionId);
+      const nativeBoxPriceRgb = resolveRgbFillColorFromLayer(mainUnitWhole, { r: 199, g: 70, b: 36 });
+      const blackRgb = { r: 0, g: 0, b: 0 };
+      const isRgbDoc = psd.colorMode !== 4;
+
+      const isLegacyInjectedNeonRed = (fc: any): boolean => {
+        if (!fc || typeof fc !== 'object') return false;
+        if ('r' in fc && 'g' in fc && 'b' in fc) {
+          const r = Number(fc.r) || 0;
+          const g = Number(fc.g) || 0;
+          const b = Number(fc.b) || 0;
+          return r >= 210 && g <= 45 && b <= 10;
+        }
+        return false;
+      };
+
+      const isLegacyBoxRedOrCmyk = (fc: any): boolean => {
+        if (!fc || typeof fc !== 'object') return false;
+        if (isRgbDoc && 'c' in fc && 'm' in fc && 'y' in fc && 'k' in fc) return true;
+        return isLegacyInjectedNeonRed(fc);
+      };
+
+      const getLayerFillColor = (layer: Layer | null | undefined): any =>
+        layer?.text?.style?.fillColor ??
+        layer?.text?.styleRuns?.[0]?.style?.fillColor ??
+        (layer?.vectorFill && 'color' in layer.vectorFill ? (layer.vectorFill as any).color : undefined);
+
+      // Detecta PSD de caixa gerado por versões anteriores (< v0.11.2), que injetavam vermelho neon {215,37,2}
+      // e aplicavam dupla redução (transform * 0.64 E fontSize * 0.64 -> ~30..34pt) no preço unitário superior.
+      const hadLegacyInjectedBox =
+        isLegacyInjectedNeonRed(getLayerFillColor(bWholeLayer)) ||
+        isLegacyInjectedNeonRed(getLayerFillColor(bFracLayer));
+
+      if (hadLegacyInjectedBox) {
+        const restoreDoubleShrunkUnitLayer = (layer: Layer | null | undefined): void => {
+          if (!layer?.text?.transform || layer.text.transform.length !== 6) return;
+          const fs = layer.text.style?.fontSize ?? layer.text.styleRuns?.[0]?.style?.fontSize;
+          const sy = Math.hypot(layer.text.transform[2], layer.text.transform[3]);
+          if (typeof fs === 'number' && fs >= 20 && fs <= 42 && sy >= 1.5) {
+            if (!layer.text.style) layer.text.style = {};
+            layer.text.style.fontSize = 50;
+            if (Array.isArray(layer.text.styleRuns)) {
+              for (const run of layer.text.styleRuns) {
+                if (run.style) run.style.fontSize = 50;
+              }
+            }
+            syncTextLayerStyleRuns(layer, layer.text.text || '');
+            renderTextLayerToBitmap(layer, layer.text.text || '', psd.width, psd.height);
+            updatedAnyText = true;
+          }
+        };
+
+        restoreDoubleShrunkUnitLayer(mainUnitWhole);
+        restoreDoubleShrunkUnitLayer(mainUnitFrac);
+        const unitCommaLayer =
+          resolveLayerByPath(psd, payload.roles.decimalLayerId) ??
+          findFirstTextLayerMatching(psd, /^,\s*(?:c[oó]pia)?$/i);
+        if (unitCommaLayer && unitCommaLayer !== mainUnitWhole && unitCommaLayer !== mainUnitFrac) {
+          restoreDoubleShrunkUnitLayer(unitCommaLayer);
+        }
+        const unitPackLayer = resolveLayerByPath(psd, payload.roles.packagingLayerId);
+        if (unitPackLayer && unitPackLayer !== mainUnitWhole && unitPackLayer !== mainUnitFrac) {
+          restoreDoubleShrunkUnitLayer(unitPackLayer);
+        }
+      }
+
+      const healNativeBoxPriceLayer = (layer: Layer | null | undefined): boolean => {
+        if (!layer) return false;
+        let healed = false;
+        if (layer.text) {
+          const fc = layer.text.style?.fillColor ?? layer.text.styleRuns?.[0]?.style?.fillColor;
+          if (isLegacyBoxRedOrCmyk(fc)) {
+            if (!layer.text.style) layer.text.style = {};
+            layer.text.style.fillColor = { ...nativeBoxPriceRgb };
+            if (Array.isArray(layer.text.styleRuns)) {
+              for (const run of layer.text.styleRuns) {
+                if (run.style) run.style.fillColor = { ...nativeBoxPriceRgb };
+              }
+            }
+            healed = true;
+          }
+        } else if (layer.vectorFill && 'color' in layer.vectorFill && isLegacyBoxRedOrCmyk((layer.vectorFill as any).color)) {
+          (layer.vectorFill as { color: { r: number; g: number; b: number } }).color = { ...nativeBoxPriceRgb };
+          healed = true;
+        }
+        return healed;
+      };
+
+      const healNativeBoxBlackLayer = (layer: Layer | null | undefined, normalizeAspect = false): boolean => {
+        if (!layer) return false;
+        let healed = false;
+        if (layer.text) {
+          const fc = layer.text.style?.fillColor ?? layer.text.styleRuns?.[0]?.style?.fillColor;
+          if (isRgbDoc && fc && typeof fc === 'object' && 'c' in fc) {
+            if (!layer.text.style) layer.text.style = {};
+            layer.text.style.fillColor = { ...blackRgb };
+            if (Array.isArray(layer.text.styleRuns)) {
+              for (const run of layer.text.styleRuns) {
+                if (run.style) run.style.fillColor = { ...blackRgb };
+              }
+            }
+            healed = true;
+          }
+          if (normalizeAspect && layer.text.transform && layer.text.transform.length === 6) {
+            const sxT = Math.hypot(layer.text.transform[0], layer.text.transform[1]);
+            const syT = Math.hypot(layer.text.transform[2], layer.text.transform[3]);
+            if (sxT > 0.01 && syT / sxT > 1.38) {
+              const factor = (sxT * 1.38) / syT;
+              layer.text.transform[2] *= factor;
+              layer.text.transform[3] *= factor;
+              healed = true;
+            }
+          }
+        } else if (isRgbDoc && layer.vectorFill && 'color' in layer.vectorFill && typeof (layer.vectorFill as any).color === 'object' && 'c' in (layer.vectorFill as any).color) {
+          (layer.vectorFill as { color: { r: number; g: number; b: number } }).color = { ...blackRgb };
+          healed = true;
+        }
+        return healed;
+      };
+
       if (bWholeLayer && bWholeLayer.text) {
         const textChanged = Boolean(payload.boxWhole);
         if (payload.boxWhole) {
           bWholeLayer.text.text = payload.boxWhole.trim();
         }
+        const healed = healNativeBoxPriceLayer(bWholeLayer);
         const adjChanged = applyBoxAdjustment(
           bWholeLayer,
           payload.roles.boxWholeLayerId,
           VIRTUAL_BOX_LAYER_IDS.boxWhole
         );
-        if (textChanged || adjChanged) {
+        if (textChanged || adjChanged || healed) {
+          syncTextLayerStyleRuns(bWholeLayer, bWholeLayer.text.text);
           renderTextLayerToBitmap(bWholeLayer, bWholeLayer.text.text, psd.width, psd.height);
           updatedAnyText = true;
         }
@@ -2762,12 +2885,14 @@ function scaleAndCenterPriceLayer(
         if (payload.boxFraction) {
           bFracLayer.text.text = payload.boxFraction.trim();
         }
+        const healed = healNativeBoxPriceLayer(bFracLayer);
         const adjChanged = applyBoxAdjustment(
           bFracLayer,
           payload.roles.boxFractionLayerId,
           VIRTUAL_BOX_LAYER_IDS.boxFraction
         );
-        if (textChanged || adjChanged) {
+        if (textChanged || adjChanged || healed) {
+          syncTextLayerStyleRuns(bFracLayer, bFracLayer.text.text);
           renderTextLayerToBitmap(bFracLayer, bFracLayer.text.text, psd.width, psd.height);
           updatedAnyText = true;
         }
@@ -2783,12 +2908,14 @@ function scaleAndCenterPriceLayer(
           const qtyStr = `${payload.boxQuantity ?? 12} ${payload.boxUnitLabel ?? 'UND.'} `;
           bQtyLayer.text.text = qtyStr;
         }
+        const healed = healNativeBoxBlackLayer(bQtyLayer, true);
         const adjChanged = applyBoxAdjustment(
           bQtyLayer,
           payload.roles.boxQtyLayerId,
           VIRTUAL_BOX_LAYER_IDS.boxQuantity
         );
-        if (textChanged || adjChanged) {
+        if (textChanged || adjChanged || healed) {
+          syncTextLayerStyleRuns(bQtyLayer, bQtyLayer.text.text);
           renderTextLayerToBitmap(bQtyLayer, bQtyLayer.text.text, psd.width, psd.height);
           updatedAnyText = true;
         }
@@ -2809,12 +2936,14 @@ function scaleAndCenterPriceLayer(
               : 'CAIXA COM ';
           bLabelLayer.text.text = labelText;
         }
+        const healed = healNativeBoxBlackLayer(bLabelLayer, true);
         const adjChanged = applyBoxAdjustment(
           bLabelLayer,
           payload.roles.boxLabelLayerId,
           VIRTUAL_BOX_LAYER_IDS.boxLabel
         );
-        if (hasLabelOverride || adjChanged) {
+        if (hasLabelOverride || adjChanged || healed) {
+          syncTextLayerStyleRuns(bLabelLayer, bLabelLayer.text.text);
           renderTextLayerToBitmap(bLabelLayer, bLabelLayer.text.text, psd.width, psd.height);
           updatedAnyText = true;
         }
@@ -2823,14 +2952,16 @@ function scaleAndCenterPriceLayer(
       const bDividerLayer =
         resolveLayerByPath(psd, payload.roles.boxDividerLayerId) ??
         findLayerByName(psd, /^rectangle\s*2\s*c[oó]pia$/i);
-      if (applyBoxAdjustment(bDividerLayer, payload.roles.boxDividerLayerId, VIRTUAL_BOX_LAYER_IDS.boxDivider)) {
+      const dividerHealed = healNativeBoxBlackLayer(bDividerLayer, false);
+      if (applyBoxAdjustment(bDividerLayer, payload.roles.boxDividerLayerId, VIRTUAL_BOX_LAYER_IDS.boxDivider) || dividerHealed) {
         updatedAnyText = true;
       }
 
       const bRuleLayer =
         resolveLayerByPath(psd, payload.roles.boxFractionRuleLayerId) ??
         findLayerByName(psd, /^rectangle\s*3\s*c[oó]pia\s*2$/i);
-      if (applyBoxAdjustment(bRuleLayer, payload.roles.boxFractionRuleLayerId, VIRTUAL_BOX_LAYER_IDS.boxFractionRule)) {
+      const ruleHealed = healNativeBoxPriceLayer(bRuleLayer);
+      if (applyBoxAdjustment(bRuleLayer, payload.roles.boxFractionRuleLayerId, VIRTUAL_BOX_LAYER_IDS.boxFractionRule) || ruleHealed) {
         updatedAnyText = true;
       }
 
@@ -2838,8 +2969,10 @@ function scaleAndCenterPriceLayer(
       if (!bDecimalLayer) {
         bDecimalLayer = findLayerByName(psd, /^,\s*c[oó]pia\s*3$/i);
       }
-      if (applyBoxAdjustment(bDecimalLayer, payload.roles.boxDecimalLayerId, VIRTUAL_BOX_LAYER_IDS.boxDecimal)) {
+      const decHealed = healNativeBoxPriceLayer(bDecimalLayer);
+      if (applyBoxAdjustment(bDecimalLayer, payload.roles.boxDecimalLayerId, VIRTUAL_BOX_LAYER_IDS.boxDecimal) || decHealed) {
         if (bDecimalLayer?.text) {
+          syncTextLayerStyleRuns(bDecimalLayer, bDecimalLayer.text.text || ',');
           renderTextLayerToBitmap(bDecimalLayer, bDecimalLayer.text.text || ',', psd.width, psd.height);
         }
         updatedAnyText = true;

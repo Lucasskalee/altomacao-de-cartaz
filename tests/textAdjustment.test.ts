@@ -736,3 +736,204 @@ test('15. Exportação PSD com Caixa Fechada, 2 dígitos (10,99) e descrição l
   assert.ok((boxRule!.vectorMask?.paths?.[0]?.knots?.length ?? 0) >= 4, 'Rectangle 3 cópia 2 deve preservar vectorMask completo');
 });
 
+test('16. Cura automática de PSD antigo de Caixa Fechada já salvo em versões anteriores: harmoniza vermelho neon/CMYK, corrige CAIXA COM esticado e restaura preço unitário duplamente reduzido', async () => {
+  const terracotta = { r: 200, g: 71, b: 36 };
+  const legacyNeonRed = { r: 215, g: 37, b: 2 };
+  const legacyCmykBlack = { c: 160, m: 133, y: 130, k: 255 };
+
+  const legacyBoxPsd: any = {
+    width: 1179,
+    height: 1770,
+    channels: 3,
+    bitsPerChannel: 8,
+    colorMode: 3,
+    children: [
+      {
+        name: '7',
+        left: 260,
+        top: 860,
+        right: 520,
+        bottom: 1320,
+        text: {
+          text: '7',
+          transform: [8.64, 0, 2.24, 12.03, 410, 1240],
+          style: { font: { name: 'Zullia' }, fontSize: 32, fillColor: terracotta },
+        },
+      },
+      {
+        name: '39',
+        left: 580,
+        top: 880,
+        right: 920,
+        bottom: 1180,
+        text: {
+          text: '39',
+          transform: [5.12, 0, 1.34, 7.74, 710, 1120],
+          style: { font: { name: 'Zullia' }, fontSize: 32, fillColor: terracotta },
+        },
+      },
+      {
+        name: ', cópia',
+        left: 525,
+        top: 1120,
+        right: 585,
+        bottom: 1210,
+        text: {
+          text: ',',
+          transform: [3.2, 0, 0.4, 3.0, 540, 1180],
+          style: { font: { name: 'Zullia' }, fontSize: 32, fillColor: terracotta },
+        },
+      },
+      {
+        name: '600ML',
+        left: 620,
+        top: 1190,
+        right: 880,
+        bottom: 1290,
+        text: {
+          text: '600ML',
+          transform: [1.6, 0, 0.32, 2.37, 740, 1265],
+          style: { font: { name: 'BrushHandNew' }, fontSize: 32, fillColor: { r: 0, g: 0, b: 0 } },
+        },
+      },
+      {
+        name: 'Rectangle 2 cópia',
+        left: 118,
+        top: 1370,
+        right: 1060,
+        bottom: 1380,
+        vectorFill: { type: 'color', color: legacyCmykBlack },
+      },
+      {
+        name: 'CAIXA COM ',
+        left: 150,
+        top: 1410,
+        right: 450,
+        bottom: 1540,
+        text: {
+          text: 'CAIXA COM ',
+          transform: [1.02, 0, 0, 2.18, 290, 1520],
+          style: { font: { name: 'Impact' }, fontSize: 50, fillColor: legacyCmykBlack },
+        },
+      },
+      {
+        name: '12 UND. ',
+        left: 165,
+        top: 1540,
+        right: 435,
+        bottom: 1680,
+        text: {
+          text: '12 UND. ',
+          transform: [1.45, 0, 0, 2.55, 295, 1650],
+          style: { font: { name: 'Impact' }, fontSize: 50, fillColor: legacyCmykBlack },
+        },
+      },
+      {
+        name: '46',
+        left: 520,
+        top: 1390,
+        right: 830,
+        bottom: 1680,
+        text: {
+          text: '88',
+          transform: [4.2, 0, 0.85, 5.8, 670, 1650],
+          style: { font: { name: 'Zullia' }, fontSize: 50, fillColor: legacyNeonRed },
+        },
+      },
+      {
+        name: '68',
+        left: 850,
+        top: 1410,
+        right: 1060,
+        bottom: 1570,
+        text: {
+          text: '68',
+          transform: [2.8, 0, 0.36, 2.7, 940, 1530],
+          style: { font: { name: 'Zullia' }, fontSize: 50, fillColor: legacyNeonRed },
+        },
+      },
+      {
+        name: ', cópia 3',
+        left: 840,
+        top: 1560,
+        right: 910,
+        bottom: 1660,
+        text: {
+          text: ',',
+          transform: [4.9, 0, 0.48, 4.6, 860, 1640],
+          style: { font: { name: 'Zullia' }, fontSize: 50, fillColor: legacyNeonRed },
+        },
+      },
+      {
+        name: 'Rectangle 3 cópia 2',
+        left: 850,
+        top: 1560,
+        right: 1060,
+        bottom: 1572,
+        vectorFill: { type: 'color', color: legacyNeonRed },
+      },
+    ],
+  };
+
+  const buf = writePsd(legacyBoxPsd);
+  const res = await exportDerivedPsdDirect({
+    sourcePsdBuffer: buf,
+    outputPsdPath: 'C:/fake/cerveja-antarctica-600ml-curado.psd',
+    allowSamePath: true,
+    whole: '7',
+    fraction: '39',
+    packaging: '600ML',
+    hasBoxPrice: true,
+    boxQuantity: 12,
+    boxUnitLabel: 'UND.',
+    boxWhole: '88',
+    boxFraction: '68',
+    roles: {
+      wholeLayerId: '0',
+      fractionLayerId: '1',
+      decimalLayerId: '2',
+      packagingLayerId: '3',
+      boxDividerLayerId: '4',
+      boxLabelLayerId: '5',
+      boxQtyLayerId: '6',
+      boxWholeLayerId: '7',
+      boxFractionLayerId: '8',
+      boxDecimalLayerId: '9',
+      boxFractionRuleLayerId: '10',
+    },
+  });
+
+  assert.equal(res.ok, true, res.ok ? '' : res.error);
+  const reloaded = readPsd(Buffer.from(res.bytes!), { useImageData: true });
+
+  // 1. Preço unitário + embalagem duplamente reduzidos (32pt) restaurados para 50pt
+  assert.equal(reloaded.children![0].text!.style!.fontSize, 50, '7 (inteiro) deve voltar para 50pt');
+  assert.equal(reloaded.children![1].text!.style!.fontSize, 50, '39 (centavos) deve voltar para 50pt');
+  assert.equal(reloaded.children![2].text!.style!.fontSize, 50, 'vírgula unitária deve voltar para 50pt');
+  assert.equal(reloaded.children![3].text!.style!.fontSize, 50, '600ML deve voltar para 50pt');
+
+  // 2. Preço da caixa + vírgula + traço curados do vermelho neon (215,37,2) para terracota (200,71,36)
+  for (const idx of [7, 8, 9]) {
+    const fc: any = reloaded.children![idx].text!.style!.fillColor;
+    assert.equal(Math.round(fc.r), 200);
+    assert.equal(Math.round(fc.g), 71);
+    assert.equal(Math.round(fc.b), 36);
+  }
+  const ruleFc: any = (reloaded.children![10].vectorFill as any)?.color;
+  assert.equal(Math.round(ruleFc.r), 200);
+  assert.equal(Math.round(ruleFc.g), 71);
+  assert.equal(Math.round(ruleFc.b), 36);
+
+  // 3. Camadas pretas da caixa convertidas de CMYK para RGB puro + proporção vertical limitada em <= 1.40
+  const divFc: any = (reloaded.children![4].vectorFill as any)?.color;
+  assert.ok('r' in divFc && !('c' in divFc), 'Rectangle 2 cópia deve ser convertido para RGB puro');
+  const lbl = reloaded.children![5];
+  const qty = reloaded.children![6];
+  const lblFc: any = lbl.text!.style!.fillColor;
+  assert.ok('r' in lblFc && !('c' in lblFc), 'CAIXA COM deve ser convertido para RGB puro');
+  const lblRatio = Math.hypot(lbl.text!.transform![2], lbl.text!.transform![3]) / Math.hypot(lbl.text!.transform![0], lbl.text!.transform![1]);
+  const qtyRatio = Math.hypot(qty.text!.transform![2], qty.text!.transform![3]) / Math.hypot(qty.text!.transform![0], qty.text!.transform![1]);
+  assert.ok(lblRatio <= 1.40, `CAIXA COM curado não pode ficar esticado (ratio=${lblRatio.toFixed(2)})`);
+  assert.ok(qtyRatio <= 1.40, `12 UND. curado não pode ficar esticado (ratio=${qtyRatio.toFixed(2)})`);
+});
+

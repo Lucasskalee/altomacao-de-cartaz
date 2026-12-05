@@ -4,12 +4,45 @@ use std::{collections::{HashMap, HashSet}, fs, io::Write, path::{Component, Path
 use tauri::Manager;
 pub(crate) const MAX_DOCUMENT_BYTES: usize = 12 * 1024 * 1024;
 
+#[cfg(windows)]
+fn same_authorized_path(a: &Path, b: &Path) -> bool {
+    a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy())
+}
+
+#[cfg(not(windows))]
+fn same_authorized_path(a: &Path, b: &Path) -> bool {
+    a == b
+}
+
 #[derive(Default)]
 pub struct Access {
     files: Mutex<HashSet<PathBuf>>,
     export_directories: Mutex<HashSet<PathBuf>>,
 }
 impl Access {
+    pub(crate) fn authorize_document_family(&self, path: &Path) -> Result<(), String> {
+        let p = resolved(path)?;
+        let mut files = self.files.lock().map_err(err)?;
+        let candidates = [
+            p.clone(),
+            p.with_extension("skcartaz"),
+            p.with_extension("psd"),
+            p.with_extension("bak.skcartaz"),
+        ];
+        for candidate in candidates {
+            if let Ok(canonical) = resolved(&candidate) {
+                files.insert(canonical);
+            }
+            files.insert(candidate);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn is_file_authorized(&self, path: &Path) -> Result<bool, String> {
+        let files = self.files.lock().map_err(err)?;
+        Ok(files.iter().any(|allowed| same_authorized_path(allowed, path)))
+    }
+
     pub(crate) fn authorize_export_directory(&self, path: &Path) -> Result<PathBuf, String> {
         let directory = path.canonicalize().map_err(err)?;
         if !directory.is_dir() {
@@ -253,7 +286,10 @@ pub async fn files(app: tauri::AppHandle, access: tauri::State<'_, Access>, requ
             Some(file) => {
                 let p = resolved(file.path())?;
                 if r.action == "folderDialog" { inside(&root, &p)?; }
-                else { extension(&p)?; access.files.lock().map_err(err)?.insert(p.clone()); }
+                else {
+                    extension(&p)?;
+                    access.authorize_document_family(&p)?;
+                }
                 Ok(json!(p))
             }
         };
@@ -264,7 +300,7 @@ pub async fn files(app: tauri::AppHandle, access: tauri::State<'_, Access>, requ
         return Ok(json!(save_export_cartaz(&access, &raw, &content)?));
     }
     let p = resolved(&raw)?;
-    if !p.starts_with(&root) && !access.files.lock().map_err(err)?.contains(&p) { return Err("Escolha o arquivo no diálogo nativo para autorizar o acesso.".into()); }
+    if !p.starts_with(&root) && !access.is_file_authorized(&p)? { return Err("Escolha o arquivo no diálogo nativo para autorizar o acesso.".into()); }
     match r.action.as_str() {
         "read" => {
             let is_psd = p.extension().and_then(|s| s.to_str()).map(|s| s.eq_ignore_ascii_case("psd")).unwrap_or(false);
@@ -401,5 +437,21 @@ mod tests {
         assert_eq!(reopened["layout"]["artwork"]["source"]["fileName"], "repolho verde kg.psd");
         let mut invalid = reopened.clone(); invalid["layout"]["artwork"]["staticBackground"] = json!("C:\\temporario\\fundo.png");
         assert!(document(&invalid.to_string()).is_err());
+    }
+    #[test] fn authorizes_companion_document_family_without_leaking_siblings() {
+        let dir = tempfile::tempdir().unwrap();
+        let psd = dir.path().join("cerveja antarctica 300ml.psd");
+        fs::write(&psd, b"8BPS00000000000000000000000000").unwrap();
+        let access = Access::default();
+        access.authorize_document_family(&psd).unwrap();
+
+        let companion_sk = resolved(&dir.path().join("cerveja antarctica 300ml.skcartaz")).unwrap();
+        let companion_bak = resolved(&dir.path().join("cerveja antarctica 300ml.bak.skcartaz")).unwrap();
+        let unrelated = resolved(&dir.path().join("outro cartaz.skcartaz")).unwrap();
+
+        assert!(access.is_file_authorized(&resolved(&psd).unwrap()).unwrap());
+        assert!(access.is_file_authorized(&companion_sk).unwrap());
+        assert!(access.is_file_authorized(&companion_bak).unwrap());
+        assert!(!access.is_file_authorized(&unrelated).unwrap());
     }
 }
