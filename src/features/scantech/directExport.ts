@@ -2906,10 +2906,36 @@ function scaleAndCenterPriceLayer(
         return healed;
       };
 
+      const normalizeLabelCompare = (s?: string | null) =>
+        (s || '').replace(/\s+/g, ' ').trim().toUpperCase();
+
+      const hideStackedDuplicateTextLayers = (primary: Layer, pattern: RegExp) => {
+        const ptx = primary.text?.transform?.[4];
+        const pty = primary.text?.transform?.[5];
+        if (typeof ptx !== 'number' || typeof pty !== 'number') return;
+        const walk = (container: { children?: Layer[] }) => {
+          if (!container?.children) return;
+          for (const child of container.children) {
+            if (child !== primary && !child.hidden && child.text?.transform && child.text.transform.length === 6) {
+              const txt = child.text.text || child.name || '';
+              if (pattern.test(txt)) {
+                const dist = Math.hypot(child.text.transform[4] - ptx, child.text.transform[5] - pty);
+                if (dist <= 20) {
+                  child.hidden = true;
+                }
+              }
+            }
+            if (child.children) walk(child);
+          }
+        };
+        walk(psd);
+      };
+
       if (bWholeLayer && bWholeLayer.text) {
-        const textChanged = Boolean(payload.boxWhole);
-        if (payload.boxWhole) {
-          bWholeLayer.text.text = payload.boxWhole.trim();
+        const nextWhole = payload.boxWhole ? payload.boxWhole.trim() : null;
+        const textChanged = Boolean(nextWhole && normalizeLabelCompare(bWholeLayer.text.text) !== normalizeLabelCompare(nextWhole));
+        if (textChanged && nextWhole) {
+          bWholeLayer.text.text = nextWhole;
         }
         const healed = healNativeBoxPriceLayer(bWholeLayer);
         const adjChanged = applyBoxAdjustment(
@@ -2928,9 +2954,10 @@ function scaleAndCenterPriceLayer(
         bFracLayer = resolveLayerByPath(psd, payload.roles.boxFractionLayerId);
       }
       if (bFracLayer && bFracLayer.text) {
-        const textChanged = Boolean(payload.boxFraction);
-        if (payload.boxFraction) {
-          bFracLayer.text.text = payload.boxFraction.trim();
+        const nextFrac = payload.boxFraction ? payload.boxFraction.trim() : null;
+        const textChanged = Boolean(nextFrac && normalizeLabelCompare(bFracLayer.text.text) !== normalizeLabelCompare(nextFrac));
+        if (textChanged && nextFrac) {
+          bFracLayer.text.text = nextFrac;
         }
         const healed = healNativeBoxPriceLayer(bFracLayer);
         const adjChanged = applyBoxAdjustment(
@@ -2950,10 +2977,13 @@ function scaleAndCenterPriceLayer(
         bQtyLayer = findFirstTextLayerMatching(psd, /^\d+\s*(?:UND|UN|CX|PCT)\.?\s*$/i);
       }
       if (bQtyLayer && bQtyLayer.text) {
-        const textChanged = payload.boxQuantity != null || Boolean(payload.boxUnitLabel);
-        if (textChanged) {
-          const qtyStr = `${payload.boxQuantity ?? 12} ${payload.boxUnitLabel ?? 'UND.'} `;
-          bQtyLayer.text.text = qtyStr;
+        const hasQtyPayload = payload.boxQuantity != null || Boolean(payload.boxUnitLabel);
+        const nextQtyStr = hasQtyPayload ? `${payload.boxQuantity ?? 12} ${payload.boxUnitLabel ?? 'UND.'} ` : null;
+        const textChanged = Boolean(
+          nextQtyStr && normalizeLabelCompare(bQtyLayer.text.text) !== normalizeLabelCompare(nextQtyStr)
+        );
+        if (textChanged && nextQtyStr) {
+          bQtyLayer.text.text = nextQtyStr;
         }
         const healed = healNativeBoxBlackLayer(bQtyLayer, true);
         const adjChanged = applyBoxAdjustment(
@@ -2962,6 +2992,7 @@ function scaleAndCenterPriceLayer(
           VIRTUAL_BOX_LAYER_IDS.boxQuantity
         );
         if (textChanged || adjChanged || healed) {
+          hideStackedDuplicateTextLayers(bQtyLayer, /^\d+\s*(?:UND|UN|CX|PCT)\.?\s*$/i);
           syncTextLayerStyleRuns(bQtyLayer, bQtyLayer.text.text);
           renderTextLayerToBitmap(bQtyLayer, bQtyLayer.text.text, psd.width, psd.height);
           updatedAnyText = true;
@@ -2973,15 +3004,20 @@ function scaleAndCenterPriceLayer(
         bLabelLayer = findFirstTextLayerMatching(psd, /caixa\s+com|fardo\s+com/i);
       }
       if (bLabelLayer && bLabelLayer.text) {
-        const hasLabelOverride = Boolean(payload.boxPackageType || payload.boxPackageLabel);
-        if (hasLabelOverride) {
-          const isFardo = payload.boxPackageType === 'fardo' || /fardo/i.test(payload.boxPackageLabel ?? '');
-          const labelText = payload.boxPackageLabel?.trim()
+        const hasLabelPayload = Boolean(payload.boxPackageType || payload.boxPackageLabel);
+        const isFardo = payload.boxPackageType === 'fardo' || /fardo/i.test(payload.boxPackageLabel ?? '');
+        const nextLabelText = hasLabelPayload
+          ? payload.boxPackageLabel?.trim()
             ? `${payload.boxPackageLabel.trim().toUpperCase()} `
             : isFardo
               ? 'FARDO COM '
-              : 'CAIXA COM ';
-          bLabelLayer.text.text = labelText;
+              : 'CAIXA COM '
+          : null;
+        const textChanged = Boolean(
+          nextLabelText && normalizeLabelCompare(bLabelLayer.text.text) !== normalizeLabelCompare(nextLabelText)
+        );
+        if (textChanged && nextLabelText) {
+          bLabelLayer.text.text = nextLabelText;
         }
         const healed = healNativeBoxBlackLayer(bLabelLayer, true);
         const adjChanged = applyBoxAdjustment(
@@ -2989,7 +3025,8 @@ function scaleAndCenterPriceLayer(
           payload.roles.boxLabelLayerId,
           VIRTUAL_BOX_LAYER_IDS.boxLabel
         );
-        if (hasLabelOverride || adjChanged || healed) {
+        if (textChanged || adjChanged || healed) {
+          hideStackedDuplicateTextLayers(bLabelLayer, /caixa\s+com|fardo\s+com/i);
           syncTextLayerStyleRuns(bLabelLayer, bLabelLayer.text.text);
           renderTextLayerToBitmap(bLabelLayer, bLabelLayer.text.text, psd.width, psd.height);
           updatedAnyText = true;

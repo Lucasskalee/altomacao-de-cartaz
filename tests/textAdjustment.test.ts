@@ -1125,12 +1125,38 @@ test('18. PSD nativo de loja (Corona/Eisenbahn/Petra): não esmaga dígito únic
   assert.equal(Math.round(boxWholeFc.m), Math.round(unitFc.m));
   assert.equal(Math.round(boxWholeFc.y), Math.round(unitFc.y));
 
-  // 3. CAIXA COM nativo do Photoshop não tem sy alterado (mantém 1.68 alinhado com cópia 3)
+  // 3. CAIXA COM nativo do Photoshop não tem sy alterado e quando texto não muda mantém bounds originais (não sobrescreve bitmap nativo)
   const lbl2 = reloaded.children![4];
   const lbl3 = reloaded.children![5];
   assert.ok(
     Math.abs(lbl2.text!.transform![3] - lbl3.text!.transform![3]) < 0.01,
     `CAIXA COM cópia 2 (${lbl2.text!.transform![3]}) deve continuar alinhada com cópia 3 (${lbl3.text!.transform![3]})`
   );
+
+  // 4. Quando o rótulo/quantidade realmente muda (ex.: CAIXA COM -> FARDO COM), oculta cópia empilhada atrás para evitar efeito fantasma
+  const resFardo = await exportDerivedPsdDirect({
+    sourcePsdBuffer: buf,
+    outputPsdPath: 'C:/fake/corona-fardo.psd',
+    allowSamePath: true,
+    whole: '5',
+    fraction: '99',
+    hasBoxPrice: true,
+    boxPackageType: 'fardo',
+    boxQuantity: 8,
+    boxUnitLabel: 'UND.',
+    boxWhole: '47',
+    boxFraction: '92',
+    roles: {
+      wholeLayerId: '0',
+      fractionLayerId: '1',
+      boxWholeLayerId: '2',
+      boxFractionLayerId: '3',
+      boxLabelLayerId: '4',
+    },
+  });
+  assert.equal(resFardo.ok, true);
+  const reloadedFardo = readPsd(Buffer.from(resFardo.bytes!), { useImageData: true });
+  assert.equal(reloadedFardo.children![4].text!.text.trim(), 'FARDO COM');
+  assert.equal(Boolean(reloadedFardo.children![5].hidden), true, 'Cópia empilhada CAIXA COM cópia 3 deve ser ocultada quando CAIXA COM muda para FARDO COM');
 });
 
