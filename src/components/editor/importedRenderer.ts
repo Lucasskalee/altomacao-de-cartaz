@@ -1,8 +1,19 @@
 import type { ImportedArtwork, ImportedBoxRole, ImportedPricePart, ImportedRole, PartAdjustment } from '../../features/cartazes/types';
 import { computeTextLayoutAdjustment, type TextLayoutAdjustment } from '../../features/psd/textAdjustment';
 import type { PreparedPosterRenderPlan } from './posterRenderPlan';
+import {
+  boxWholeHorizontalCompression,
+  computeBoxWholeFit,
+  computeHorizontalScale,
+  computeInjectedBoxWholeFontPx,
+  computeSafePriceFactor,
+  computeWholePriceLimits,
+  MIN_SAFE_HORIZONTAL_SCALE,
+} from '../../features/scantech/priceLayout';
 
-export const MIN_SAFE_HORIZONTAL_SCALE = 0.35;
+// Piso único de compressão horizontal — definido em priceLayout.ts e usado
+// também pela exportação PSD (directExport). Não duplicar o valor aqui.
+export { MIN_SAFE_HORIZONTAL_SCALE };
 
 export function resolveFontFamily(psdFont?: string, fallback = 'sans-serif'): string {
   if (!psdFont) return fallback;
@@ -498,11 +509,15 @@ export function buildDynamicBoxParts(
   const qtyFontStr = `900 ${qtyFontSize}px Impact, "Arial Black", sans-serif`;
   const qtyW = measureBoxTextWidth(qtyText, qtyFontStr, qtyFontSize, 0.46, measureCtx);
 
-  const wholeFontSize = Math.round(canvasH * 0.145);
+  const wholeFontSize = computeInjectedBoxWholeFontPx(canvasW, canvasH);
   const priceStartX = Math.round(canvasW * 0.44);
   const wholeBaselineY = lineY + Math.round(canvasH * 0.155);
   const wholeFontStr = `700 ${wholeFontSize}px Zullia, sans-serif`;
-  const wholeW = measureBoxTextWidth(whole, wholeFontStr, wholeFontSize, 0.54, measureCtx);
+  // Mesma compressão horizontal do template oficial de exportação: 3 dígitos
+  // usam 0,76 e 4+ dígitos 0,66 — sem ela a prévia desenhava o inteiro da
+  // caixa ~24% mais largo que o PSD exportado.
+  const wholeHComp = boxWholeHorizontalCompression(whole.length);
+  const wholeW = measureBoxTextWidth(whole, wholeFontStr, wholeFontSize, 0.54, measureCtx) * wholeHComp;
 
   const fracX = priceStartX + wholeW + Math.round(canvasW * 0.015);
   const fracFontSize = Math.round(canvasH * 0.075);
@@ -1936,18 +1951,26 @@ export function computeWholePriceAdjustment(
   }
 
   const b = wholePart.bounds;
-  const obstacleLefts: number[] = [];
-  if (decimalPart && decimalPart.bounds.left > b.left + 40) obstacleLefts.push(decimalPart.bounds.left);
-  if (fractionPart && fractionPart.bounds.left > b.left + 40) obstacleLefts.push(fractionPart.bounds.left);
-  if (rulePart && rulePart.bounds.left > b.left + 40) obstacleLefts.push(rulePart.bounds.left);
-
-  const minObstacleLeft = obstacleLefts.length > 0 ? Math.min(...obstacleLefts) : null;
-  const safeRightLimit =
-    minObstacleLeft !== null
-      ? Math.min(minObstacleLeft - 18, Math.max(b.right, minObstacleLeft - 24))
-      : Math.max(b.right, 555);
-  const safeLeftLimit = Math.min(42, Math.max(16, Math.round(b.left * 0.5)));
-  const availableWidth = Math.max(120, safeRightLimit - safeLeftLimit);
+  // Limites horizontais partilhados com a exportação PSD
+  // (priceLayout.computeWholePriceLimits): a esquerda do obstáculo vem da
+  // matriz transform, nunca do bounds inflado — antes a prévia usava
+  // bounds.left dos centavos e comprimia onde a exportação não comprimia.
+  const toObstacle = (part?: ImportedPricePart) =>
+    part
+      ? {
+          text: (part.originalText ?? '').trim() || '99',
+          fontSize: part.fontSize ?? 50,
+          transform: part.transform ?? null,
+          boundsLeft: part.bounds.left,
+        }
+      : null;
+  const { safeLeftLimit, safeRightLimit, availableWidth } = computeWholePriceLimits({
+    wholeLeft: b.left,
+    wholeRight: b.right,
+    obstacles: [toObstacle(decimalPart), toObstacle(fractionPart), toObstacle(rulePart)].filter(
+      (o): o is NonNullable<typeof o> => o !== null
+    ),
+  });
 
   let originalRotDeg = 0;
   let originalSkewDeg = 0;
@@ -3059,17 +3082,28 @@ function drawBoxPriceSection(
     context.restore();
   };
 
-  // Preço Inteiro da Caixa com sombra projetada e cor oficial do modelo (ex: 46 ou 83)
-  const wholeFontSize = Math.round(canvasH * 0.145);
+  // Preço Inteiro da Caixa com sombra projetada e cor oficial do modelo (ex: 46 ou 83).
+  // Fonte idêntica à da exportação PSD (priceLayout.computeInjectedBoxWholeFontPx):
+  // antes a prévia usava canvasH * 0,145, ~17% menor que o template oficial.
+  const wholeFontSize = computeInjectedBoxWholeFontPx(canvasW, canvasH);
   const priceStartX = Math.round(canvasW * 0.44);
   const wholeBaselineY = lineY + Math.round(canvasH * 0.155);
   const wholeFontStr = `700 ${wholeFontSize}px Zullia, sans-serif`;
   const boxWholeStroke = unitStrokeSize > 0 ? Math.max(1, unitStrokeSize * 0.6) : 0;
+  // Mesma compressão horizontal do template oficial de exportação.
+  const wholeHComp = boxWholeHorizontalCompression(whole.length);
 
   const boxWholePart = byRole.get('boxWhole');
   if (!boxWholePart?.hidden) {
     context.save();
     applyPartAdjustmentTransform(context, boxWholePart);
+    // Comprime horizontalmente em torno da âncora do preço, como a exportação
+    // faz na matriz transform (sem tocar na escala vertical).
+    if (wholeHComp !== 1) {
+      context.translate(priceStartX, wholeBaselineY);
+      context.scale(wholeHComp, 1);
+      context.translate(-priceStartX, -wholeBaselineY);
+    }
     drawShadowedBoxText(
       whole,
       priceStartX,
@@ -3087,7 +3121,7 @@ function drawBoxPriceSection(
   context.save();
   context.font = wholeFontStr;
   const wholeMetrics = context.measureText(whole);
-  const fracX = priceStartX + wholeMetrics.width + Math.round(canvasW * 0.015);
+  const fracX = priceStartX + wholeMetrics.width * wholeHComp + Math.round(canvasW * 0.015);
   const fracFontSize = Math.round(canvasH * 0.075);
   const fracBaselineY = lineY + Math.round(canvasH * 0.0872);
   const fracFontStr = `700 ${fracFontSize}px Zullia, sans-serif`;
@@ -3240,13 +3274,16 @@ export function computeSafePriceFontSize(
     titlePart && titlePart.bounds.top < priceBlockTop - 10 ? titlePart.bounds.bottom : 0;
   const maxObstacleBottom = Math.max(compBottom, titleBottom, maxLayerBottom);
 
-  if (maxObstacleBottom > 0 && part.bounds.top < maxObstacleBottom + 16) {
-    const availableH = Math.max(60, part.bounds.bottom - (maxObstacleBottom + 16));
-    const currentH = Math.max(1, part.bounds.bottom - part.bounds.top);
-    if (availableH < currentH) {
-      const factor = Math.max(0.55, availableH / currentH);
-      return Number((baseFontSize * factor).toFixed(2));
-    }
+  // Núcleo partilhado com a exportação PSD (priceLayout.computeSafePriceFactor):
+  // a exportação aplica o MESMO fator na matriz transform, para a prévia não
+  // mostrar o preço menor que o PSD.
+  const factor = computeSafePriceFactor({
+    boundsTop: part.bounds.top,
+    boundsBottom: part.bounds.bottom,
+    obstacleBottom: maxObstacleBottom,
+  });
+  if (factor < 1) {
+    return Number((baseFontSize * factor).toFixed(2));
   }
 
   return baseFontSize;
@@ -3529,14 +3566,12 @@ function drawPart(
             : ',';
   const resolvedFont = resolveFontFamily(part.fontFamily, 'Zullia, sans-serif');
 
-  // Mantém estritamente o tamanho nativo do PSD para evitar qualquer sobreposição vertical com categorias/sabores
+  // O tamanho da fonte é o nativo do PSD (part.fontSize × transform), sem
+  // trava exclusiva da prévia: a exportação PSD não tem essa trava, então
+  // cortá-la aqui fazia a prévia mostrar o preço menor que o Photoshop.
+  // A proteção contra subir sobre título/complemento continua em
+  // computeSafePriceFontSize, cujo fator a exportação também aplica.
   let localFontSize = part.fontSize || height * 1.14;
-  if (part.transform && part.fontSize) {
-    const scaleY = Math.hypot(part.transform[2], part.transform[3]);
-    if (part.role !== 'decimal' && part.role !== 'boxDecimal' && scaleY > 0.01 && part.fontSize * scaleY > height * 1.6) {
-      localFontSize = (height * 1.14) / scaleY;
-    }
-  }
 
   // Trava de segurança: impede que números subam sobre sabor (complement), título ou linha divisória superior,
   // ignorando camadas laterais do próprio preço (centavos, traço, vírgula e peso/unidade)
@@ -3570,14 +3605,19 @@ function drawPart(
       const measuredLocal = Math.max(1, context.measureText(value).width);
       const origLocal = Math.max(1, context.measureText(part.originalText || '00').width);
       const scaleX = Math.hypot(a, bm);
-      const unscaledPxWidth = measuredLocal * scaleX;
       const boxQtyPart = artwork?.boxParts?.find(p => p.role === 'boxQuantity');
       const boxFracPart = artwork?.boxParts?.find(p => p.role === 'boxFraction');
       const safeLeft = boxQtyPart ? Math.max(b.left - 30, boxQtyPart.bounds.right + 12) : Math.max(40, b.left - 30);
       const safeRight = boxFracPart ? Math.min(b.right + 12, boxFracPart.bounds.left - 8) : b.right + 12;
       const availBoxW = Math.max(b.right - b.left, safeRight - safeLeft);
-      const hScale = unscaledPxWidth > availBoxW ? Math.max(0.45, availBoxW / unscaledPxWidth) : 1.0;
-      const deltaU = (origLocal - measuredLocal * hScale) / 2;
+      // Mesma fórmula da exportação PSD (priceLayout.computeBoxWholeFit):
+      // sem ela, a prévia comprimia o 107 para caber e a exportação não.
+      const { hScale, deltaU } = computeBoxWholeFit({
+        measuredLocal,
+        origLocal,
+        scaleX,
+        availBoxW,
+      });
       const targetTx = e + deltaU * a;
       const finalTransform: [number, number, number, number, number, number] = [
         a * hScale,
@@ -3609,11 +3649,10 @@ function drawPart(
       const scaleX = Math.hypot(a, bm);
       const unscaledPxWidth = measuredLocal * scaleX;
 
-      // Mantém a escala natural 1.0; só comprime se exceder o limite seguro da página
+      // Mantém a escala natural 1.0; só comprime se exceder o limite seguro da página.
+      // Mesma fórmula da exportação PSD (priceLayout.computeHorizontalScale).
       const available = wholeAdjustment.availableWidth;
-      const hScale = unscaledPxWidth > available
-        ? Math.max(MIN_SAFE_HORIZONTAL_SCALE, available / unscaledPxWidth)
-        : 1.0;
+      const hScale = computeHorizontalScale(unscaledPxWidth, available);
 
       // Alinhamento à direita preservando a proximidade da vírgula e centavos
       const deltaU = (origLocal - measuredLocal * hScale) / 2;
@@ -3651,7 +3690,7 @@ function drawPart(
   if (part.role === 'whole') {
     const available = wholeAdjustment.availableWidth;
     const measured = Math.max(1, context.measureText(value).width);
-    const hScale = measured > available ? Math.max(MIN_SAFE_HORIZONTAL_SCALE, available / measured) : 1;
+    const hScale = computeHorizontalScale(measured, available);
     const targetRight = Math.min(wholeAdjustment.safeRightLimit, b.right);
 
     if (effectiveShadow && (effectiveShadow.dx !== 0 || effectiveShadow.dy !== 0)) {

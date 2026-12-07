@@ -20,6 +20,15 @@ import {
   VIRTUAL_BOX_LAYER_IDS,
 } from '../../components/editor/importedRenderer';
 import { OFFICIAL_BOX_LAYERS, BOX_TEMPLATE_CANVAS, OFFICIAL_UN_LAYER_META, OFFICIAL_UN_LAYER_DEFLATED_BASE64 } from './boxModelTemplate';
+import {
+  boxWholeHorizontalCompression,
+  computeBoxWholeFit,
+  computeHorizontalScale,
+  computeSafePriceFactor,
+  computeWholePriceLimits,
+  estimateZulliaWidth,
+  type WholePriceObstacle,
+} from './priceLayout';
 
 let canvasReady = false;
 export function ensureCanvasInitialized(): void {
@@ -161,7 +170,8 @@ export function computeAdjustedWholeTransform(
   wholeLayer: Layer,
   newWhole: string,
   fractionLayer?: Layer | null,
-  canvasWidth = 1179
+  canvasWidth = 1179,
+  extraObstacleLayers?: Array<Layer | null | undefined>
 ): {
   transform: [number, number, number, number, number, number];
   horizontalScale: number;
@@ -177,6 +187,7 @@ export function computeAdjustedWholeTransform(
     : 50;
 
   // Medição no espaço do transform usando canvas se disponível, com fallback para métricas Zullia
+  // (estimador partilhado com a prévia em priceLayout.ts).
   let origLocal = 0;
   let measuredLocal = 0;
 
@@ -188,20 +199,6 @@ export function computeAdjustedWholeTransform(
     measuredLocal = ctx.measureText(value).width;
   }
 
-  const estimateZulliaWidth = (text: string, fs = fontSize) => {
-    let units = 0;
-    for (const ch of text) {
-      if (ch === '1') units += 0.36;
-      else if (ch === '0') units += 0.58;
-      else if (ch === '2' || ch === '3' || ch === '5') units += 0.54;
-      else if (ch === '4' || ch === '6' || ch === '9') units += 0.56;
-      else if (ch === '7') units += 0.48;
-      else if (ch === '8') units += 0.55;
-      else units += 0.54;
-    }
-    return units * fs;
-  };
-
   if (origLocal <= 0 || isNaN(origLocal) || origLocal === origText.length * 10) {
     origLocal = estimateZulliaWidth(origText, fontSize);
   }
@@ -210,38 +207,40 @@ export function computeAdjustedWholeTransform(
   }
 
   const scaleX = Math.hypot(a, bm);
-  const origPxWidth = origLocal * scaleX;
   const unscaledPxWidth = measuredLocal * scaleX;
 
-  // Calcula o limite real dos centavos a partir da matriz transform (nunca do layer.left inflado por padding de bitmap!)
-  let obstacleLeft = canvasWidth * 0.52;
-  if (fractionLayer?.text?.transform && fractionLayer.text.transform.length === 6) {
-    const [fa, fb, , , ftx] = fractionLayer.text.transform;
-    const fSx = Math.hypot(fa, fb);
-    const fFs = typeof fractionLayer.text.style?.fontSize === 'number' && fractionLayer.text.style.fontSize > 0
-      ? fractionLayer.text.style.fontSize
-      : 50;
-    const fTxt = (fractionLayer.text.text || '99').trim() || '99';
-    const fHalfW = (estimateZulliaWidth(fTxt, fFs) * fSx) / 2;
-    const realFracLeft = ftx - fHalfW;
-    if (Number.isFinite(realFracLeft) && realFracLeft > canvasWidth * 0.38) {
-      obstacleLeft = realFracLeft;
-    }
-  } else if (typeof fractionLayer?.left === 'number' && fractionLayer.left > canvasWidth * 0.38) {
-    obstacleLeft = fractionLayer.left;
-  }
+  // Limites horizontais partilhados com a prévia
+  // (priceLayout.computeWholePriceLimits): a esquerda do obstáculo vem da
+  // matriz transform, nunca do layer.left inflado por padding de bitmap.
+  // Antes a exportação usava max(34% do canvas, vão), o que deixava passar
+  // texto largo sem comprimir — a prévia comprimia.
+  const toObstacle = (layer?: Layer | null): WholePriceObstacle | null => {
+    if (!layer?.text) return null;
+    return {
+      text: (layer.text.text || '99').trim() || '99',
+      fontSize:
+        typeof layer.text.style?.fontSize === 'number' && layer.text.style.fontSize > 0
+          ? layer.text.style.fontSize
+          : 50,
+      transform:
+        layer.text.transform && layer.text.transform.length === 6
+          ? (layer.text.transform as [number, number, number, number, number, number])
+          : null,
+      boundsLeft: typeof layer.left === 'number' ? layer.left : canvasWidth * 0.52,
+    };
+  };
+  const { availableWidth } = computeWholePriceLimits({
+    wholeLeft: typeof wholeLayer.left === 'number' ? wholeLayer.left : 0,
+    wholeRight: typeof wholeLayer.right === 'number' ? wholeLayer.right : canvasWidth,
+    obstacles: [toObstacle(fractionLayer), ...(extraObstacleLayers ?? []).map(toObstacle)].filter(
+      (o): o is WholePriceObstacle => o !== null
+    ),
+  });
 
-  const safeRightLimit = Math.max(canvasWidth * 0.38, obstacleLeft - 18);
-  const safeLeftLimit = 32;
-  const availableWidth = Math.max(origPxWidth, canvasWidth * 0.34, safeRightLimit - safeLeftLimit);
-
-  // Nunca comprime horizontalmente um inteiro com mesma quantidade (ou menos) de dígitos (ex.: "4" -> "5", "2" -> "2")
-  const sameOrFewerDigits = value.length <= origText.length && measuredLocal <= origLocal * 1.15;
-  const hScale = sameOrFewerDigits
-    ? 1.0
-    : unscaledPxWidth > availableWidth
-      ? Math.max(0.48, availableWidth / unscaledPxWidth)
-      : 1.0;
+  // Mesma fórmula da prévia (priceLayout.computeHorizontalScale, piso 0,35).
+  // Antes o piso da exportação era 0,48 e havia uma guarda de "mesmo ou
+  // menos dígitos" que a prévia não tem — os dois lados divergiam.
+  const hScale = computeHorizontalScale(unscaledPxWidth, availableWidth);
 
   // Alinhamento à direita preservando a proximidade da vírgula
   const deltaU = (origLocal - measuredLocal * hScale) / 2;
@@ -1894,27 +1893,68 @@ export async function exportDerivedPsdDirect(
     layer: Layer | null,
     layerId?: string,
     isAutoAdjustedWhole = false,
-    multilineShiftY = 0
+    multilineShiftY = 0,
+    // Transform de referência já com o ajuste automático (fit) aplicado: o
+    // ajuste manual do editor deve multiplicar esse transform, não o original
+    // — sem isso o re-base descartaria o hScale do fit e a exportação sairia
+    // maior que a prévia.
+    rebaseOrigTransform?: [number, number, number, number, number, number]
   ) => {
     if (!layer || !layerId) return false;
     const spec = layerAdjustments[layerId];
     if (!spec) return false;
     appliedAdjustmentLayerIds.add(layerId);
+    const baseOrigTransform = rebaseOrigTransform ?? spec.origTransform;
     const effectiveSpec: PsdLayerAdjustmentSpec =
-      multilineShiftY !== 0 && Array.isArray(spec.origTransform) && spec.origTransform.length === 6
+      multilineShiftY !== 0 && Array.isArray(baseOrigTransform) && baseOrigTransform.length === 6
         ? {
             ...spec,
             origTransform: [
-              spec.origTransform[0],
-              spec.origTransform[1],
-              spec.origTransform[2],
-              spec.origTransform[3],
-              spec.origTransform[4],
-              spec.origTransform[5] + multilineShiftY,
+              baseOrigTransform[0],
+              baseOrigTransform[1],
+              baseOrigTransform[2],
+              baseOrigTransform[3],
+              baseOrigTransform[4],
+              baseOrigTransform[5] + multilineShiftY,
             ],
           }
-        : spec;
+        : rebaseOrigTransform
+          ? { ...spec, origTransform: rebaseOrigTransform }
+          : spec;
     return applyPartAdjustmentToPsdLayer(layer, effectiveSpec, isAutoAdjustedWhole);
+  };
+
+  // Espelho da trava de segurança da prévia (computeSafePriceFontSize):
+  // quando o bloco de preço começa antes do título/complemento terminar, a
+  // prévia encolhe o fontSize pelo mesmo fator — aqui o fator vai na matriz
+  // transform (o tamanho efetivo no Photoshop é fontSize × transform;
+  // aplicar nos dois seria escala²). Sem isso, a prévia mostrava o preço
+  // menor que o PSD exportado. A prévia também considera outras camadas
+  // superiores; aqui só título/complemento (gap conhecido, ver relatório).
+  const applySafePriceFactorIfAny = (layer: Layer | null): void => {
+    if (!layer?.text?.transform || layer.text.transform.length !== 6) return;
+    const titleLayer = payload.roles.titleLayerId
+      ? resolveLayerByPath(psd, payload.roles.titleLayerId)
+      : null;
+    const compLayer = payload.roles.complementLayerId
+      ? resolveLayerByPath(psd, payload.roles.complementLayerId)
+      : null;
+    const obstacleBottom = Math.max(
+      titleLayer && typeof titleLayer.bottom === 'number' ? titleLayer.bottom : 0,
+      compLayer && typeof compLayer.bottom === 'number' ? compLayer.bottom : 0
+    );
+    const factor = computeSafePriceFactor({
+      boundsTop: typeof layer.top === 'number' ? layer.top : 0,
+      boundsBottom: typeof layer.bottom === 'number' ? layer.bottom : 0,
+      obstacleBottom,
+    });
+    if (factor < 1) {
+      const t = layer.text.transform;
+      t[0] *= factor;
+      t[1] *= factor;
+      t[2] *= factor;
+      t[3] *= factor;
+    }
   };
 
   if (payload.roles.wholeLayerId) {
@@ -1924,7 +1964,19 @@ export async function exportDerivedPsdDirect(
         ? resolveLayerByPath(psd, payload.roles.fractionLayerId)
         : null;
       resolvedFractionLayer = fractionLayer;
-      const adj = computeAdjustedWholeTransform(resolvedWholeLayer, payload.whole, fractionLayer, psd.width);
+      const decimalLayer = payload.roles.decimalLayerId
+        ? resolveLayerByPath(psd, payload.roles.decimalLayerId)
+        : null;
+      const fractionRuleLayer = payload.roles.fractionRuleLayerId
+        ? resolveLayerByPath(psd, payload.roles.fractionRuleLayerId)
+        : null;
+      const adj = computeAdjustedWholeTransform(
+        resolvedWholeLayer,
+        payload.whole,
+        fractionLayer,
+        psd.width,
+        [decimalLayer, fractionRuleLayer]
+      );
       if (adj) {
         // adj.transform já aplica adj.horizontalScale em [a, bm]; NÃO duplicar em style.horizontalScale (evita hScale²)!
         resolvedWholeLayer.text.transform = adj.transform;
@@ -1939,7 +1991,17 @@ export async function exportDerivedPsdDirect(
       }
       resolvedWholeLayer.text.text = payload.whole.trim();
       syncTextLayerStyleRuns(resolvedWholeLayer, resolvedWholeLayer.text.text);
-      applySavedAdjustmentIfAny(resolvedWholeLayer, payload.roles.wholeLayerId, Boolean(adj));
+      // O ajuste manual é aplicado sobre o transform já ajustado (fit): sem
+      // o re-base, ele descartaria o hScale e a exportação sairia maior que
+      // a prévia quando o usuário aumenta o tamanho no editor.
+      applySavedAdjustmentIfAny(
+        resolvedWholeLayer,
+        payload.roles.wholeLayerId,
+        Boolean(adj),
+        0,
+        adj ? [...adj.transform] : undefined
+      );
+      applySafePriceFactorIfAny(resolvedWholeLayer);
       renderTextLayerToBitmap(resolvedWholeLayer, payload.whole, psd.width, psd.height);
       updatedAnyText = true;
     }
@@ -1951,6 +2013,7 @@ export async function exportDerivedPsdDirect(
     if (fractionLayer && fractionLayer.text) {
       fractionLayer.text.text = payload.fraction.trim();
       applySavedAdjustmentIfAny(fractionLayer, payload.roles.fractionLayerId);
+      applySafePriceFactorIfAny(fractionLayer);
       renderTextLayerToBitmap(fractionLayer, payload.fraction, psd.width, psd.height);
       updatedAnyText = true;
     }
@@ -2605,7 +2668,9 @@ function scaleAndCenterPriceLayer(
             // Para valores de caixa com 3 dígitos (ex: R$ 131,88), comprime horizontalmente
             // apenas 1x na matriz transform (sem duplicar em style.horizontalScale!)
             if (bWhole.length >= 3 && cloned.text.transform) {
-              const hComp = bWhole.length === 3 ? 0.76 : 0.66;
+              // Mesma compressão do template oficial usada pela prévia
+              // (priceLayout.boxWholeHorizontalCompression).
+              const hComp = boxWholeHorizontalCompression(bWhole.length);
               cloned.text.transform[0] *= hComp;
               if (cloned.text.style) cloned.text.style.horizontalScale = 1;
               if (cloned.text.styleRuns) {
@@ -2726,12 +2791,22 @@ function scaleAndCenterPriceLayer(
       const applyBoxAdjustment = (
         layer: Layer | null | undefined,
         nativeLayerId: string | undefined,
-        virtualLayerId: string
+        virtualLayerId: string,
+        // Transform de referência já com o ajuste automático (fit) aplicado —
+        // o ajuste manual deve multiplicá-lo, não o original (ver
+        // applySavedAdjustmentIfAny).
+        rebaseOrigTransform?: [number, number, number, number, number, number]
       ): boolean => {
         if (!layer) return false;
         if (nativeLayerId && layerAdjustments[nativeLayerId] && !appliedAdjustmentLayerIds.has(nativeLayerId)) {
           appliedAdjustmentLayerIds.add(nativeLayerId);
-          return applyPartAdjustmentToPsdLayer(layer, layerAdjustments[nativeLayerId], false);
+          return applyPartAdjustmentToPsdLayer(
+            layer,
+            rebaseOrigTransform
+              ? { ...layerAdjustments[nativeLayerId], origTransform: rebaseOrigTransform }
+              : layerAdjustments[nativeLayerId],
+            false
+          );
         }
         if (layerAdjustments[virtualLayerId] && !appliedAdjustmentLayerIds.has(virtualLayerId)) {
           appliedAdjustmentLayerIds.add(virtualLayerId);
@@ -2944,16 +3019,73 @@ function scaleAndCenterPriceLayer(
       let boxPriceTextChanged = false;
       if (bWholeLayer && bWholeLayer.text) {
         const nextWhole = payload.boxWhole ? payload.boxWhole.trim() : null;
+        const originalBoxWholeText = bWholeLayer.text.text || '';
         const textChanged = Boolean(nextWhole && normalizeLabelCompare(bWholeLayer.text.text) !== normalizeLabelCompare(nextWhole));
         if (textChanged) boxPriceTextChanged = true;
         if (textChanged && nextWhole) {
           bWholeLayer.text.text = nextWhole;
         }
         const healed = healNativeBoxPriceLayer(bWholeLayer);
+        // Ajuste de largura do inteiro da caixa — espelho exato da prévia
+        // (drawPart, ramo boxWhole / priceLayout.computeBoxWholeFit). Antes
+        // a exportação substituía o texto mantendo o transform, sem nenhum
+        // ajuste de largura: ao aumentar o tamanho no editor, o 107,40
+        // estourava sobre "CAIXA COM 12 UND." enquanto a prévia o comprimia.
+        // O fit roda ANTES do ajuste manual (como na prévia, que ajusta e
+        // depois escala o contexto): o ajuste manual é aplicado sobre o
+        // transform já ajustado, via re-base — sem isso ele descartaria o fit.
+        if (bWholeLayer.text.transform && bWholeLayer.text.transform.length === 6) {
+          const t = bWholeLayer.text.transform;
+          const fontSize = typeof bWholeLayer.text.style?.fontSize === 'number' && bWholeLayer.text.style.fontSize > 0
+            ? bWholeLayer.text.style.fontSize
+            : 50;
+          let measuredLocal = 0;
+          let origLocal = 0;
+          const fitCanvas = createLayerCanvas(10, 10);
+          const fitCtx = fitCanvas?.getContext?.('2d');
+          if (fitCtx && typeof fitCtx.measureText === 'function') {
+            fitCtx.font = `400 ${fontSize}px "Zullia", sans-serif`;
+            measuredLocal = fitCtx.measureText(bWholeLayer.text.text).width;
+            origLocal = fitCtx.measureText(originalBoxWholeText).width;
+          }
+          if (!(measuredLocal > 0) || measuredLocal === bWholeLayer.text.text.length * 10) {
+            measuredLocal = estimateZulliaWidth(bWholeLayer.text.text, fontSize);
+          }
+          if (!(origLocal > 0) || origLocal === originalBoxWholeText.length * 10) {
+            origLocal = estimateZulliaWidth(originalBoxWholeText, fontSize);
+          }
+          const scaleX = Math.hypot(t[0], t[1]);
+          const earlyQtyLayer = resolveLayerByPath(psd, payload.roles.boxQtyLayerId)
+            ?? findFirstTextLayerMatching(psd, /^\d+\s*(?:UND|UN|CX|PCT)\.?\s*$/i);
+          const bLeft = typeof bWholeLayer.left === 'number' ? bWholeLayer.left : 0;
+          const bRight = typeof bWholeLayer.right === 'number' ? bWholeLayer.right : bLeft;
+          // PSDs sintéticos sem bitmap têm bounds degenerados (right == left):
+          // nesse caso deriva a largura original do transform, em vez de
+          // esmagar o preço no piso 0,45. PSDs reais do Photoshop têm bounds.
+          const boxOrigW = bRight > bLeft ? bRight - bLeft : origLocal * scaleX;
+          const safeLeft = earlyQtyLayer && typeof earlyQtyLayer.right === 'number'
+            ? Math.max(bLeft - 30, earlyQtyLayer.right + 12)
+            : Math.max(40, bLeft - 30);
+          const safeRight = bFracLayer && typeof bFracLayer.left === 'number'
+            ? Math.min(bRight + 12, bFracLayer.left - 8)
+            : bRight + 12;
+          const availBoxW = Math.max(boxOrigW, safeRight - safeLeft);
+          const { hScale, deltaU } = computeBoxWholeFit({ measuredLocal, origLocal, scaleX, availBoxW });
+          if (hScale !== 1) {
+            // Recentra com o `a` original, igual à prévia (targetTx = e + deltaU * a).
+            const origA = t[0];
+            t[0] *= hScale;
+            t[1] *= hScale;
+            t[4] += deltaU * origA;
+          }
+        }
         const adjChanged = applyBoxAdjustment(
           bWholeLayer,
           payload.roles.boxWholeLayerId,
-          VIRTUAL_BOX_LAYER_IDS.boxWhole
+          VIRTUAL_BOX_LAYER_IDS.boxWhole,
+          bWholeLayer.text.transform && bWholeLayer.text.transform.length === 6
+            ? ([...bWholeLayer.text.transform] as [number, number, number, number, number, number])
+            : undefined
         );
         if (textChanged || adjChanged || healed) {
           syncTextLayerStyleRuns(bWholeLayer, bWholeLayer.text.text);

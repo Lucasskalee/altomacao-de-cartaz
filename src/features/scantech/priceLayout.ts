@@ -1,0 +1,175 @@
+/**
+ * priceLayout.ts — fórmulas ÚNICAS de layout de preço, partilhadas pela
+ * pré-visualização do editor (importedRenderer) e pela exportação PSD
+ * (directExport).
+ *
+ * Motivo: o editor e a exportação calculavam o tamanho do preço com fórmulas
+ * diferentes (pisos de compressão 0,35 vs 0,48, trava de fonte só na prévia,
+ * ajuste de largura da caixa só na prévia, fonte da caixa injetada fixa na
+ * prévia vs template oficial na exportação). Resultado: o que o editor
+ * mostrava não era o que o Photoshop abria — ao aumentar o tamanho no
+ * editor, o PSD saía gigante/cortado (8,95) e o preço da caixa invadia o
+ * "CAIXA COM 12 UND." (107,40).
+ *
+ * Regra deste módulo: qualquer fator de escala/compressão aplicado num lado
+ * deve ser aplicado (ou espelhado) no outro, usando estas funções. Módulo
+ * puro — sem canvas, DOM ou imports de renderer/export para não criar ciclo.
+ */
+
+/** Piso único de compressão horizontal do inteiro unitário (prévia e exportação). */
+export const MIN_SAFE_HORIZONTAL_SCALE = 0.35;
+
+/** Piso único de compressão horizontal do inteiro da caixa (prévia e exportação). */
+export const BOX_WHOLE_MIN_HORIZONTAL_SCALE = 0.45;
+
+/** Piso único da trava vertical de segurança (fator mínimo de encolhimento). */
+export const SAFE_PRICE_MIN_FACTOR = 0.55;
+
+/** Canvas do template oficial de caixa (modelo_de_caixa.psd). */
+export const BOX_TEMPLATE_CANVAS = { width: 886, height: 1240 };
+
+/**
+ * Escala vertical (sy) da camada "46" do template oficial de caixa:
+ * transform [3.0076, 0.0229, 0.6221, 4.1506] -> hypot(0.6221, 4.1506).
+ * A fonte exportada da caixa injetada é 50 * sy * uniformTextScale.
+ */
+export const BOX_WHOLE_TEMPLATE_SY = Math.hypot(0.6221204405603605, 4.150557518643443);
+
+/** Largura em unidades de fonte por dígito (métrica Zullia aproximada). */
+export function estimateZulliaWidth(text: string, fontSize = 50): number {
+  let units = 0;
+  for (const ch of text) {
+    if (ch === '1') units += 0.36;
+    else if (ch === '0') units += 0.58;
+    else if (ch === '2' || ch === '3' || ch === '5') units += 0.54;
+    else if (ch === '4' || ch === '6' || ch === '9') units += 0.56;
+    else if (ch === '7') units += 0.48;
+    else if (ch === '8') units += 0.55;
+    else units += 0.54;
+  }
+  return units * fontSize;
+}
+
+/**
+ * Compressão horizontal única do inteiro (unitário e caixa seguem a mesma
+ * regra; só o piso muda). Nunca amplia: retorna 1 quando cabe.
+ */
+export function computeHorizontalScale(
+  unscaledPxWidth: number,
+  availableWidth: number,
+  minScale: number = MIN_SAFE_HORIZONTAL_SCALE
+): number {
+  if (!(unscaledPxWidth > availableWidth)) return 1;
+  return Math.max(minScale, availableWidth / unscaledPxWidth);
+}
+
+/**
+ * Ajuste de largura do inteiro da caixa — espelho exato do ramo `boxWhole`
+ * da prévia. Retorna o hScale e o deslocamento em unidades locais (deltaU)
+ * para recentralizar o texto entre a quantidade e os centavos.
+ */
+export function computeBoxWholeFit(args: {
+  measuredLocal: number;
+  origLocal: number;
+  scaleX: number;
+  availBoxW: number;
+}): { hScale: number; deltaU: number } {
+  const unscaledPxWidth = args.measuredLocal * args.scaleX;
+  const hScale = computeHorizontalScale(unscaledPxWidth, args.availBoxW, BOX_WHOLE_MIN_HORIZONTAL_SCALE);
+  const deltaU = (args.origLocal - args.measuredLocal * hScale) / 2;
+  return { hScale, deltaU };
+}
+
+/**
+ * Compressão horizontal da caixa injetada (template oficial): 3 dígitos
+ * usam 0,76 e 4+ dígitos 0,66, aplicados UMA única vez na matriz transform
+ * (nunca duplicar em style.horizontalScale).
+ */
+export function boxWholeHorizontalCompression(digitCount: number): number {
+  if (digitCount >= 4) return 0.66;
+  if (digitCount === 3) return 0.76;
+  return 1;
+}
+
+/**
+ * Fonte (px) do inteiro da caixa injetada — mesma fórmula dos dois lados:
+ * 50 (fontSize do template) * sy do template * escala uniforme do canvas.
+ * Antes a prévia usava `canvasH * 0,145` fixo, ~17% menor que a exportação.
+ */
+export function computeInjectedBoxWholeFontPx(canvasW: number, canvasH: number): number {
+  const uniformTextScale = Math.min(
+    canvasW / BOX_TEMPLATE_CANVAS.width,
+    canvasH / BOX_TEMPLATE_CANVAS.height
+  );
+  return Math.round(50 * BOX_WHOLE_TEMPLATE_SY * uniformTextScale);
+}
+
+/**
+ * Trava vertical de segurança: encolhe uniformemente quando o bloco de
+ * preço começa antes do obstáculo superior (título/complemento) terminar.
+ * Núcleo puro de `computeSafePriceFontSize` — a prévia aplica o fator no
+ * fontSize e a exportação o aplica na matriz transform (o tamanho efetivo
+ * no Photoshop é fontSize × transform; aplicar nos dois seria escala²).
+ */
+export function computeSafePriceFactor(args: {
+  boundsTop: number;
+  boundsBottom: number;
+  obstacleBottom: number;
+}): number {
+  const { boundsTop, boundsBottom, obstacleBottom } = args;
+  if (!(obstacleBottom > 0 && boundsTop < obstacleBottom + 16)) return 1;
+  const availableH = Math.max(60, boundsBottom - (obstacleBottom + 16));
+  const currentH = Math.max(1, boundsBottom - boundsTop);
+  if (!(availableH < currentH)) return 1;
+  return Math.max(SAFE_PRICE_MIN_FACTOR, availableH / currentH);
+}
+
+/** Obstáculo lateral do inteiro unitário (centavos, vírgula ou traço). */
+export interface WholePriceObstacle {
+  text: string;
+  fontSize: number;
+  transform?: [number, number, number, number, number, number] | null;
+  /** bounds.left do PSD — só usado quando não há transform. */
+  boundsLeft: number;
+}
+
+/**
+ * Esquerda real de um obstáculo a partir da matriz transform
+ * (tx − metade da largura do texto). Nunca usa o bounds.left inflado pelo
+ * padding do bitmap legado — foi isso que esmagava o dígito único no teste 18.
+ */
+export function obstacleRealLeft(o: WholePriceObstacle): number {
+  if (o.transform && o.transform.length === 6) {
+    const sx = Math.hypot(o.transform[0], o.transform[1]);
+    const halfW = (estimateZulliaWidth(o.text, o.fontSize) * sx) / 2;
+    const realLeft = o.transform[4] - halfW;
+    if (Number.isFinite(realLeft)) return realLeft;
+  }
+  return o.boundsLeft;
+}
+
+/**
+ * Limites horizontais do inteiro unitário — UMA única fórmula para prévia
+ * (computeWholePriceAdjustment) e exportação (computeAdjustedWholeTransform).
+ * Antes cada lado calculava a largura disponível à sua maneira: a prévia
+ * usava o bounds.left inflado dos centavos e a exportação usava o maior
+ * entre 34% do canvas e o vão — o mesmo preço podia ser comprimido num
+ * lado e passar solto no outro.
+ */
+export function computeWholePriceLimits(args: {
+  wholeLeft: number;
+  wholeRight: number;
+  obstacles: WholePriceObstacle[];
+}): { safeLeftLimit: number; safeRightLimit: number; availableWidth: number } {
+  const obstacleLefts = args.obstacles
+    .map(obstacleRealLeft)
+    .filter(left => left > args.wholeLeft + 40);
+  const minObstacleLeft = obstacleLefts.length > 0 ? Math.min(...obstacleLefts) : null;
+  const safeRightLimit =
+    minObstacleLeft !== null
+      ? Math.min(minObstacleLeft - 18, Math.max(args.wholeRight, minObstacleLeft - 24))
+      : Math.max(args.wholeRight, 555);
+  const safeLeftLimit = Math.min(42, Math.max(16, Math.round(args.wholeLeft * 0.5)));
+  const availableWidth = Math.max(120, safeRightLimit - safeLeftLimit);
+  return { safeLeftLimit, safeRightLimit, availableWidth };
+}
