@@ -2939,9 +2939,13 @@ function scaleAndCenterPriceLayer(
         return hidAny;
       };
 
+      // A vírgula da caixa precisa ser regenerada quando o preço da caixa muda,
+      // mesmo que só o inteiro/centavos tenham mudado de texto.
+      let boxPriceTextChanged = false;
       if (bWholeLayer && bWholeLayer.text) {
         const nextWhole = payload.boxWhole ? payload.boxWhole.trim() : null;
         const textChanged = Boolean(nextWhole && normalizeLabelCompare(bWholeLayer.text.text) !== normalizeLabelCompare(nextWhole));
+        if (textChanged) boxPriceTextChanged = true;
         if (textChanged && nextWhole) {
           bWholeLayer.text.text = nextWhole;
         }
@@ -2964,6 +2968,7 @@ function scaleAndCenterPriceLayer(
       if (bFracLayer && bFracLayer.text) {
         const nextFrac = payload.boxFraction ? payload.boxFraction.trim() : null;
         const textChanged = Boolean(nextFrac && normalizeLabelCompare(bFracLayer.text.text) !== normalizeLabelCompare(nextFrac));
+        if (textChanged) boxPriceTextChanged = true;
         if (textChanged && nextFrac) {
           bFracLayer.text.text = nextFrac;
         }
@@ -3064,7 +3069,65 @@ function scaleAndCenterPriceLayer(
         bDecimalLayer = findLayerByName(psd, /^,\s*c[oó]pia\s*3$/i);
       }
       const decHealed = healNativeBoxPriceLayer(bDecimalLayer);
-      if (applyBoxAdjustment(bDecimalLayer, payload.roles.boxDecimalLayerId, VIRTUAL_BOX_LAYER_IDS.boxDecimal) || decHealed) {
+      const decAdjusted = applyBoxAdjustment(bDecimalLayer, payload.roles.boxDecimalLayerId, VIRTUAL_BOX_LAYER_IDS.boxDecimal);
+      // Bug: a vírgula da caixa ficava pequena e baixa no modo Caixa Fechada.
+      // Nos PSDs nativos da loja, o inteiro e os centavos da caixa são curados e
+      // têm o bitmap regenerado, mas a vírgula só era regenerada quando um ajuste
+      // manual ou uma cura de cor a tocava — nunca era escalada junto com o
+      // inteiro. Equaliza a escala da vírgula com a do inteiro da caixa e a
+      // reposiciona entre o inteiro e os centavos, na mesma linha de base.
+      let decScaled = false;
+      if (bDecimalLayer?.text && bWholeLayer?.text) {
+        const wholeT = bWholeLayer.text.transform;
+        const decT = bDecimalLayer.text.transform;
+        if (wholeT && wholeT.length === 6 && decT && decT.length === 6) {
+          const wholeSx = Math.hypot(wholeT[0], wholeT[1]);
+          const wholeSy = Math.hypot(wholeT[2], wholeT[3]);
+          const decSx = Math.hypot(decT[0], decT[1]);
+          const decSy = Math.hypot(decT[2], decT[3]);
+          if (wholeSx > 0.01 && wholeSy > 0.01 && decSx > 0.01 && decSy > 0.01) {
+            const sxRatio = wholeSx / decSx;
+            const syRatio = wholeSy / decSy;
+            const needsScale = sxRatio < 0.9 || sxRatio > 1.1 || syRatio < 0.9 || syRatio > 1.1;
+            if (needsScale) {
+              decT[0] *= sxRatio;
+              decT[1] *= sxRatio;
+              decT[2] *= syRatio;
+              decT[3] *= syRatio;
+              // Mesma linha de base do inteiro; tx no vão entre o inteiro e os centavos.
+              decT[5] = wholeT[5];
+              const fracT = bFracLayer?.text?.transform;
+              if (fracT && fracT.length === 6 && Number.isFinite(fracT[4]) && fracT[4] > wholeT[4]) {
+                decT[4] = (wholeT[4] + fracT[4]) / 2;
+              }
+              decScaled = true;
+            } else if (boxPriceTextChanged) {
+              // Escala já correta, mas o preço mudou: realinha a vírgula com o inteiro.
+              decT[5] = wholeT[5];
+              const fracT = bFracLayer?.text?.transform;
+              if (fracT && fracT.length === 6 && Number.isFinite(fracT[4]) && fracT[4] > wholeT[4]) {
+                decT[4] = (wholeT[4] + fracT[4]) / 2;
+              }
+              decScaled = true;
+            }
+          }
+        } else {
+          // Sem matriz transform: equaliza pelo fontSize do inteiro da caixa.
+          const wholeFs = bWholeLayer.text.style?.fontSize ?? bWholeLayer.text.styleRuns?.[0]?.style?.fontSize;
+          const decFs = bDecimalLayer.text.style?.fontSize ?? bDecimalLayer.text.styleRuns?.[0]?.style?.fontSize;
+          if (typeof wholeFs === 'number' && typeof decFs === 'number' && decFs > 0 && Math.abs(wholeFs / decFs - 1) > 0.1) {
+            if (!bDecimalLayer.text.style) bDecimalLayer.text.style = {};
+            bDecimalLayer.text.style.fontSize = wholeFs;
+            if (Array.isArray(bDecimalLayer.text.styleRuns)) {
+              for (const run of bDecimalLayer.text.styleRuns) {
+                if (run.style) run.style.fontSize = wholeFs;
+              }
+            }
+            decScaled = true;
+          }
+        }
+      }
+      if (decAdjusted || decHealed || decScaled || boxPriceTextChanged) {
         if (bDecimalLayer?.text) {
           syncTextLayerStyleRuns(bDecimalLayer, bDecimalLayer.text.text || ',');
           renderTextLayerToBitmap(bDecimalLayer, bDecimalLayer.text.text || ',', psd.width, psd.height);

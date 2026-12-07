@@ -1082,11 +1082,13 @@ export default function App() {
     as?: boolean;
     skipOverwriteConfirm?: boolean;
     isAutoSave?: boolean;
+    exportPsdOnly?: boolean;
     onProgress?: (progress: AsyncSaveProgress) => void;
   }) => {
     const saved = await editor.save(Boolean(opts.as), {
       skipOverwriteConfirm: opts.skipOverwriteConfirm,
       isAutoSave: opts.isAutoSave,
+      exportPsdOnly: opts.exportPsdOnly,
       libraryRoot: dataRef.current?.root ?? null,
       onProgress: opts.onProgress,
     });

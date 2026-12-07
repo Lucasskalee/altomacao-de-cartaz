@@ -58,6 +58,8 @@ export type SaveCartazOptions = {
   isAutoSave?: boolean;
   libraryRoot?: string | null;
   onProgress?: (progress: AsyncSaveProgress) => void;
+  /** Exporta somente o PSD derivado, sem gravar o arquivo próprio .skcartaz. */
+  exportPsdOnly?: boolean;
 };
 
 /**
@@ -1020,13 +1022,40 @@ export function useCartaz(options?: UseCartazOptions) {
     },
     async save(as = false, saveOpts?: SaveCartazOptions) {
       const isAutoSave = Boolean(saveOpts?.isAutoSave);
+      const psdOnly = Boolean(saveOpts?.exportPsdOnly);
       const report = (percent: number, stage: string) => {
         saveOpts?.onProgress?.({ percent, stage });
       };
 
-      const activePath = pathRef.current;
+      let activePath = pathRef.current;
       if (isAutoSave && !activePath) {
         return null;
+      }
+
+      // Se o .skcartaz foi apagado fora do app com o cartaz aberto, o caminho
+      // guardado aponta para um arquivo inexistente e o auto-salvar insistia
+      // nele, repetindo "Falha ao salvar" e o pedido de autorização — e o PSD
+      // ficava refém disso. Revalida uma única vez: limpa o caminho guardado
+      // e avisa para usar Salvar Como; no auto-salvar apenas desiste em
+      // silêncio (o próximo salvamento manual pede um novo destino).
+      if (!as && activePath && isTauri()) {
+        const activeSkPath = activePath.toLowerCase().endsWith('.psd')
+          ? activePath.replace(/\.psd$/i, '') + '.skcartaz'
+          : activePath;
+        let stillExists = true;
+        try {
+          stillExists = await storage.fileExists(activeSkPath);
+        } catch {
+          stillExists = true; // sem conseguir verificar, não bloqueia o salvamento
+        }
+        if (!stillExists) {
+          pathRef.current = null;
+          setPath(null);
+          backedUpPathRef.current = null;
+          report(0, 'O arquivo .skcartaz foi removido. Use Salvar Como para escolher um novo destino.');
+          if (isAutoSave) return null;
+          activePath = null;
+        }
       }
 
       const snapshotRevision = revisionRef.current;
@@ -1194,7 +1223,7 @@ export function useCartaz(options?: UseCartazOptions) {
 
       // Confirmação acessível (apenas no salvamento manual quando não houve modal de conflito PSD) e backup automático ao sobrescrever
       if (isOverwritingActiveFile) {
-        const docName = activePath.split(/[\\/]/).pop() || 'cartaz';
+        const docName = (activePath ?? '').split(/[\\/]/).pop() || 'cartaz';
         const skipConfirm =
           Boolean(saveOpts?.skipOverwriteConfirm) ||
           isAutoSave ||
@@ -1230,7 +1259,9 @@ export function useCartaz(options?: UseCartazOptions) {
 
       // No salvamento automático (debounced), priorizamos gravação rápida do .skcartaz para zero travamento.
       // No salvamento manual (Salvar / Salvar Como), sincronizamos também o arquivo .psd derivado.
-      if (!isAutoSave && d.layout.template === 'imported-psd') {
+      // Com exportPsdOnly, o PSD é exportado mesmo no fluxo de auto-salvar, sem tocar no .skcartaz.
+      let psdExported = false;
+      if ((!isAutoSave || psdOnly) && d.layout.template === 'imported-psd') {
         const normSrc = (srcPath || '').replace(/\\/g, '/').toLowerCase();
         const normDst = destPsdPath.replace(/\\/g, '/').toLowerCase();
 
@@ -1309,6 +1340,7 @@ export function useCartaz(options?: UseCartazOptions) {
               },
             });
             if (exp.ok) {
+              psdExported = true;
               report(70, 'Verificando integridade do PSD…');
               await yieldToMain();
               const derived = await readPsdByPath(destPsdPath);
@@ -1338,11 +1370,26 @@ export function useCartaz(options?: UseCartazOptions) {
           // Arquivo ainda não existia na pasta de destino — segue sem backup
         }
       }
-      await storage.saveDocument(
-        destSkPath,
-        d,
-        isOverwritingActiveFile || allowSamePathExport || allowOverwriteAutoRouted
-      );
+      // Exportar somente PSD: pula totalmente a gravação do .skcartaz.
+      if (psdOnly && psdExported) {
+        report(100, 'PSD exportado (sem salvar .skcartaz)');
+        return { path: destPsdPath, document: d, autoSavedFolderName };
+      }
+      try {
+        await storage.saveDocument(
+          destSkPath,
+          d,
+          isOverwritingActiveFile || allowSamePathExport || allowOverwriteAutoRouted
+        );
+      } catch (saveErr) {
+        // O PSD já foi exportado com sucesso: a falha do .skcartaz não pode
+        // invalidar a exportação nem travar o segundo salvamento em loop.
+        if (psdExported) {
+          report(100, 'PSD exportado; não foi possível atualizar o .skcartaz');
+          return { path: destPsdPath, document: d, autoSavedFolderName };
+        }
+        throw saveErr;
+      }
 
       // Reconcilia estado sem sobrescrever edições digitadas enquanto o arquivo gravava
       const sameDocStillOpen = documentRef.current.id === snapshotDocId;

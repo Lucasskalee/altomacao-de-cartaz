@@ -1162,3 +1162,160 @@ test('18. PSD nativo de loja (Corona/Eisenbahn/Petra): não esmaga dígito únic
   assert.equal(Boolean(reloadedFardo.children![5].hidden), true, 'Cópia empilhada CAIXA COM cópia 3 deve ser ocultada quando CAIXA COM muda para FARDO COM');
 });
 
+test('19. PSD nativo de loja com Caixa Fechada: a vírgula da caixa é escalada junto com o inteiro da caixa (5,99 / 71,88), não fica pequena e baixa', async () => {
+  const storeCmykRed = { c: 34, m: 216, y: 252, k: 8 };
+  const storeCmykBlack = { c: 160, m: 133, y: 130, k: 255 };
+
+  const storePsd: any = {
+    width: 886,
+    height: 1240,
+    channels: 3,
+    bitsPerChannel: 8,
+    colorMode: 3,
+    children: [
+      {
+        name: '4',
+        left: 0,
+        top: 509,
+        right: 696,
+        bottom: 1139,
+        text: {
+          text: '4',
+          transform: [7.35, 0.04, 2.53, 8.65, 346.25, 994.98],
+          style: { font: { name: 'Zullia' }, fontSize: 50, fillColor: storeCmykRed },
+        },
+      },
+      {
+        name: '89',
+        left: 159,
+        top: 511,
+        right: 886,
+        bottom: 971,
+        text: {
+          text: '99',
+          transform: [4.86, -0.04, 1.05, 4.42, 598.9, 829.82],
+          style: { font: { name: 'Zullia' }, fontSize: 50, fillColor: storeCmykRed },
+        },
+      },
+      {
+        name: '39',
+        left: 219,
+        top: 977,
+        right: 694,
+        bottom: 1240,
+        text: {
+          text: '39',
+          transform: [2.83, 0.02, -0.03, 4.06, 455.17, 1209.45],
+          style: { font: { name: 'Zullia' }, fontSize: 50, fillColor: storeCmykRed },
+        },
+      },
+      {
+        name: '12',
+        left: 187,
+        top: 824,
+        right: 886,
+        bottom: 1240,
+        text: {
+          text: '12',
+          transform: [2.74, 0.02, 0.55, 2.3, 686.72, 1127.48],
+          style: { font: { name: 'Zullia' }, fontSize: 50, fillColor: storeCmykRed },
+        },
+      },
+      {
+        name: 'CAIXA COM  cópia 2',
+        left: 0,
+        top: 967,
+        right: 470,
+        bottom: 1169,
+        text: {
+          text: 'CAIXA COM ',
+          transform: [0.75, 0, 0, 1.68, 232.3, 1097.8],
+          style: { font: { name: 'ArialMT' }, fontSize: 50, fillColor: storeCmykBlack },
+        },
+      },
+      {
+        name: 'CAIXA COM  cópia 3',
+        left: 123,
+        top: 1037,
+        right: 330,
+        bottom: 1099,
+        text: {
+          text: 'CAIXA COM ',
+          transform: [0.75, 0, 0, 1.68, 232.3, 1097.8],
+          style: { font: { name: 'ArialMT' }, fontSize: 50, fillColor: storeCmykBlack },
+        },
+      },
+      {
+        // Vírgula da caixa com escala bem menor que a do inteiro (sy ~1.2 contra ~4.06):
+        // é o bug relatado — no cartaz ela aparecia pequena e baixa em 5,99 e 71,88.
+        name: ', cópia 3',
+        left: 500,
+        top: 1100,
+        right: 620,
+        bottom: 1240,
+        text: {
+          text: ',',
+          transform: [0.8, 0, 0, 1.2, 540, 1150],
+          style: { font: { name: 'Zullia' }, fontSize: 50, fillColor: storeCmykRed },
+        },
+      },
+    ],
+  };
+
+  const buf = writePsd(storePsd);
+  const res = await exportDerivedPsdDirect({
+    sourcePsdBuffer: buf,
+    outputPsdPath: 'C:/fake/amstel-caixa-virgula.psd',
+    allowSamePath: true,
+    whole: '5',
+    fraction: '99',
+    hasBoxPrice: true,
+    boxQuantity: 12,
+    boxUnitLabel: 'UND.',
+    boxWhole: '71',
+    boxFraction: '88',
+    roles: {
+      wholeLayerId: '0',
+      fractionLayerId: '1',
+      boxWholeLayerId: '2',
+      boxFractionLayerId: '3',
+      boxLabelLayerId: '4',
+      boxDecimalLayerId: '6',
+    },
+  });
+
+  assert.equal(res.ok, true, res.ok ? '' : res.error);
+  const reloaded = readPsd(Buffer.from(res.bytes!), { useImageData: true });
+
+  const outBoxWhole = reloaded.children![2];
+  const outBoxDecimal = reloaded.children![6];
+  assert.ok(outBoxWhole.text?.transform && outBoxDecimal.text?.transform);
+  const wholeSy = Math.hypot(outBoxWhole.text!.transform![2], outBoxWhole.text!.transform![3]);
+  const decSy = Math.hypot(outBoxDecimal.text!.transform![2], outBoxDecimal.text!.transform![3]);
+  const decSx = Math.hypot(outBoxDecimal.text!.transform![0], outBoxDecimal.text!.transform![1]);
+
+  // 1. A vírgula da caixa assume a mesma escala vertical do inteiro da caixa (tolerância ~10%).
+  assert.ok(
+    Math.abs(decSy - wholeSy) / wholeSy < 0.1,
+    `Vírgula da caixa deve ter sy próximo ao do inteiro (inteiro sy=${wholeSy.toFixed(2)}, vírgula sy=${decSy.toFixed(2)})`
+  );
+  // 2. A vírgula fica na mesma linha de base do inteiro e entre o inteiro e os centavos.
+  assert.ok(
+    Math.abs(outBoxDecimal.text!.transform![5] - outBoxWhole.text!.transform![5]) < 1,
+    `Vírgula deve alinhar a linha de base com o inteiro (inteiro ty=${outBoxWhole.text!.transform![5]}, vírgula ty=${outBoxDecimal.text!.transform![5]})`
+  );
+  assert.ok(
+    outBoxDecimal.text!.transform![4] > outBoxWhole.text!.transform![4] &&
+      outBoxDecimal.text!.transform![4] < reloaded.children![3].text!.transform![4],
+    `Vírgula deve ficar entre o inteiro (tx=${outBoxWhole.text!.transform![4]}) e os centavos (tx=${reloaded.children![3].text!.transform![4]}), recebido tx=${outBoxDecimal.text!.transform![4]}`
+  );
+  // 3. O bitmap da vírgula é regenerado na escala nova: altura >= 80% da altura do dígito.
+  const wholeH = (outBoxWhole.bottom ?? 0) - (outBoxWhole.top ?? 0);
+  const decH = (outBoxDecimal.bottom ?? 0) - (outBoxDecimal.top ?? 0);
+  assert.ok(
+    decH >= wholeH * 0.8,
+    `Bitmap da vírgula deve ter altura >= 80% da do inteiro (inteiro ${wholeH}px, vírgula ${decH}px)`
+  );
+  assert.ok(decSx > 0, 'Escala horizontal da vírgula deve ser positiva após a equalização');
+});
+

@@ -302,6 +302,7 @@ pub async fn files(app: tauri::AppHandle, access: tauri::State<'_, Access>, requ
     let p = resolved(&raw)?;
     if !p.starts_with(&root) && !access.is_file_authorized(&p)? { return Err("Escolha o arquivo no diálogo nativo para autorizar o acesso.".into()); }
     match r.action.as_str() {
+        "exists" => Ok(json!(p.exists())),
         "read" => {
             let is_psd = p.extension().and_then(|s| s.to_str()).map(|s| s.eq_ignore_ascii_case("psd")).unwrap_or(false);
             if is_psd {
