@@ -7,6 +7,7 @@ import {
   computeHorizontalScale,
   computeInjectedBoxWholeFontPx,
   computeSafePriceFactor,
+  computeUpperObstacleBottom,
   computeWholePriceLimits,
   MIN_SAFE_HORIZONTAL_SCALE,
 } from '../../features/scantech/priceLayout';
@@ -3254,20 +3255,17 @@ export function computeSafePriceFontSize(
     artwork?.templateParts?.find(p => p.role === 'title') ||
     artwork?.priceParts?.find(p => p.role === 'title');
 
-  const upperLayers = (artwork?.layers || []).filter(l => {
-    if (!l.visible || excludedIds.has(l.id)) return false;
-    const layerH = Math.max(0, l.bounds.bottom - l.bounds.top);
-    if (layerH >= canvasH * 0.45) return false; // ignora fundos / molduras de página inteira
-    // Só considera obstáculo superior camadas que realmente começam acima da faixa de preço
-    return (
-      l.bounds.bottom > 80 &&
-      l.bounds.top < priceBlockTop - 10 &&
-      l.bounds.bottom <= priceBlockTop + 60
-    );
-  });
-
-  const maxLayerBottom =
-    upperLayers.length > 0 ? Math.max(...upperLayers.map(l => l.bounds.bottom)) : 0;
+  // Varredura partilhada com a exportação PSD (priceLayout.
+  // computeUpperObstacleBottom): TODAS as camadas acima do preço contam
+  // como obstáculo (inclusive a barrinha sob o título), não só
+  // título/complemento — a exportação faz a mesma varredura no PSD.
+  const maxLayerBottom = computeUpperObstacleBottom(
+    (artwork?.layers || [])
+      .filter(l => !excludedIds.has(l.id))
+      .map(l => ({ top: l.bounds.top, bottom: l.bounds.bottom, visible: l.visible })),
+    priceBlockTop,
+    canvasH
+  );
   const compBottom =
     compPart && compPart.bounds.top < priceBlockTop - 10 ? compPart.bounds.bottom : 0;
   const titleBottom =

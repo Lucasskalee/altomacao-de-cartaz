@@ -124,6 +124,36 @@ export function computeSafePriceFactor(args: {
   return Math.max(SAFE_PRICE_MIN_FACTOR, availableH / currentH);
 }
 
+/**
+ * Obstáculo superior do bloco de preço — UMA única varredura para prévia
+ * (computeSafePriceFontSize) e exportação (applySafePriceFactorIfAny).
+ * Considera TODAS as camadas visíveis que terminam na janela logo acima do
+ * preço (ex.: a barrinha/underline sob o título dos PSDs de loja), ignorando
+ * fundos de página inteira. Antes a exportação só olhava título/complemento:
+ * num PSD com uma camada-obstáculo colada no preço, a prévia encolhia o
+ * preço (fator até 0,55) e o PSD exportado saía sem encolher — o caso
+ * Amstel 2,79, em que o bloco do preço saía ~26% maior no Photoshop.
+ * Título/complemento entram à parte, com a condição própria deles
+ * (top < priceBlockTop - 10), igual nos dois lados.
+ */
+export function computeUpperObstacleBottom(
+  layers: Array<{ top: number; bottom: number; visible: boolean }>,
+  priceBlockTop: number,
+  canvasH: number
+): number {
+  let maxBottom = 0;
+  for (const l of layers) {
+    if (!l.visible) continue;
+    const layerH = Math.max(0, l.bottom - l.top);
+    if (layerH >= canvasH * 0.45) continue; // ignora fundos / molduras de página inteira
+    // Só considera obstáculo superior camadas que realmente começam acima da faixa de preço
+    if (l.bottom > 80 && l.top < priceBlockTop - 10 && l.bottom <= priceBlockTop + 60) {
+      if (l.bottom > maxBottom) maxBottom = l.bottom;
+    }
+  }
+  return maxBottom;
+}
+
 /** Obstáculo lateral do inteiro unitário (centavos, vírgula ou traço). */
 export interface WholePriceObstacle {
   text: string;

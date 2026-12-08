@@ -25,6 +25,7 @@ import {
   computeBoxWholeFit,
   computeHorizontalScale,
   computeSafePriceFactor,
+  computeUpperObstacleBottom,
   computeWholePriceLimits,
   estimateZulliaWidth,
   type WholePriceObstacle,
@@ -1929,20 +1930,92 @@ export async function exportDerivedPsdDirect(
   // prévia encolhe o fontSize pelo mesmo fator — aqui o fator vai na matriz
   // transform (o tamanho efetivo no Photoshop é fontSize × transform;
   // aplicar nos dois seria escala²). Sem isso, a prévia mostrava o preço
-  // menor que o PSD exportado. A prévia também considera outras camadas
-  // superiores; aqui só título/complemento (gap conhecido, ver relatório).
-  const applySafePriceFactorIfAny = (layer: Layer | null): void => {
-    if (!layer?.text?.transform || layer.text.transform.length !== 6) return;
+  // menor que o PSD exportado. O obstáculo superior usa a MESMA varredura
+  // da prévia (priceLayout.computeUpperObstacleBottom): todas as camadas
+  // acima do preço contam — inclusive a barrinha/underline sob o título dos
+  // PSDs de loja, que termina colada no topo do preço. Antes esta função só
+  // olhava título/complemento e, num PSD como o da Amstel 269ml (2,79), a
+  // prévia encolhia o inteiro por 0,79 e a exportação não encolhia nada.
+  let safeObstacleCache: { priceBlockTop: number; obstacleBottom: number } | null = null;
+  const getSafePriceObstacle = (layer: Layer): { priceBlockTop: number; obstacleBottom: number } => {
+    if (safeObstacleCache) return safeObstacleCache;
     const titleLayer = payload.roles.titleLayerId
       ? resolveLayerByPath(psd, payload.roles.titleLayerId)
       : null;
     const compLayer = payload.roles.complementLayerId
       ? resolveLayerByPath(psd, payload.roles.complementLayerId)
       : null;
+
+    // Topo do bloco de preço (inteiro/centavos), igual ao da prévia.
+    const priceTops = [resolvedWholeLayer, resolvedFractionLayer, layer]
+      .map(l => (l && typeof l.top === 'number' ? l.top : null))
+      .filter((v): v is number => v !== null);
+    const priceBlockTop = priceTops.length > 0 ? Math.min(...priceTops) : 0;
+
+    // Camadas do próprio preço não são obstáculo (mesma exclusão da prévia:
+    // priceParts + embalagem).
+    const excludedLayers = new Set<Layer>();
+    for (const roleId of [
+      payload.roles.wholeLayerId,
+      payload.roles.fractionLayerId,
+      payload.roles.decimalLayerId,
+      payload.roles.fractionRuleLayerId,
+      payload.roles.packagingLayerId,
+    ]) {
+      const excluded = roleId ? resolveLayerByPath(psd, roleId) : null;
+      if (excluded) excludedLayers.add(excluded);
+    }
+    if (resolvedWholeLayer) excludedLayers.add(resolvedWholeLayer);
+    if (resolvedFractionLayer) excludedLayers.add(resolvedFractionLayer);
+    excludedLayers.add(layer);
+
+    const obstacleScanLayers: Array<{ top: number; bottom: number; visible: boolean }> = [];
+    const collectObstacleLayers = (container: { children?: Layer[] }): void => {
+      if (!container.children) return;
+      for (const child of container.children) {
+        if (
+          !excludedLayers.has(child) &&
+          typeof child.top === 'number' &&
+          typeof child.bottom === 'number'
+        ) {
+          obstacleScanLayers.push({ top: child.top, bottom: child.bottom, visible: !child.hidden });
+        }
+        if (child.children) collectObstacleLayers(child);
+      }
+    };
+    collectObstacleLayers(psd);
+
+    // Título/complemento entram com a condição própria da prévia
+    // (só contam se começam acima da faixa de preço).
+    const titleBottom =
+      titleLayer &&
+      typeof titleLayer.bottom === 'number' &&
+      typeof titleLayer.top === 'number' &&
+      titleLayer.top < priceBlockTop - 10
+        ? titleLayer.bottom
+        : 0;
+    const compBottom =
+      compLayer &&
+      typeof compLayer.bottom === 'number' &&
+      typeof compLayer.top === 'number' &&
+      compLayer.top < priceBlockTop - 10
+        ? compLayer.bottom
+        : 0;
     const obstacleBottom = Math.max(
-      titleLayer && typeof titleLayer.bottom === 'number' ? titleLayer.bottom : 0,
-      compLayer && typeof compLayer.bottom === 'number' ? compLayer.bottom : 0
+      computeUpperObstacleBottom(obstacleScanLayers, priceBlockTop, psd.height),
+      titleBottom,
+      compBottom
     );
+    // Cacheado: a chamada seguinte (centavos) acontece depois que o inteiro
+    // já foi renderizado em bitmap, o que expande os bounds dele e mudaria
+    // priceBlockTop/varredura — a prévia usa um único obstáculo pro bloco.
+    safeObstacleCache = { priceBlockTop, obstacleBottom };
+    return safeObstacleCache;
+  };
+
+  const applySafePriceFactorIfAny = (layer: Layer | null): void => {
+    if (!layer?.text?.transform || layer.text.transform.length !== 6) return;
+    const { obstacleBottom } = getSafePriceObstacle(layer);
     const factor = computeSafePriceFactor({
       boundsTop: typeof layer.top === 'number' ? layer.top : 0,
       boundsBottom: typeof layer.bottom === 'number' ? layer.bottom : 0,

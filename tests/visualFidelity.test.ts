@@ -958,3 +958,282 @@ test('13. Fidelidade visual editor x PSD: com aumento manual de 1,5x, prévia e 
     initializeCanvas(plainCanvas as any, makeImageData as any);
   }
 });
+
+test('14. Fidelidade visual editor x PSD: camada-obstáculo acima do preço (barrinha sob o título) encolhe a prévia e deve encolher a exportação pelo mesmo fator — caso Amstel 2,79 / caixa 33,48', async () => {
+  // Regressão do caso real (2026-12-08): em cartazes de loja como a Amstel
+  // Lager 269ml (2,79, caixa com 12 = 33,48), a prévia do editor mostrava o
+  // bloco do preço bem menor e o PSD exportado saía bem maior. Causa: a trava
+  // de segurança da prévia (computeSafePriceFontSize) calcula o obstáculo
+  // superior a partir de TODAS as camadas acima do preço (inclusive a
+  // barrinha/underline sob o título, que termina colada no topo do preço),
+  // enquanto a exportação (applySafePriceFactorIfAny) só considerava as
+  // camadas de título/complemento — sem elas mapeadas, o fator era 1 e o PSD
+  // saía sem o encolhimento. Este teste usa um PSD nativo com uma camada-
+  // obstáculo terminando 36px abaixo do topo do preço: fator esperado do
+  // inteiro = (759 - (545+16)) / (759-509) = 0,792 e dos centavos = 0,891.
+  const { writePsd, readPsd, initializeCanvas } = await import('ag-psd');
+  const { drawImported } = await import('../src/components/editor/importedRenderer');
+  const { exportDerivedPsdDirect } = await import('../src/features/scantech/directExport');
+  const { estimateZulliaWidth } = await import('../src/features/scantech/priceLayout');
+
+  const pixel = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  const storeCmykRed = { c: 34, m: 216, y: 252, k: 8 };
+  const storeCmykBlack = { c: 160, m: 133, y: 130, k: 255 };
+  const PRICE_COLOR = '#e97858';
+
+  const makeImageData = (w: number, h: number) => ({ data: new Uint8ClampedArray(w * h * 4), width: w, height: h });
+  const zulliaCanvas = (w = 10, h = 10): any => ({
+    width: w,
+    height: h,
+    getContext: () => {
+      const ctx: any = {
+        font: '400 50px "Zullia", sans-serif',
+        clearRect() {}, save() {}, restore() {}, drawImage() {}, putImageData() {}, fillRect() {}, fillText() {}, strokeText() {},
+        transform() {}, scale() {}, translate() {},
+        measureText: (txt: string) => {
+          const m = /(\d+(?:\.\d+)?)px/.exec(ctx.font || '');
+          return { width: estimateZulliaWidth(txt, m ? Number(m[1]) : 50) };
+        },
+        getImageData: (_x: number, _y: number, cw: number, ch: number) => makeImageData(cw, ch),
+        createImageData: (cw: number, ch: number) => makeImageData(cw, ch),
+      };
+      return ctx;
+    },
+    toDataURL: () => pixel,
+  });
+  initializeCanvas(zulliaCanvas as any, makeImageData as any);
+
+  const plainCanvas = (w = 100, h = 100): any => ({
+    width: w,
+    height: h,
+    getContext: () => ({
+      clearRect() {}, save() {}, restore() {}, drawImage() {}, putImageData() {}, fillRect() {}, fillText() {}, strokeText() {},
+      transform() {}, scale() {}, translate() {},
+      measureText: (txt: string) => ({ width: txt.length * 20 }),
+      getImageData: (_x: number, _y: number, cw: number, ch: number) => makeImageData(cw, ch),
+    }),
+    toDataURL: () => pixel,
+  });
+
+  type Mat = [number, number, number, number, number, number];
+  const mulMat = (m1: Mat, m2: Mat): Mat => [
+    m1[0] * m2[0] + m1[2] * m2[1],
+    m1[1] * m2[0] + m1[3] * m2[1],
+    m1[0] * m2[2] + m1[2] * m2[3],
+    m1[1] * m2[2] + m1[3] * m2[3],
+    m1[0] * m2[4] + m1[2] * m2[5] + m1[4],
+    m1[1] * m2[4] + m1[3] * m2[5] + m1[5],
+  ];
+  const applyMat = (m: Mat, x: number, y: number): [number, number] => [
+    m[0] * x + m[2] * y + m[4],
+    m[1] * x + m[3] * y + m[5],
+  ];
+  type DrawnText = { text: string; fillStyle: string; bbox: { left: number; top: number; right: number; bottom: number } };
+  const drawn: DrawnText[] = [];
+  const recordingCtx: any = (() => {
+    let ctm: Mat = [1, 0, 0, 1, 0, 0];
+    const stack: Mat[] = [];
+    const ctx: any = {
+      font: '400 50px "Zullia", sans-serif',
+      fillStyle: '#000000',
+      strokeStyle: '#000000',
+      textAlign: 'left',
+      textBaseline: 'alphabetic',
+      lineWidth: 1,
+      shadowOffsetX: 0, shadowOffsetY: 0, shadowBlur: 0, shadowColor: '#000000',
+      save() { stack.push([...ctm] as Mat); },
+      restore() { const prev = stack.pop(); if (prev) ctm = prev; },
+      transform(a: number, b: number, c: number, d: number, e: number, f: number) { ctm = mulMat(ctm, [a, b, c, d, e, f]); },
+      setTransform(a: number, b: number, c: number, d: number, e: number, f: number) { ctm = [a, b, c, d, e, f]; },
+      resetTransform() { ctm = [1, 0, 0, 1, 0, 0]; },
+      translate(tx: number, ty: number) { ctm = mulMat(ctm, [1, 0, 0, 1, tx, ty]); },
+      scale(sx: number, sy: number) { ctm = mulMat(ctm, [sx, 0, 0, sy, 0, 0]); },
+      rotate(rad: number) {
+        const cos = Math.cos(rad);
+        const sin = Math.sin(rad);
+        ctm = mulMat(ctm, [cos, sin, -sin, cos, 0, 0]);
+      },
+      measureText(txt: string) {
+        const m = /(\d+(?:\.\d+)?)px/.exec(ctx.font || '');
+        return { width: estimateZulliaWidth(txt, m ? Number(m[1]) : 50) };
+      },
+      fillText(text: string, x: number, y: number) {
+        const m = /(\d+(?:\.\d+)?)px/.exec(ctx.font || '');
+        const fontSize = m ? Number(m[1]) : 50;
+        const w = estimateZulliaWidth(text, fontSize);
+        const x0 = ctx.textAlign === 'center' ? x - w / 2 : ctx.textAlign === 'right' || ctx.textAlign === 'end' ? x - w : x;
+        const x1 = x0 + w;
+        const y0 = ctx.textBaseline === 'alphabetic' ? y - fontSize * 1.05 : ctx.textBaseline === 'middle' ? y - fontSize * 0.7 : y;
+        const y1 = ctx.textBaseline === 'alphabetic' ? y + fontSize * 0.35 : ctx.textBaseline === 'middle' ? y + fontSize * 0.7 : y + fontSize * 1.4;
+        const corners = [applyMat(ctm, x0, y0), applyMat(ctm, x1, y0), applyMat(ctm, x0, y1), applyMat(ctm, x1, y1)];
+        const xs = corners.map(p => p[0]);
+        const ys = corners.map(p => p[1]);
+        drawn.push({
+          text,
+          fillStyle: ctx.fillStyle,
+          bbox: { left: Math.min(...xs), top: Math.min(...ys), right: Math.max(...xs), bottom: Math.max(...ys) },
+        });
+      },
+      strokeText() {},
+      fillRect() {}, strokeRect() {}, clearRect() {}, drawImage() {}, putImageData() {},
+      getImageData: (_x: number, _y: number, cw: number, ch: number) => makeImageData(cw, ch),
+      createImageData: (cw: number, ch: number) => makeImageData(cw, ch),
+      beginPath() {}, closePath() {}, moveTo() {}, lineTo() {}, quadraticCurveTo() {}, bezierCurveTo() {},
+      arc() {}, rect() {}, fill() {}, stroke() {}, clip() {}, setLineDash() {},
+    };
+    return ctx;
+  })();
+  const recordingCanvas: any = {
+    width: 886,
+    height: 1240,
+    classList: { add() {} },
+    getContext: () => recordingCtx,
+    toDataURL: () => pixel,
+  };
+
+  // Mesmo PSD nativo do teste 13, com os preços da Amstel (2,79 / 33,48),
+  // SEM ajuste manual, mais a camada-obstáculo "Rectangle 1" (barrinha sob o
+  // título, bounds 100,470 -> 800,545) que NÃO é título nem complemento.
+  const storePsd: any = {
+    width: 886,
+    height: 1240,
+    channels: 3,
+    bitsPerChannel: 8,
+    colorMode: 3,
+    children: [
+      { name: '4', left: 0, top: 509, right: 696, bottom: 759, canvas: zulliaCanvas(696, 250), text: { text: '4', transform: [7.35, 0.04, 2.53, 8.65, 346.25, 994.98], style: { font: { name: 'Zullia' }, fontSize: 50, fillColor: storeCmykRed } } },
+      { name: '89', left: 159, top: 511, right: 886, bottom: 971, canvas: zulliaCanvas(727, 460), text: { text: '99', transform: [4.86, -0.04, 1.05, 4.42, 598.9, 829.82], style: { font: { name: 'Zullia' }, fontSize: 50, fillColor: storeCmykRed } } },
+      { name: '39', left: 219, top: 977, right: 400, bottom: 1240, canvas: zulliaCanvas(181, 263), text: { text: '39', transform: [2.83, 0.02, -0.03, 4.06, 455.17, 1209.45], style: { font: { name: 'Zullia' }, fontSize: 50, fillColor: storeCmykRed } } },
+      { name: '12', left: 187, top: 824, right: 886, bottom: 1240, canvas: zulliaCanvas(699, 416), text: { text: '12', transform: [2.74, 0.02, 0.55, 2.3, 686.72, 1127.48], style: { font: { name: 'Zullia' }, fontSize: 50, fillColor: storeCmykRed } } },
+      { name: 'CAIXA COM  cópia 2', left: 0, top: 967, right: 470, bottom: 1169, canvas: zulliaCanvas(470, 202), text: { text: 'CAIXA COM ', transform: [0.75, 0, 0, 1.68, 232.3, 1097.8], style: { font: { name: 'ArialMT' }, fontSize: 50, fillColor: storeCmykBlack } } },
+      { name: 'CAIXA COM  cópia 3', left: 123, top: 1037, right: 330, bottom: 1099, canvas: zulliaCanvas(207, 62), text: { text: 'CAIXA COM ', transform: [0.75, 0, 0, 1.68, 232.3, 1097.8], style: { font: { name: 'ArialMT' }, fontSize: 50, fillColor: storeCmykBlack } } },
+      { name: ', cópia 3', left: 500, top: 1100, right: 620, bottom: 1240, canvas: zulliaCanvas(120, 140), text: { text: ',', transform: [0.8, 0, 0, 1.2, 540, 1150], style: { font: { name: 'Zullia' }, fontSize: 50, fillColor: storeCmykRed } } },
+      { name: 'Rectangle 1', left: 100, top: 470, right: 800, bottom: 545, canvas: zulliaCanvas(700, 75) },
+    ],
+  };
+
+  const artwork: ImportedArtwork = {
+    kind: 'imported-psd',
+    compatibility: 'ready',
+    source: { fileName: 'amstel-teste.psd', sha256: 'b'.repeat(64), sourcePath: null },
+    canvas: { width: 886, height: 1240, resolutionPpi: 300, fit: 'contain' },
+    staticBackground: pixel,
+    originalPreview: pixel,
+    priceParts: [
+      { role: 'whole', layerId: '0', bounds: { left: 0, top: 509, right: 696, bottom: 759 }, fontSize: 50, fontFamily: 'Zullia', originalText: '4', color: PRICE_COLOR, transform: [7.35, 0.04, 2.53, 8.65, 346.25, 994.98] },
+      { role: 'fraction', layerId: '1', bounds: { left: 159, top: 511, right: 886, bottom: 971 }, fontSize: 50, fontFamily: 'Zullia', originalText: '99', color: PRICE_COLOR, transform: [4.86, -0.04, 1.05, 4.42, 598.9, 829.82] },
+    ],
+    templateParts: [],
+    boxParts: [
+      { role: 'boxWhole', layerId: '2', bounds: { left: 219, top: 977, right: 400, bottom: 1240 }, fontSize: 50, fontFamily: 'Zullia', originalText: '39', color: PRICE_COLOR, transform: [2.83, 0.02, -0.03, 4.06, 455.17, 1209.45] },
+      { role: 'boxFraction', layerId: '3', bounds: { left: 187, top: 824, right: 886, bottom: 1240 }, fontSize: 50, fontFamily: 'Zullia', originalText: '12', color: PRICE_COLOR, transform: [2.74, 0.02, 0.55, 2.3, 686.72, 1127.48] },
+      { role: 'boxQuantity', layerId: '4', bounds: { left: 0, top: 967, right: 470, bottom: 1169 }, fontSize: 50, fontFamily: 'ArialMT', originalText: 'CAIXA COM ', color: '#000000', transform: [0.75, 0, 0, 1.68, 232.3, 1097.8] },
+      { role: 'boxDecimal', layerId: '6', bounds: { left: 500, top: 1100, right: 620, bottom: 1240 }, fontSize: 50, fontFamily: 'Zullia', originalText: ',', color: PRICE_COLOR, transform: [0.8, 0, 0, 1.2, 540, 1150] },
+    ],
+    layers: storePsd.children.map((l: any, i: number) => ({
+      id: String(i),
+      name: l.name,
+      type: 'text' as const,
+      visible: true,
+      depth: 0,
+      bounds: { left: l.left, top: l.top, right: l.right, bottom: l.bottom },
+      text: l.text?.text ?? '',
+      font: l.text?.style?.font?.name ?? 'ArialMT',
+    })),
+    warnings: [],
+  };
+
+  const documentDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  const imageDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'Image');
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: { createElement: () => zulliaCanvas() } });
+  Object.defineProperty(globalThis, 'Image', {
+    configurable: true,
+    value: class {
+      onload?: () => void;
+      set src(_value: string) { queueMicrotask(() => this.onload?.()); }
+    },
+  });
+
+  try {
+    await drawImported(recordingCanvas, artwork, '2,79', 886, 1240, undefined, {
+      boxPrice: '33,48',
+      boxQuantity: 12,
+      boxUnitLabel: 'UND.',
+    });
+    const previewBox = (text: string) => {
+      const found = drawn.filter(d => d.text === text && d.fillStyle === PRICE_COLOR);
+      assert.ok(found.length > 0, `Prévia deve desenhar "${text}" (desenhados: ${drawn.map(d => d.text).join(', ')})`);
+      return found[0].bbox;
+    };
+
+    const buf = writePsd(storePsd);
+    const res = await exportDerivedPsdDirect({
+      sourcePsdBuffer: buf,
+      outputPsdPath: 'C:/fake/amstel-fidelidade.psd',
+      allowSamePath: true,
+      whole: '2',
+      fraction: '79',
+      hasBoxPrice: true,
+      boxQuantity: 12,
+      boxUnitLabel: 'UND.',
+      boxWhole: '33',
+      boxFraction: '48',
+      roles: {
+        wholeLayerId: '0',
+        fractionLayerId: '1',
+        boxWholeLayerId: '2',
+        boxFractionLayerId: '3',
+        boxLabelLayerId: '4',
+        boxQtyLayerId: '4',
+        boxDecimalLayerId: '6',
+      },
+    });
+    assert.equal(res.ok, true, res.ok ? '' : res.error);
+    const reloaded = readPsd(Buffer.from(res.bytes!), { useImageData: true });
+
+    const exportedBox = (index: number) => {
+      const layer = reloaded.children![index];
+      const t = layer.text!.transform!;
+      const fs = layer.text!.style?.fontSize ?? 50;
+      const w = estimateZulliaWidth(layer.text!.text, fs);
+      const corners: Array<[number, number]> = [
+        applyMat(t as Mat, -w / 2, -fs * 1.05),
+        applyMat(t as Mat, w / 2, -fs * 1.05),
+        applyMat(t as Mat, -w / 2, fs * 0.35),
+        applyMat(t as Mat, w / 2, fs * 0.35),
+      ];
+      const xs = corners.map(p => p[0]);
+      const ys = corners.map(p => p[1]);
+      return { left: Math.min(...xs), top: Math.min(...ys), right: Math.max(...xs), bottom: Math.max(...ys) };
+    };
+
+    const cases: Array<{ text: string; layerIndex: number }> = [
+      { text: '2', layerIndex: 0 },
+      { text: '79', layerIndex: 1 },
+      { text: '33', layerIndex: 2 },
+      { text: '48', layerIndex: 3 },
+    ];
+    for (const { text, layerIndex } of cases) {
+      const p = previewBox(text);
+      const e = exportedBox(layerIndex);
+      const pW = p.right - p.left;
+      const eW = e.right - e.left;
+      const pH = p.bottom - p.top;
+      const eH = e.bottom - e.top;
+      assert.ok(
+        Math.abs(pW - eW) / eW <= 0.05,
+        `"${text}": largura da prévia (${pW.toFixed(1)}px) deve bater com a do PSD (${eW.toFixed(1)}px) em ±5%`
+      );
+      assert.ok(
+        Math.abs(pH - eH) / eH <= 0.05,
+        `"${text}": altura da prévia (${pH.toFixed(1)}px) deve bater com a do PSD (${eH.toFixed(1)}px) em ±5%`
+      );
+    }
+  } finally {
+    if (documentDescriptor) Object.defineProperty(globalThis, 'document', documentDescriptor);
+    else Reflect.deleteProperty(globalThis, 'document');
+    if (imageDescriptor) Object.defineProperty(globalThis, 'Image', imageDescriptor);
+    else Reflect.deleteProperty(globalThis, 'Image');
+    initializeCanvas(plainCanvas as any, makeImageData as any);
+  }
+});
