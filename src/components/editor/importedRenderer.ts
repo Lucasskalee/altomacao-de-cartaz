@@ -9,6 +9,7 @@ import {
   computeSafePriceFactor,
   computeUpperObstacleBottom,
   computeWholePriceLimits,
+  computeWholeWidthFit,
   MIN_SAFE_HORIZONTAL_SCALE,
 } from '../../features/scantech/priceLayout';
 
@@ -3641,19 +3642,24 @@ function drawPart(
         return;
       }
 
-      // Medição precisa no espaço do transform
+      // Medição precisa no espaço do transform. ATENÇÃO: neste ponto a
+      // fonte do contexto já é a fonte REDUZIDA pela trava de segurança
+      // (fontStr vem de computeSafePriceFontSize) — as medições já estão no
+      // tamanho final, por isso o fit partilhado entra SEM safeFactor.
       const measuredLocal = Math.max(1, context.measureText(value).width);
       const origLocal = Math.max(1, context.measureText(part.originalText || '0').width);
       const scaleX = Math.hypot(a, bm);
-      const unscaledPxWidth = measuredLocal * scaleX;
 
-      // Mantém a escala natural 1.0; só comprime se exceder o limite seguro da página.
-      // Mesma fórmula da exportação PSD (priceLayout.computeHorizontalScale).
+      // Mantém a escala natural 1.0; só comprime se exceder o limite seguro
+      // da página. Composição ÚNICA com as exportações
+      // (priceLayout.computeWholeWidthFit): trava primeiro, fit depois.
       const available = wholeAdjustment.availableWidth;
-      const hScale = computeHorizontalScale(unscaledPxWidth, available);
-
-      // Alinhamento à direita preservando a proximidade da vírgula e centavos
-      const deltaU = (origLocal - measuredLocal * hScale) / 2;
+      const { hScale, deltaU } = computeWholeWidthFit({
+        origLocal,
+        measuredLocal,
+        scaleX,
+        availableWidth: available,
+      });
       const targetTx = e + deltaU * a;
       // Trava de baseline vertical: para textos horizontais, preserva exatamente f sem oscilar para cima
       const targetTy = Math.abs(wholeAdjustment.originalRotDeg) > 1.2 ? f + deltaU * bm : f;

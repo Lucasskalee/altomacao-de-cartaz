@@ -64,9 +64,55 @@ export function computeHorizontalScale(
 }
 
 /**
+ * Fit de largura do inteiro — composição ÚNICA para prévia, exportação
+ * individual e exportação em lote, INCLUINDO a ordem das operações com a
+ * trava de segurança do obstáculo superior:
+ *
+ *   1º a trava reduz o preço (fator `safeFactor`);
+ *   2º o fit de largura é calculado sobre o texto JÁ REDUZIDO.
+ *
+ * É a ordem da prévia (que mede o texto com a fonte já encolhida pela
+ * trava). As exportações faziam o contrário — fit na fonte cheia e redução
+ * depois — e o resultado divergia sempre que os dois ajustes disparavam
+ * juntos (preço de 3+ dígitos com obstáculo, ex.: 999,99): a prévia
+ * terminava com a largura = largura disponível, a exportação com
+ * largura disponível × fator (~21% menor), e o deltaU de recentralização
+ * também divergia por ser medido em fontes diferentes.
+ *
+ * Contrato: `origLocal`/`measuredLocal` são as larguras medidas na fonte
+ * CHEIA (sem a trava). A função as reduz por `safeFactor` por dentro —
+ * exatamente o que a prévia obtém medindo com a fonte reduzida, pois a
+ * medição de texto é linear no tamanho da fonte. O `deltaU` retornado está
+ * em unidades locais da fonte REDUZIDA, pronto para
+ * `targetTx = e + deltaU * a` com o `a` do transform original, igual à
+ * prévia. Quem chama a partir da prévia (que já mede com a fonte reduzida)
+ * deve passar as medições reduzidas e NÃO informar `safeFactor`.
+ */
+export function computeWholeWidthFit(args: {
+  origLocal: number;
+  measuredLocal: number;
+  scaleX: number;
+  availableWidth: number;
+  safeFactor?: number;
+  minScale?: number;
+}): { hScale: number; deltaU: number } {
+  const f =
+    typeof args.safeFactor === 'number' && args.safeFactor > 0 && args.safeFactor < 1
+      ? args.safeFactor
+      : 1;
+  const measuredLocal = args.measuredLocal * f;
+  const origLocal = args.origLocal * f;
+  const unscaledPxWidth = measuredLocal * args.scaleX;
+  const hScale = computeHorizontalScale(unscaledPxWidth, args.availableWidth, args.minScale);
+  const deltaU = (origLocal - measuredLocal * hScale) / 2;
+  return { hScale, deltaU };
+}
+
+/**
  * Ajuste de largura do inteiro da caixa — espelho exato do ramo `boxWhole`
  * da prévia. Retorna o hScale e o deslocamento em unidades locais (deltaU)
  * para recentralizar o texto entre a quantidade e os centavos.
+ * (A trava de segurança não se aplica à caixa; só o piso do fit muda.)
  */
 export function computeBoxWholeFit(args: {
   measuredLocal: number;
@@ -74,10 +120,13 @@ export function computeBoxWholeFit(args: {
   scaleX: number;
   availBoxW: number;
 }): { hScale: number; deltaU: number } {
-  const unscaledPxWidth = args.measuredLocal * args.scaleX;
-  const hScale = computeHorizontalScale(unscaledPxWidth, args.availBoxW, BOX_WHOLE_MIN_HORIZONTAL_SCALE);
-  const deltaU = (args.origLocal - args.measuredLocal * hScale) / 2;
-  return { hScale, deltaU };
+  return computeWholeWidthFit({
+    origLocal: args.origLocal,
+    measuredLocal: args.measuredLocal,
+    scaleX: args.scaleX,
+    availableWidth: args.availBoxW,
+    minScale: BOX_WHOLE_MIN_HORIZONTAL_SCALE,
+  });
 }
 
 /**

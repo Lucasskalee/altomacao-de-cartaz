@@ -23,10 +23,10 @@ import { OFFICIAL_BOX_LAYERS, BOX_TEMPLATE_CANVAS, OFFICIAL_UN_LAYER_META, OFFIC
 import {
   boxWholeHorizontalCompression,
   computeBoxWholeFit,
-  computeHorizontalScale,
   computeSafePriceFactor,
   computeUpperObstacleBottom,
   computeWholePriceLimits,
+  computeWholeWidthFit,
   estimateZulliaWidth,
   type WholePriceObstacle,
 } from './priceLayout';
@@ -172,7 +172,9 @@ export function computeAdjustedWholeTransform(
   newWhole: string,
   fractionLayer?: Layer | null,
   canvasWidth = 1179,
-  extraObstacleLayers?: Array<Layer | null | undefined>
+  extraObstacleLayers?: Array<Layer | null | undefined>,
+  safeFactor = 1,
+  originalTextOverride?: string
 ): {
   transform: [number, number, number, number, number, number];
   horizontalScale: number;
@@ -181,7 +183,11 @@ export function computeAdjustedWholeTransform(
     return null;
   }
   const [a, bm, c, d, e, f] = wholeLayer.text.transform;
-  const origText = (wholeLayer.text.text || '0').trim();
+  // O lote troca o texto da camada ANTES de chamar esta função; sem o
+  // override, o "texto original" lido seria o texto NOVO e o deltaU de
+  // recentralização sairia de outra âncora (prévia/individual usam o texto
+  // original do PSD). Quem já chamou com o texto original não muda nada.
+  const origText = (originalTextOverride ?? wholeLayer.text.text ?? '0').trim() || '0';
   const value = newWhole.trim();
   const fontSize = typeof wholeLayer.text.style?.fontSize === 'number' && wholeLayer.text.style.fontSize > 0
     ? wholeLayer.text.style.fontSize
@@ -208,7 +214,6 @@ export function computeAdjustedWholeTransform(
   }
 
   const scaleX = Math.hypot(a, bm);
-  const unscaledPxWidth = measuredLocal * scaleX;
 
   // Limites horizontais partilhados com a prévia
   // (priceLayout.computeWholePriceLimits): a esquerda do obstáculo vem da
@@ -238,13 +243,23 @@ export function computeAdjustedWholeTransform(
     ),
   });
 
-  // Mesma fórmula da prévia (priceLayout.computeHorizontalScale, piso 0,35).
-  // Antes o piso da exportação era 0,48 e havia uma guarda de "mesmo ou
-  // menos dígitos" que a prévia não tem — os dois lados divergiam.
-  const hScale = computeHorizontalScale(unscaledPxWidth, availableWidth);
-
-  // Alinhamento à direita preservando a proximidade da vírgula
-  const deltaU = (origLocal - measuredLocal * hScale) / 2;
+  // Composição ÚNICA com a prévia (priceLayout.computeWholeWidthFit):
+  // trava de segurança PRIMEIRO, fit de largura sobre o texto já reduzido.
+  // Antes a exportação fazia o fit na fonte cheia (computeHorizontalScale
+  // sobre a largura integral, piso 0,35 — a guarda de "mesmo ou menos
+  // dígitos" e o piso 0,48 já tinham sido removidos) e aplicava a redução
+  // depois, na matriz: com os dois ajustes juntos (ex.: 999,99 com
+  // obstáculo) o PSD saía com largura = disponível × fator, ~21% menor
+  // que a prévia, e o deltaU também divergia. O fator em si continua sendo
+  // aplicado pelo chamador na matriz (applySafePriceFactorIfAny /
+  // applyBatchSafePriceFactor) — aqui ele só entra na MEDIÇÃO do fit.
+  const { hScale, deltaU } = computeWholeWidthFit({
+    origLocal,
+    measuredLocal,
+    scaleX,
+    availableWidth,
+    safeFactor,
+  });
   const targetTx = e + deltaU * a;
   // Trava de baseline: se o texto for horizontal, mantém estritamente f sem flutuar para cima ou para baixo
   const isHorizontal = Math.abs(bm) < 0.15;
@@ -830,6 +845,38 @@ function preparePsdForWriting(psd: Psd) {
   (psd.children ?? []).forEach(cleanLayer);
 }
 
+/**
+ * Varredura de obstáculos superiores — UMA única coleta para a exportação
+ * individual e a em lote (antes cada caminho tinha a sua cópia recursiva).
+ * A visibilidade EFETIVA propaga dos grupos: uma camada dentro de um grupo
+ * oculto entra com `visible: false`, igual ao importador da prévia
+ * (features/psd/importer: `parentVisible && !layer.hidden`). Sem a
+ * propagação, uma barrinha invisível (grupo oculto) encolhia o preço no
+ * PSD exportado sem encolher na prévia.
+ */
+export function collectObstacleScanLayers(
+  root: { children?: Layer[] },
+  excluded: Set<Layer>
+): Array<{ top: number; bottom: number; visible: boolean }> {
+  const out: Array<{ top: number; bottom: number; visible: boolean }> = [];
+  const walk = (container: { children?: Layer[] }, parentVisible: boolean): void => {
+    if (!container.children) return;
+    for (const child of container.children) {
+      const visible = parentVisible && !child.hidden;
+      if (
+        !excluded.has(child) &&
+        typeof child.top === 'number' &&
+        typeof child.bottom === 'number'
+      ) {
+        out.push({ top: child.top, bottom: child.bottom, visible });
+      }
+      if (child.children) walk(child, visible);
+    }
+  };
+  walk(root, true);
+  return out;
+}
+
 export async function executeScantechDirectExportJob(
   job: ScantechExportJob,
   io: ScantechDirectExportIo = defaultDirectExportIo
@@ -930,6 +977,65 @@ export async function executeScantechDirectExportJob(
     };
   }
 
+  // Trava de segurança do obstáculo superior — MESMA varredura da prévia
+  // (computeSafePriceFontSize) e da exportação individual
+  // (applySafePriceFactorIfAny), via priceLayout.computeUpperObstacleBottom
+  // + computeSafePriceFactor. Sem ela, o lote era o único caminho que
+  // exportava o preço sem o encolhimento: num PSD de loja com uma camada
+  // colada acima do preço (barrinha/underline sob o título, caso Amstel
+  // 269ml 2,79), a prévia encolhia o inteiro por 0,79 e o PSD da fila de
+  // impressão saía ~26% maior que o editor mostrava. Calculado UMA vez,
+  // antes de qualquer renderização de bitmap (que expande os bounds das
+  // camadas de preço e mudaria a varredura), e aplicado ao final do ajuste
+  // dos transforms, igual à exportação individual.
+  const batchPriceBlockTop = Math.min(
+    typeof wholeLayer.top === 'number' ? wholeLayer.top : Number.POSITIVE_INFINITY,
+    typeof fractionLayer.top === 'number' ? fractionLayer.top : Number.POSITIVE_INFINITY
+  );
+  const batchExcludedLayers = new Set<Layer>([wholeLayer, fractionLayer]);
+  const batchDecimalLayer = job.decimalLayerId ? resolveLayerByPath(psd, job.decimalLayerId) : null;
+  const batchFractionRuleLayer = job.fractionRuleLayerId
+    ? resolveLayerByPath(psd, job.fractionRuleLayerId)
+    : null;
+  if (batchDecimalLayer) batchExcludedLayers.add(batchDecimalLayer);
+  if (batchFractionRuleLayer) batchExcludedLayers.add(batchFractionRuleLayer);
+  // Coleta partilhada com a exportação individual (collectObstacleScanLayers):
+  // visibilidade efetiva propagada dos grupos, igual à prévia.
+  const batchObstacleScanLayers = collectObstacleScanLayers(psd, batchExcludedLayers);
+  const batchObstacleBottom = Number.isFinite(batchPriceBlockTop)
+    ? computeUpperObstacleBottom(batchObstacleScanLayers, batchPriceBlockTop, psd.height)
+    : 0;
+  // Fator da trava do INTEIRO, calculado ANTES de qualquer ajuste: entra na
+  // medição do fit de largura (computeAdjustedWholeTransform) para a ordem
+  // das operações ser a da prévia — trava primeiro, fit depois. O fator em
+  // si continua aplicado na matriz por applyBatchSafePriceFactor, ao final.
+  const batchWholeSafeFactor = computeSafePriceFactor({
+    boundsTop: typeof wholeLayer.top === 'number' ? wholeLayer.top : 0,
+    boundsBottom: typeof wholeLayer.bottom === 'number' ? wholeLayer.bottom : 0,
+    obstacleBottom: batchObstacleBottom,
+  });
+  const applyBatchSafePriceFactor = (layer: Layer): void => {
+    if (!layer.text?.transform || layer.text.transform.length !== 6) return;
+    const factor = computeSafePriceFactor({
+      boundsTop: typeof layer.top === 'number' ? layer.top : 0,
+      boundsBottom: typeof layer.bottom === 'number' ? layer.bottom : 0,
+      obstacleBottom: batchObstacleBottom,
+    });
+    if (factor < 1) {
+      const t = layer.text.transform;
+      t[0] *= factor;
+      t[1] *= factor;
+      t[2] *= factor;
+      t[3] *= factor;
+    }
+  };
+
+  // Texto ORIGINAL do inteiro, capturado antes da troca: o fit de largura
+  // recentraliza a partir dele (deltaU), igual à prévia e à exportação
+  // individual — depois da troca ele se perderia e a âncora do lote
+  // divergiria das demais (o texto novo viraria a própria referência).
+  const batchOriginalWholeText = (wholeLayer.text.text || '0').trim();
+
   // Altera os textos usando os valores da planilha
   wholeLayer.text.text = job.wholeValue.trim();
   fractionLayer.text.text = job.fractionValue.trim();
@@ -993,7 +1099,18 @@ export async function executeScantechDirectExportJob(
     }
   }
 
-  const adjJob = computeAdjustedWholeTransform(wholeLayer, job.wholeValue, fractionLayer, psd.width);
+  // Mesmos argumentos da exportação individual: obstáculos laterais
+  // (centavos + vírgula + traço), fator da trava na medição do fit e texto
+  // original do PSD como âncora do deltaU.
+  const adjJob = computeAdjustedWholeTransform(
+    wholeLayer,
+    job.wholeValue,
+    fractionLayer,
+    psd.width,
+    [batchDecimalLayer, batchFractionRuleLayer],
+    batchWholeSafeFactor,
+    batchOriginalWholeText
+  );
   if (adjJob) {
     wholeLayer.text.transform = adjJob.transform;
     normalizedTransformApplied = true;
@@ -1017,6 +1134,13 @@ export async function executeScantechDirectExportJob(
       }
     }
   }
+
+  // Trava de segurança do obstáculo superior: aplicada depois de todos os
+  // ajustes de transform (normalizedTransform / computeAdjustedWholeTransform
+  // / horizontalScale) e antes de renderizar os bitmaps, igual à exportação
+  // individual — o fator vai na matriz (aplicar também na fonte seria escala²).
+  applyBatchSafePriceFactor(wholeLayer);
+  applyBatchSafePriceFactor(fractionLayer);
 
   // Renderiza os bitmaps atualizados com matriz afim e bounds expandidos para exibição
   // imediata no Photoshop CS6 sem cortes e com a tipografia Zullia exata.
@@ -1969,21 +2093,9 @@ export async function exportDerivedPsdDirect(
     if (resolvedFractionLayer) excludedLayers.add(resolvedFractionLayer);
     excludedLayers.add(layer);
 
-    const obstacleScanLayers: Array<{ top: number; bottom: number; visible: boolean }> = [];
-    const collectObstacleLayers = (container: { children?: Layer[] }): void => {
-      if (!container.children) return;
-      for (const child of container.children) {
-        if (
-          !excludedLayers.has(child) &&
-          typeof child.top === 'number' &&
-          typeof child.bottom === 'number'
-        ) {
-          obstacleScanLayers.push({ top: child.top, bottom: child.bottom, visible: !child.hidden });
-        }
-        if (child.children) collectObstacleLayers(child);
-      }
-    };
-    collectObstacleLayers(psd);
+    // Coleta partilhada com o lote (collectObstacleScanLayers): visibilidade
+    // efetiva propagada dos grupos, igual à prévia.
+    const obstacleScanLayers = collectObstacleScanLayers(psd, excludedLayers);
 
     // Título/complemento entram com a condição própria da prévia
     // (só contam se começam acima da faixa de preço).
@@ -2013,14 +2125,24 @@ export async function exportDerivedPsdDirect(
     return safeObstacleCache;
   };
 
-  const applySafePriceFactorIfAny = (layer: Layer | null): void => {
-    if (!layer?.text?.transform || layer.text.transform.length !== 6) return;
+  // Fator da trava de uma camada, sem aplicar: o do INTEIRO precisa ser
+  // conhecido ANTES do fit de largura (computeAdjustedWholeTransform),
+  // para a ordem das operações ser a da prévia — trava primeiro, fit
+  // sobre o texto já reduzido. Aplicar o fator continua sendo papel de
+  // applySafePriceFactorIfAny, na matriz, ao final do ajuste.
+  const getSafePriceFactor = (layer: Layer | null): number => {
+    if (!layer) return 1;
     const { obstacleBottom } = getSafePriceObstacle(layer);
-    const factor = computeSafePriceFactor({
+    return computeSafePriceFactor({
       boundsTop: typeof layer.top === 'number' ? layer.top : 0,
       boundsBottom: typeof layer.bottom === 'number' ? layer.bottom : 0,
       obstacleBottom,
     });
+  };
+
+  const applySafePriceFactorIfAny = (layer: Layer | null): void => {
+    if (!layer?.text?.transform || layer.text.transform.length !== 6) return;
+    const factor = getSafePriceFactor(layer);
     if (factor < 1) {
       const t = layer.text.transform;
       t[0] *= factor;
@@ -2048,7 +2170,8 @@ export async function exportDerivedPsdDirect(
         payload.whole,
         fractionLayer,
         psd.width,
-        [decimalLayer, fractionRuleLayer]
+        [decimalLayer, fractionRuleLayer],
+        getSafePriceFactor(resolvedWholeLayer)
       );
       if (adj) {
         // adj.transform já aplica adj.horizontalScale em [a, bm]; NÃO duplicar em style.horizontalScale (evita hScale²)!
