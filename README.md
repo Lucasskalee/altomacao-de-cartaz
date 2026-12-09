@@ -4,6 +4,8 @@ Editor desktop de cartazes de oferta em A5 para supermercados, feito para a oper
 
 **Versão atual:** v0.11.9 · Windows x64 · funciona offline, sem serviços remotos nem banco de dados.
 
+![Skalee Cartaz](docs/imagens/capa.webp)
+
 ## O que o aplicativo faz
 
 - **Editor de cartazes A5** — nome, complemento, preço unitário e de caixa, unidade e código F7, com prévia em tempo real.
@@ -13,6 +15,24 @@ Editor desktop de cartazes de oferta em A5 para supermercados, feito para a oper
 - **Fila de impressão (Condutor)** — monta a fila de cartazes, exporta em lote e imprime em A5, com PNG a 300 DPI.
 - **Pastas de Ofertas** — campanhas por data (ex.: *Ofertas de Amanhã*), importação de planilhas Excel com mapeamento de colunas (F7, descrição e preço programado), vínculo automático dos cartazes pelo F7 e controle de status (`pendente`, `preparado`, `impresso`).
 - **Importação de Preços via DBF** — compara os preços do DBF com todos os cartazes do mesmo F7 antes de gravar, com backup, histórico local e restauração mediante confirmação.
+
+## Apresentação
+
+**O editor** — o cartaz é montado e ajustado com prévia em tempo real:
+
+![Editor do Skalee Cartaz](docs/imagens/editor.webp)
+
+**Automação de preços** — a tecnologia reconhece os preços da tabela e atualiza os cartazes automaticamente, sem digitar preço por preço:
+
+![Automação de preços](docs/imagens/automacao.webp)
+
+**O resultado na loja** — cartazes impressos em A5, prontos para a gôndola:
+
+![Cartazes impressos](docs/imagens/cartazes.webp)
+
+**Edição vermelha de ofertas** — modelo de alto impacto para campanhas e encartes:
+
+![Edição vermelha de ofertas](docs/imagens/edicao-vermelha.webp)
 
 ## Baixar e instalar
 
