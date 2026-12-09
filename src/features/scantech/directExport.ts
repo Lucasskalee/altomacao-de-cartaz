@@ -30,6 +30,10 @@ import {
   estimateZulliaWidth,
   type WholePriceObstacle,
 } from './priceLayout';
+import {
+  computeTransformedTextBitmapBounds,
+  type TextLineMetrics,
+} from './textBitmapBounds';
 
 let canvasReady = false;
 export function ensureCanvasInitialized(): void {
@@ -284,8 +288,14 @@ export function computeAdjustedWholeTransform(
  * No Photoshop CS6, camadas de texto dependem do canal de bitmap para exibição imediata ao abrir o arquivo.
  * Se o bitmap for descartado, o Photoshop CS6 colapsa os bounds da camada para 0x0, deixando o texto invisível.
  * Se o bitmap for estreito, o texto e os efeitos (traçado de 74px e dropShadow) são cortados nas bordas.
- * Esta função aplica um padding generoso (padX/padY), aplica a matriz afim nativa (setTransform) e desenha
- * o novo texto com a cor e baseline exatos da camada, garantindo exibição instantânea, completa e sem cortes.
+ * Esta função mede o texto de verdade e calcula os bounds pela geometria
+ * transformada completa (textBitmapBounds.computeTransformedTextBitmapBounds:
+ * cantos do retângulo local mapeados pela matriz + margem de efeitos, com o
+ * limite da página aplicado só no fim), aplica a matriz afim nativa
+ * (setTransform) e desenha o novo texto com a cor e baseline exatos da
+ * camada, garantindo exibição instantânea, completa e sem cortes — inclusive
+ * com rotações/escalas manuais do editor, que são preservadas, nunca
+ * normalizadas.
  */
 export function renderTextLayerToBitmap(
   layer: Layer,
@@ -327,74 +337,153 @@ export function renderTextLayerToBitmap(
   const charDiff = Math.max(0, longestLineLen - oldLen);
   const extraWidth = charDiff * 160;
 
-  let estimatedHalfW = 0;
-  let estimatedAscent = 0;
-  let estimatedDescent = 0;
-  let estimatedExtraBottom = 0;
+  const fontName = style?.font?.name ?? 'Zullia';
+  const fontFamily = resolveFontFamily(fontName, '"Brush Hand New", Arial, Impact, sans-serif');
+  const fontWeight = style?.fauxBold ? '700' : resolveFontWeight(fontName, '400');
+  const fontStyle = style?.fauxItalic ? 'italic ' : '';
+  const fontSize = typeof style?.fontSize === 'number' && style.fontSize > 0 ? style.fontSize : 50;
+  const effLeading =
+    style?.autoLeading === false && typeof style.leading === 'number' && style.leading > 0
+      ? style.leading
+      : fontSize * 1.1;
+  const fontString = `${fontStyle}${fontWeight} ${fontSize}px ${fontFamily}`;
+  const justification =
+    layer.text?.paragraphStyle?.justification ??
+    layer.text?.paragraphStyleRuns?.[0]?.style?.justification;
+  const resolvedAlign: CanvasTextAlign =
+    justification === 'left' || justification === 'justify-left'
+      ? 'left'
+      : justification === 'right' || justification === 'justify-right'
+        ? 'right'
+        : 'center';
+
+  let newLeft: number;
+  let newTop: number;
+  let newRight: number;
+  let newBottom: number;
+
   if (hasTransform) {
-    const [a, b, c, d] = transform;
-    const fontSize = typeof style?.fontSize === 'number' && style.fontSize > 0 ? style.fontSize : 50;
-    const effSx = Math.hypot(a, b) * hScale;
-    const effSy = Math.hypot(c, d) * vScale;
-    const effLeading =
-      style?.autoLeading === false && typeof style.leading === 'number' && style.leading > 0
-        ? style.leading
-        : fontSize * 1.1;
-    estimatedHalfW = Math.ceil((longestLineLen * fontSize * 0.68 * effSx) / 2) + 72;
-    estimatedAscent = Math.ceil(fontSize * 1.05 * effSy) + 48;
-    estimatedDescent = Math.ceil(fontSize * 0.35 * effSy) + 48;
-    if (lines.length > 1) {
-      estimatedExtraBottom = Math.ceil((lines.length - 1) * effLeading * effSy) + 48;
-    }
-  }
+    // Caixa pela geometria transformada real (textBitmapBounds): mede cada
+    // linha no canvas (métricas reais da fonte; no canvas simulado dos
+    // testes, que devolve len*10, cai para o estimador Zullia partilhado
+    // com a prévia) e mapeia os 4 cantos do retângulo local do texto pela
+    // matriz completa. A estimativa antiga — só módulos da matriz e
+    // ascent/descent fixos em torno da âncora — cortava 45–50% do glifo em
+    // camadas rotacionadas (diagnóstico 2026-12-08).
+    const scratch = createLayerCanvas(10, 10);
+    const mctx = scratch?.getContext?.('2d');
+    const lineMetrics: TextLineMetrics[] = lines.map(line => {
+      let inkLeft: number | null = null;
+      let inkRight: number | null = null;
+      let ascent = fontSize * 1.05;
+      let descent = fontSize * 0.35;
+      if (mctx && typeof mctx.measureText === 'function') {
+        try {
+          mctx.font = fontString;
+          mctx.textAlign = resolvedAlign;
+          const m = mctx.measureText(line);
+          if (
+            m &&
+            typeof m.width === 'number' &&
+            m.width > 0 &&
+            m.width !== line.length * 10
+          ) {
+            if (
+              typeof m.actualBoundingBoxLeft === 'number' &&
+              typeof m.actualBoundingBoxRight === 'number'
+            ) {
+              // Intervalo de tinta em relação ao ponto de alinhamento —
+              // inclui o bearing negativo (a tinta passa da largura de
+              // avanço; sem isto rotações cortavam ~3px da borda do glifo).
+              inkLeft = -m.actualBoundingBoxLeft;
+              inkRight = m.actualBoundingBoxRight;
+            } else {
+              inkLeft =
+                resolvedAlign === 'left' ? 0 : resolvedAlign === 'right' ? -m.width : -m.width / 2;
+              inkRight = inkLeft + m.width;
+            }
+            if (typeof m.actualBoundingBoxAscent === 'number' && m.actualBoundingBoxAscent > 0) {
+              ascent = m.actualBoundingBoxAscent;
+            }
+            if (typeof m.actualBoundingBoxDescent === 'number' && m.actualBoundingBoxDescent >= 0) {
+              descent = m.actualBoundingBoxDescent;
+            }
+          }
+        } catch {
+          // medição indisponível: fica o estimador abaixo
+        }
+      }
+      if (inkLeft === null || inkRight === null) {
+        const w = estimateZulliaWidth(line, fontSize);
+        inkLeft = resolvedAlign === 'left' ? 0 : resolvedAlign === 'right' ? -w : -w / 2;
+        inkRight = inkLeft + w;
+      }
+      return { left: inkLeft, right: inkRight, ascent, descent };
+    });
 
-  // Quando há matriz transform, calcula os bounds diretamente a partir do ponto-âncora (tx, ty)
-  // para evitar que salvamentos repetidos acumulem +280px de padding a cada vez.
-  let baseLeft: number;
-  let baseRight: number;
-  let baseTop: number;
-  let baseBottom: number;
-
-  if (hasTransform && estimatedHalfW > 0) {
-    const tx = transform[4];
-    const ty = transform[5];
-    const justification =
-      layer.text?.paragraphStyle?.justification ??
-      layer.text?.paragraphStyleRuns?.[0]?.style?.justification;
-    if (justification === 'left' || justification === 'justify-left') {
-      baseLeft = tx - 72;
-      baseRight = tx + estimatedHalfW * 2;
-    } else if (justification === 'right' || justification === 'justify-right') {
-      baseLeft = tx - estimatedHalfW * 2;
-      baseRight = tx + 72;
-    } else {
-      baseLeft = tx - estimatedHalfW;
-      baseRight = tx + estimatedHalfW;
+    // Margem de efeitos com a MESMA matemática do composite
+    // (applyCompositeLayerShadow): sombra desloca a tinta e o blur a
+    // espalha; o traço externo/centrado cresce para fora do glifo.
+    let shadowMargin: { dx: number; dy: number; blur: number } | null = null;
+    const shadow = layer.effects?.dropShadow?.find(item => item.enabled !== false);
+    if (shadow) {
+      const dist =
+        typeof shadow.distance === 'number' ? shadow.distance : (shadow.distance?.value ?? 0);
+      const angle = typeof shadow.angle === 'number' ? shadow.angle : 120;
+      const size = typeof shadow.size === 'number' ? shadow.size : (shadow.size?.value ?? 0);
+      if (dist !== 0 || size !== 0) {
+        const angleRad = (angle * Math.PI) / 180;
+        shadowMargin = {
+          dx: -Math.cos(angleRad) * dist,
+          dy: Math.sin(angleRad) * dist,
+          blur: size,
+        };
+      }
     }
-    baseTop = ty - estimatedAscent;
-    baseBottom = ty + estimatedDescent + estimatedExtraBottom;
+    let strokeOutset = 0;
+    const stroke = layer.effects?.stroke?.find(item => item.enabled !== false);
+    if (stroke) {
+      const size = typeof stroke.size === 'number' ? stroke.size : (stroke.size?.value ?? 0);
+      strokeOutset = stroke.position === 'inside' ? 0 : stroke.position === 'center' ? size / 2 : size;
+    }
+
+    const bounds = computeTransformedTextBitmapBounds({
+      transform: transform as [number, number, number, number, number, number],
+      hScale,
+      vScale,
+      lines: lineMetrics,
+      leading: effLeading,
+      shadow: shadowMargin,
+      strokeOutset,
+      pad: 2,
+      docWidth,
+      docHeight,
+    });
+    newLeft = bounds.left;
+    newTop = bounds.top;
+    newRight = bounds.right;
+    newBottom = bounds.bottom;
   } else {
     const padX = 80 + extraWidth;
     const padY = 50;
-    baseLeft = rawLeft - padX;
-    baseRight = rawRight + padX;
-    baseTop = rawTop - padY;
-    baseBottom = rawBottom + padY + estimatedExtraBottom;
+    newLeft = Math.max(0, Math.round(rawLeft - padX));
+    newRight =
+      typeof docWidth === 'number' && docWidth > 0
+        ? Math.min(docWidth, Math.round(rawRight + padX))
+        : Math.round(rawRight + padX);
+    newTop = Math.max(0, Math.round(rawTop - padY));
+    newBottom =
+      typeof docHeight === 'number' && docHeight > 0
+        ? Math.min(docHeight, Math.round(rawBottom + padY))
+        : Math.round(rawBottom + padY);
+    newRight = Math.max(newLeft + 1, newRight);
+    newBottom = Math.max(newTop + 1, newBottom);
   }
 
-  const newLeft = Math.max(0, Math.round(baseLeft));
-  const newRight = typeof docWidth === 'number' && docWidth > 0
-    ? Math.min(docWidth, Math.round(baseRight))
-    : Math.round(baseRight);
-  const newTop = Math.max(0, Math.round(baseTop));
-  const newBottom = typeof docHeight === 'number' && docHeight > 0
-    ? Math.min(docHeight, Math.round(baseBottom))
-    : Math.round(baseBottom);
-
   layer.left = newLeft;
-  layer.right = Math.max(newLeft + 1, newRight);
+  layer.right = newRight;
   layer.top = newTop;
-  layer.bottom = Math.max(newTop + 1, newBottom);
+  layer.bottom = newBottom;
 
   const width = Math.max(1, layer.right - layer.left);
   const height = Math.max(1, layer.bottom - layer.top);
@@ -408,24 +497,12 @@ export function renderTextLayerToBitmap(
       ctx.clearRect?.(0, 0, width, height);
       ctx.save?.();
 
-      const fontName = style?.font?.name ?? 'Zullia';
-      const fontFamily = resolveFontFamily(fontName, '"Brush Hand New", Arial, Impact, sans-serif');
-      const fontWeight = style?.fauxBold ? '700' : resolveFontWeight(fontName, '400');
-      const fontStyle = style?.fauxItalic ? 'italic ' : '';
       // Nunca assamos layer.effects.stroke dentro de layer.canvas: o Photoshop aplica o efeito Stroke
       // dinamicamente sobre os pixels da camada; assar strokeText aqui causava traçado duplo/borrado
       // em textos como "PILSEN / LATA - 269ML" e "CAIXA COM" até clicar na camada no Photoshop.
       // O preview composto (buildCompositeCanvasFromLayers) aplica layer.effects.stroke uma única vez.
       delete (layer as any).__skaleeBitmapHasStroke;
       ctx.fillStyle = colorHex(style?.fillColor as any, 'title');
-
-      const justification = layer.text?.paragraphStyle?.justification ?? layer.text?.paragraphStyleRuns?.[0]?.style?.justification;
-      const resolvedAlign: CanvasTextAlign =
-        justification === 'left' || justification === 'justify-left'
-          ? 'left'
-          : justification === 'right' || justification === 'justify-right'
-            ? 'right'
-            : 'center';
 
       if (hasTransform) {
         const [a, b, c, d, tx, ty] = transform;
@@ -436,13 +513,7 @@ export function renderTextLayerToBitmap(
         ctx.setTransform?.(a * hScale, b * hScale, c * vScale, d * vScale, localTx, localTy);
         ctx.textAlign = resolvedAlign;
         ctx.textBaseline = 'alphabetic';
-
-        const fontSize = typeof style?.fontSize === 'number' && style.fontSize > 0 ? style.fontSize : 50;
-        const effLeading =
-          style?.autoLeading === false && typeof style.leading === 'number' && style.leading > 0
-            ? style.leading
-            : fontSize * 1.1;
-        ctx.font = `${fontStyle}${fontWeight} ${fontSize}px ${fontFamily}`;
+        ctx.font = fontString;
 
         lines.forEach((lineText, idx) => {
           const lineY = idx * effLeading;
@@ -1135,6 +1206,54 @@ export async function executeScantechDirectExportJob(
     }
   }
 
+  // Ajustes manuais do editor (job.layerAdjustments) — paridade com a
+  // exportação individual: o manual compõe SOBRE o transform já
+  // auto-ajustado (normalização + fit de largura), nunca o substitui nem é
+  // aplicado duas vezes. Antes desta etapa o lote ignorava os ajustes: uma
+  // rotação de 180° feita no editor saía só na exportação individual, e o
+  // PSD da fila divergia do estado final do editor. Cada camada entra UMA
+  // vez (appliedBatchAdjustmentIds); rotate/skew do job são da normalização
+  // automática do template e não contêm o ajuste manual, logo não há
+  // duplicação com eles.
+  const batchLayerAdjustments = job.layerAdjustments ?? {};
+  const appliedBatchAdjustmentIds = new Set<string>();
+  const applyBatchAdjustment = (
+    layer: Layer | null,
+    layerId: string | null | undefined,
+    isAutoAdjustedWhole = false,
+    rebaseToCurrent = false
+  ): boolean => {
+    if (!layer || !layerId) return false;
+    const spec = batchLayerAdjustments[layerId];
+    if (!spec || appliedBatchAdjustmentIds.has(layerId)) return false;
+    appliedBatchAdjustmentIds.add(layerId);
+    const effectiveSpec: PsdLayerAdjustmentSpec =
+      rebaseToCurrent && layer.text?.transform && layer.text.transform.length === 6
+        ? {
+            ...spec,
+            origTransform: [...layer.text.transform] as [number, number, number, number, number, number],
+          }
+        : spec;
+    return applyPartAdjustmentToPsdLayer(layer, effectiveSpec, isAutoAdjustedWhole);
+  };
+  // O inteiro segue a regra do individual: se houve auto-ajuste (transform
+  // normalizado ou fit), o manual é rebaseado para o transform corrente.
+  const batchWholeAutoAdjusted = normalizedTransformApplied;
+  applyBatchAdjustment(wholeLayer, job.wholeLayerId, batchWholeAutoAdjusted, batchWholeAutoAdjusted);
+  applyBatchAdjustment(fractionLayer, job.fractionLayerId);
+  if (batchDecimalLayer) {
+    const changed = applyBatchAdjustment(batchDecimalLayer, job.decimalLayerId);
+    if (changed && batchDecimalLayer.text) {
+      renderTextLayerToBitmap(batchDecimalLayer, batchDecimalLayer.text.text || '', psd.width, psd.height);
+    }
+  }
+  if (batchFractionRuleLayer) {
+    const changed = applyBatchAdjustment(batchFractionRuleLayer, job.fractionRuleLayerId);
+    if (changed && batchFractionRuleLayer.text) {
+      renderTextLayerToBitmap(batchFractionRuleLayer, batchFractionRuleLayer.text.text || '', psd.width, psd.height);
+    }
+  }
+
   // Trava de segurança do obstáculo superior: aplicada depois de todos os
   // ajustes de transform (normalizedTransform / computeAdjustedWholeTransform
   // / horizontalScale) e antes de renderizar os bitmaps, igual à exportação
@@ -1155,7 +1274,26 @@ export async function executeScantechDirectExportJob(
       );
     }
     if (validityLayer && validityLayer.text) {
+      applyBatchAdjustment(validityLayer, job.validityLayerId);
       renderTextLayerToBitmap(validityLayer, validityApplied, psd.width, psd.height);
+    }
+  }
+
+  // Varredura dos ajustes restantes (título, complemento, embalagem/unidade
+  // e qualquer outra camada editável do artwork) — mesmo papel da varredura
+  // final da exportação individual: aplica o ajuste e re-renderiza o bitmap
+  // da camada de texto, para o lote reproduzir o estado final do editor
+  // também fora do bloco de preço (ex.: grupo centavos+traço+vírgula+unidade
+  // deslocado junto no editor).
+  for (const [layerId, spec] of Object.entries(batchLayerAdjustments)) {
+    if (appliedBatchAdjustmentIds.has(layerId)) continue;
+    if (isVirtualLayerId(layerId)) continue;
+    const layer = resolveLayerByPath(psd, layerId);
+    if (!layer) continue;
+    appliedBatchAdjustmentIds.add(layerId);
+    const changed = applyPartAdjustmentToPsdLayer(layer, spec, false);
+    if (changed && layer.text) {
+      renderTextLayerToBitmap(layer, layer.text.text || '', psd.width, psd.height);
     }
   }
 

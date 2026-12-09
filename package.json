@@ -10,6 +10,7 @@
     "tauri": "tauri",
     "typecheck": "tsc --noEmit",
     "test": "node scripts/test.mjs",
+    "test:pixels": "node scripts/test-pixels.mjs",
     "check:config": "node scripts/check-config.mjs"
   },
   "dependencies": {
@@ -19,6 +20,7 @@
     "react-dom": "^19.0.0"
   },
   "devDependencies": {
+    "@napi-rs/canvas": "^1.2.1",
     "@tauri-apps/cli": "^2.0.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",

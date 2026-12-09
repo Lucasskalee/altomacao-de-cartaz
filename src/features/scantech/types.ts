@@ -1,5 +1,6 @@
 import type { ImportedArtwork } from '../cartazes/types';
 import type { ColumnMapping } from '../ofertas/excel';
+import type { PsdLayerAdjustmentSpec } from './directExport';
 
 export type PhotoshopStatus = {
   available: boolean;
@@ -115,6 +116,14 @@ export type ScantechExportJob = {
   safeRightLimit?: number | null;
   horizontalScale?: number | null;
   normalizedTransform?: [number, number, number, number, number, number] | null;
+  /**
+   * Ajustes manuais do editor (dx/dy/escala/rotação/texto/cor/visibilidade)
+   * por camada, extraídos do artwork com a MESMA extração da exportação
+   * individual (extractLayerAdjustmentsFromArtwork). Sem este campo, o lote
+   * ignorava as transformações manuais e divergia do estado final do editor.
+   * Aplicados uma única vez, sobre o transform já auto-ajustado.
+   */
+  layerAdjustments?: Record<string, PsdLayerAdjustmentSpec>;
   allowSamePath?: boolean;
 };
 

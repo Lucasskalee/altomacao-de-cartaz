@@ -41,6 +41,7 @@ import {
   detectPhotoshop,
   duplicateScantechCampaign,
   exportScantechPsds,
+  extractLayerAdjustmentsFromArtwork,
   linkCartazAndPsdToScantechItem,
   listScantechCampaigns,
   saveScantechCampaign,
@@ -660,6 +661,10 @@ export function ScantechCreator({
             safeRightLimit: adjustment?.safeRightLimit ?? 0,
             horizontalScale: adjustment?.horizontalScale ?? 1,
             normalizedTransform: adjustment?.normalized ? adjustment.normalizedTransform : null,
+            // Ajustes manuais do editor (rotação/escala/posição por camada):
+            // mesma extração da exportação individual — sem isto o lote
+            // exportava o PSD sem as transformações que o usuário fez.
+            layerAdjustments: v.artwork ? extractLayerAdjustmentsFromArtwork(v.artwork) : undefined,
             allowSamePath: false,
           };
         })

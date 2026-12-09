@@ -761,6 +761,7 @@ export async function scanScantechPsdFolder(folderPath: string): Promise<Scanned
 export {
   exportScantechPsdsDirect,
   executeScantechDirectExportJob,
+  extractLayerAdjustmentsFromArtwork,
   resolveLayerByPath,
   findFirstTextLayerMatching,
   validateExportJobBasics,
