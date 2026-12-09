@@ -824,6 +824,174 @@ export function harmonizeValidityLayerWithVencimento(psd: Psd, valLayer: Layer):
   return updatedSiblings;
 }
 
+/**
+ * Rodapé de vencimento no PSD exportado para cartazes de OFERTA cuja camada
+ * de validade é o texto solto "OFERTA VÁLIDA ATÉ <data>" — paridade com a
+ * prévia (importedRenderer.resolveOfertaValidityFooterDate /
+ * drawVencimentoFooterSection sem avisos), decisão do Lucas (2026-12-09):
+ * a camada solta é OCULTADA e o rodapé (faixa branca + linha divisória +
+ * camada de texto editável "VENCIMENTO <data>") entra como camadas novas
+ * no topo do documento, com a MESMA geometria proporcional da prévia.
+ */
+export const OFERTA_VALIDADE_ATE_LAYER_RE = /(?:oferta\s+v[aá]lida\s+at[eé]|v[aá]lid[ao]\s+at[eé])/i;
+
+function collectAllPsdLayers(container: { children?: Layer[] }, out: Layer[] = []): Layer[] {
+  if (!container?.children) return out;
+  for (const layer of container.children) {
+    out.push(layer);
+    if (layer.children) collectAllPsdLayers(layer, out);
+  }
+  return out;
+}
+
+/**
+ * Extrai a data de um texto de validade removendo o prefixo e normalizando
+ * os espaços em volta da barra: "OFERTA VÁLIDA ATÉ 31 / 12" -> "31/12".
+ */
+export function extractValidityDateFromText(raw?: string | null): string | null {
+  if (!raw) return null;
+  const cleaned = raw
+    .replace(/^(?:oferta\s+v[aá]lida\s+at[eé]|v[aá]lid[ao]\s+at[eé]|vencimento)\s*/i, '')
+    .replace(/\s*\/\s*/g, '/')
+    .trim();
+  const match = cleaned.match(/\d{1,2}\/\d{1,2}(?:\/\d{2,4})?/);
+  return match ? match[0] : null;
+}
+
+/**
+ * Data do rodapé para o PSD exportado, ou null quando o documento não tem
+ * camada/texto no padrão "OFERTA VÁLIDA ATÉ". Fonte da data, nesta ordem:
+ * campo de validade do job/payload; camada correspondente VISÍVEL (em
+ * duplicadas empilhadas vale a visível); camada resolvida pelo id; qualquer
+ * camada correspondente.
+ */
+export function resolveOfertaValidityFooterDateInPsd(
+  psd: Psd,
+  opts: { validityText?: string | null; validityLayerId?: string | null }
+): string | null {
+  const allLayers = collectAllPsdLayers(psd);
+  const matching = allLayers.filter(
+    l => l.text && OFERTA_VALIDADE_ATE_LAYER_RE.test(l.text.text || '')
+  );
+  const resolved = opts.validityLayerId ? resolveLayerByPath(psd, opts.validityLayerId) : null;
+  const fieldText = (opts.validityText ?? '').trim();
+  const hasPattern =
+    matching.length > 0 ||
+    OFERTA_VALIDADE_ATE_LAYER_RE.test(fieldText) ||
+    Boolean(resolved?.text && OFERTA_VALIDADE_ATE_LAYER_RE.test(resolved.text.text || ''));
+  if (!hasPattern) return null;
+  const visibleMatch = matching.find(l => !l.hidden);
+  return (
+    extractValidityDateFromText(fieldText) ??
+    extractValidityDateFromText(visibleMatch?.text?.text) ??
+    extractValidityDateFromText(resolved?.text?.text) ??
+    extractValidityDateFromText(matching[0]?.text?.text)
+  );
+}
+
+/**
+ * Oculta as camadas soltas "OFERTA VÁLIDA ATÉ" (e a camada de validade
+ * resolvida) e acrescenta o rodapé de vencimento sem avisos: uma camada
+ * raster com a faixa branca + linha divisória + sublinhado e uma camada de
+ * TEXTO editável "VENCIMENTO <data>" (Arial-BoldMT, como as camadas nativas
+ * do rodapé de vencimento harmonizadas acima), com bitmap renderizado pela
+ * mesma renderTextLayerToBitmap de todas as camadas — o composite
+ * reconstruído e o Photoshop mostram o rodapé igual ao da prévia.
+ */
+export function applyOfertaValidityFooterToPsd(
+  psd: Psd,
+  dateText: string,
+  validityLayerId?: string | null
+): boolean {
+  const W = psd.width ?? 0;
+  const H = psd.height ?? 0;
+  if (!W || !H || !dateText) return false;
+
+  // Geometria idêntica à da prévia (drawVencimentoFooterSection).
+  const lineY = Math.round(H * 0.888);
+  const lineLeft = Math.round(W * 0.065);
+  const lineRight = Math.round(W * 0.935);
+  const barThickness = Math.max(6, Math.round(H * 0.0075));
+  const titleFontSize = Math.max(16, Math.round(H * 0.024));
+  const titleY = Math.round(H * 0.922);
+  const headingText = `VENCIMENTO ${dateText.toUpperCase()}`;
+
+  // 1. Oculta o texto solto: todas as camadas no padrão + a resolvida.
+  for (const layer of collectAllPsdLayers(psd)) {
+    if (layer.text && OFERTA_VALIDADE_ATE_LAYER_RE.test(layer.text.text || '')) {
+      layer.hidden = true;
+    }
+  }
+  if (validityLayerId) {
+    const resolved = resolveLayerByPath(psd, validityLayerId);
+    if (resolved?.text) resolved.hidden = true;
+  }
+
+  // Largura do título para o sublinhado (mesma regra da prévia).
+  const scratch = createLayerCanvas(10, 10);
+  const mctx = scratch?.getContext?.('2d');
+  let headingWidth = headingText.length * titleFontSize * 0.62;
+  if (mctx && typeof mctx.measureText === 'function') {
+    try {
+      mctx.font = `900 ${titleFontSize}px "Arial Black", ArialMT, Arial, sans-serif`;
+      const measured = mctx.measureText(headingText).width;
+      if (measured > 0 && measured !== headingText.length * 10) headingWidth = measured;
+    } catch {
+      // sem medição real: fica a estimativa
+    }
+  }
+  const underlineW = Math.min(
+    Math.round(W * 0.44),
+    Math.max(Math.round(W * 0.36), Math.round(headingWidth) + 8)
+  );
+  const underlineY = Math.round(H * 0.927);
+  const underlineH = Math.max(3, Math.round(H * 0.004));
+
+  // 2. Faixa raster: fundo branco + linha divisória + sublinhado.
+  const bandTop = lineY - barThickness;
+  const bandCanvas = createLayerCanvas(W, H - bandTop);
+  const bctx = bandCanvas?.getContext?.('2d');
+  if (bctx) {
+    bctx.fillStyle = '#ffffff';
+    bctx.fillRect(0, 0, W, H - bandTop);
+    bctx.fillStyle = '#000000';
+    bctx.fillRect(lineLeft, lineY - bandTop, lineRight - lineLeft, barThickness);
+    bctx.fillRect(lineLeft, underlineY - bandTop, underlineW, underlineH);
+  }
+  const bandLayer = {
+    name: 'Rodapé Vencimento (faixa)',
+    left: 0,
+    top: bandTop,
+    right: W,
+    bottom: H,
+    canvas: bandCanvas,
+  } as unknown as Layer;
+
+  // 3. Título como camada de texto editável com bitmap fiel.
+  const headingLayer = {
+    name: headingText,
+    left: lineLeft,
+    top: Math.max(0, Math.round(titleY - titleFontSize * 1.05)),
+    right: Math.min(W, Math.round(lineLeft + headingWidth + 16)),
+    bottom: Math.min(H, Math.round(titleY + titleFontSize * 0.35)),
+    text: {
+      text: headingText,
+      transform: [1, 0, 0, 1, lineLeft, titleY],
+      style: {
+        font: { name: 'Arial-BoldMT' },
+        fontSize: titleFontSize,
+        fillColor: { r: 0, g: 0, b: 0 },
+      },
+      paragraphStyle: { justification: 'left' },
+    },
+  } as unknown as Layer;
+  renderTextLayerToBitmap(headingLayer, headingText, W, H);
+
+  if (!psd.children) psd.children = [];
+  psd.children.push(bandLayer, headingLayer);
+  return true;
+}
+
 export function validateExportJobBasics(job: ScantechExportJob): string | null {
   if (!job.wholeValue || !job.wholeValue.trim() || !/^\d+$/.test(job.wholeValue.trim())) {
     return `F7 ${job.f7}: Parte inteira do preço (Reais) inválida.`;
@@ -1111,8 +1279,19 @@ export async function executeScantechDirectExportJob(
   wholeLayer.text.text = job.wholeValue.trim();
   fractionLayer.text.text = job.fractionValue.trim();
 
+  // Rodapé de vencimento no lugar do "OFERTA VÁLIDA ATÉ" solto (decisão do
+  // Lucas, 2026-12-09): detectado ANTES de qualquer troca de texto, porque
+  // a data pode vir do texto original da camada. Com o rodapé ativo, a
+  // camada solta não é atualizada nem renderizada — ela é ocultada e o
+  // rodapé é acrescentado ao final (applyOfertaValidityFooterToPsd),
+  // igual à prévia e à exportação individual.
+  const ofertaFooterDate = resolveOfertaValidityFooterDateInPsd(psd, {
+    validityText: job.validityText,
+    validityLayerId: job.validityLayerId,
+  });
+
   let validityApplied = '';
-  if (job.validityText) {
+  if (job.validityText && !ofertaFooterDate) {
     let validityLayer = resolveLayerByPath(psd, job.validityLayerId);
     if (!validityLayer || !validityLayer.text) {
       validityLayer = findFirstTextLayerMatching(
@@ -1295,6 +1474,13 @@ export async function executeScantechDirectExportJob(
     if (changed && layer.text) {
       renderTextLayerToBitmap(layer, layer.text.text || '', psd.width, psd.height);
     }
+  }
+
+  // Rodapé de vencimento (sem avisos) substituindo o "OFERTA VÁLIDA ATÉ"
+  // solto: aplicado depois de todos os ajustes/renderizações, para a
+  // ocultação da camada valer no composite e no arquivo final.
+  if (ofertaFooterDate) {
+    applyOfertaValidityFooterToPsd(psd, ofertaFooterDate, job.validityLayerId);
   }
 
   const rebuiltComposite = buildCompositeCanvasFromLayers(psd);
@@ -2425,7 +2611,20 @@ export async function exportDerivedPsdDirect(
     }
   }
 
-  if (payload.validityText) {
+  // Rodapé de vencimento no lugar do "OFERTA VÁLIDA ATÉ" solto (decisão do
+  // Lucas, 2026-12-09): detectado ANTES da troca de texto abaixo. Com o
+  // rodapé ativo, a camada solta não é atualizada — é ocultada e o rodapé
+  // entra ao final (applyOfertaValidityFooterToPsd), igual à prévia e ao
+  // lote. O modelo Vencimento fica fora: lá o rodapé é nativo do template.
+  const ofertaFooterDate =
+    payload.posterModel === 'vencimento'
+      ? null
+      : resolveOfertaValidityFooterDateInPsd(psd, {
+          validityText: payload.validityText,
+          validityLayerId: payload.roles.validityLayerId,
+        });
+
+  if (payload.validityText && !ofertaFooterDate) {
     let valLayer = resolveLayerByPath(psd, payload.roles.validityLayerId);
     if (!valLayer || !valLayer.text) {
       valLayer = findFirstTextLayerMatching(
@@ -3600,6 +3799,15 @@ function scaleAndCenterPriceLayer(
         }
         updatedAnyText = true;
       }
+    }
+  }
+
+  // Rodapé de vencimento (sem avisos) substituindo o "OFERTA VÁLIDA ATÉ"
+  // solto: por último, depois de ajustes e das camadas de caixa, para a
+  // ocultação valer e o rodapé ficar no topo do documento.
+  if (ofertaFooterDate) {
+    if (applyOfertaValidityFooterToPsd(psd, ofertaFooterDate, payload.roles.validityLayerId)) {
+      updatedAnyText = true;
     }
   }
 

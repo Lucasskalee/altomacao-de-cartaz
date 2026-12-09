@@ -629,3 +629,106 @@ test('P7. Persistência: ajustes do .skcartaz real sobrevivem a salvar/reabrir e
   assert.deepEqual(after, before, 'salvar → reabrir deve preservar todos os ajustes manuais');
   console.log(`[P7] ajustes extraídos: ${Object.keys(before).join(', ')}`);
 });
+
+// ============================================================================
+// P8 — Rodapé de vencimento substitui o "OFERTA VÁLIDA ATÉ" (PSD real Guaraná)
+// Decisão do Lucas (2026-12-09): em cartazes de oferta importados, o texto
+// solto "OFERTA VÁLIDA ATÉ <data>" some e entra o rodapé (faixa branca +
+// linha + "VENCIMENTO <data>", SEM avisos). O Guaraná lata 350ML é o caso
+// das duplicadas empilhadas: visível "13 / 12", oculta "14/09" — vale a
+// visível. As asserções são diferenciais: mesma região medida no composite
+// ORIGINAL (com o texto solto) e na prévia nova (com o rodapé).
+// ============================================================================
+
+const GUARANA_PSD = join(FIXTURE_DIR, 'REFRIGERANTE_GUARAN__ANTARCTICA_LATA_350ML.psd');
+const HAS_GUARANA = existsSync(GUARANA_PSD);
+
+test('P8. Guaraná real: rodapé de vencimento renderizado, texto solto ausente, duplicada usa a visível', { skip: !HAS_GUARANA }, async () => {
+  const { analyzePsd, buildArtwork } = await import('../src/features/psd/importer');
+  const { drawImported, resolveOfertaValidityFooterDate } = await import(
+    '../src/components/editor/importedRenderer'
+  );
+  const { Image: NapiImage } = await import('@napi-rs/canvas');
+  const imageDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'Image');
+  Object.defineProperty(globalThis, 'Image', { configurable: true, value: NapiImage });
+
+  try {
+    const raw = readFileSync(GUARANA_PSD);
+    const buffer = raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength) as ArrayBuffer;
+
+    // Controle: composite do PSD original, com o texto solto visível.
+    const sourcePsd = readPsd(buffer, { useImageData: true, throwForMissingFeatures: false }) as Psd;
+    const sourceComposite = buildCompositeCanvasFromLayers(sourcePsd) as any;
+    assert.ok(sourceComposite, 'composite do PSD original deve ser reconstruído');
+
+    // Importação pelo caminho real do app.
+    const analysis = await analyzePsd(buffer, 'REFRIGERANTE_GUARAN__ANTARCTICA_LATA_350ML.psd');
+    const artwork = buildArtwork(analysis, analysis.suggested);
+    assert.notEqual(artwork.posterModel, 'vencimento');
+    const validityPart = artwork.priceParts.find(p => p.role === 'validity');
+    assert.ok(validityPart, 'camada de validade deve ser mapeada pelo importador');
+    assert.equal(
+      validityPart!.originalText,
+      'OFERTA VÁLIDA ATÉ 13 / 12',
+      'a camada mapeada é a VISÍVEL (13/12), não a duplicada oculta (14/09)'
+    );
+    assert.equal(resolveOfertaValidityFooterDate(artwork, undefined), '13/12');
+
+    // Prévia real (canvas Skia) no tamanho nativo do PSD.
+    const preview = createCanvas(1179, 1770) as any;
+    await drawImported(preview, artwork, '2,99', 1179, 1770, undefined, undefined);
+    saveEvidence('p8-guarana-rodape-vencimento', preview, { guara: 'preview' });
+    saveEvidence('p8-guarana-original-controle', sourceComposite, { guara: 'source' });
+
+    const darkFraction = (canvas: any, x0: number, y0: number, x1: number, y1: number) => {
+      const img = canvas.getContext('2d').getImageData(x0, y0, x1 - x0, y1 - y0);
+      let dark = 0;
+      for (let i = 0; i < img.data.length; i += 4) {
+        if (img.data[i] < 60 && img.data[i + 1] < 60 && img.data[i + 2] < 60) dark++;
+      }
+      return dark / (img.width * img.height);
+    };
+    const whiteFraction = (canvas: any, x0: number, y0: number, x1: number, y1: number) => {
+      const img = canvas.getContext('2d').getImageData(x0, y0, x1 - x0, y1 - y0);
+      let white = 0;
+      for (let i = 0; i < img.data.length; i += 4) {
+        if (img.data[i] > 245 && img.data[i + 1] > 245 && img.data[i + 2] > 245) white++;
+      }
+      return white / (img.width * img.height);
+    };
+
+    // 1. Linha divisória do rodapé: faixa preta sólida em y≈1572 (0,888×1770).
+    const lineDark = darkFraction(preview, 200, 1572, 900, 1585);
+    assert.ok(lineDark > 0.9, `linha divisória deve ser sólida (escuros=${(lineDark * 100).toFixed(1)}%)`);
+
+    // 2. Título do rodapé presente à esquerda ("VENCIMENTO 13/12", baseline 1632).
+    const headingDark = darkFraction(preview, 77, 1588, 480, 1645);
+    assert.ok(headingDark > 0.05, `título do rodapé deve ter tinta (escuros=${(headingDark * 100).toFixed(1)}%)`);
+
+    // 3. Texto solto ausente: na metade direita da caixa do texto original
+    // (116..1051 × 1616..1689), o original tem glifos de "ATÉ 13 / 12" e a
+    // prévia nova tem só a faixa branca.
+    const looseRegionSource = darkFraction(sourceComposite, 700, 1620, 1000, 1680);
+    const looseRegionPreview = darkFraction(preview, 700, 1620, 1000, 1680);
+    assert.ok(
+      looseRegionSource > 0.02,
+      `controle: o PSD original TEM texto solto na região (escuros=${(looseRegionSource * 100).toFixed(1)}%)`
+    );
+    assert.ok(
+      looseRegionPreview < 0.01,
+      `prévia nova NÃO pode ter o texto solto na região (escuros=${(looseRegionPreview * 100).toFixed(2)}%)`
+    );
+
+    // 4. Faixa branca cobre o canto inferior direito (fundo da arte era colorido).
+    const bandWhite = whiteFraction(preview, 950, 1700, 1100, 1760);
+    assert.ok(bandWhite > 0.99, `faixa branca do rodapé deve cobrir a base (brancos=${(bandWhite * 100).toFixed(1)}%)`);
+
+    console.log(
+      `[P8] linha=${(lineDark * 100).toFixed(1)}% título=${(headingDark * 100).toFixed(1)}% ` +
+        `solto fonte=${(looseRegionSource * 100).toFixed(1)}% solto prévia=${(looseRegionPreview * 100).toFixed(2)}% faixa=${(bandWhite * 100).toFixed(1)}%`
+    );
+  } finally {
+    if (imageDescriptor) Object.defineProperty(globalThis, 'Image', imageDescriptor);
+    else delete (globalThis as any).Image;
+  }
+});

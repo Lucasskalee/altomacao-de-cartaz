@@ -9,6 +9,7 @@ import './history.test';
 import './filtros.test';
 import './textAdjustment.test';
 import './visualFidelity.test';
+import './validityFooter.test';
 import './psdColorDepth.test';
 import './boxPrice.test';
 import assert from 'node:assert/strict';

@@ -1158,6 +1158,58 @@ export function getDestaqueLayoutTransform(
   };
 }
 
+/**
+ * Cartazes de oferta importados de PSD (Red Bull, Guaraná, H2OH, Sukita...)
+ * trazem a validade como texto solto "OFERTA VÁLIDA ATÉ <data>" na parte
+ * inferior. Decisão do Lucas (2026-12-09): esse texto NÃO é mais desenhado
+ * solto — no lugar, o app desenha o rodapé no formato do modelo Vencimento
+ * (faixa branca + linha divisória + "VENCIMENTO <data>"), SEM os avisos
+ * "ITEM PRÓXIMO AO VENCIMENTO / NÃO EFETUAMOS A TROCA".
+ */
+export const OFERTA_VALIDADE_ATE_PATTERN = /(?:oferta\s+v[aá]lida\s+at[eé]|v[aá]lid[ao]\s+at[eé])/i;
+
+const VALIDITY_DATE_EXTRACT_PATTERN = /\d{1,2}\/\d{1,2}(?:\/\d{2,4})?/;
+
+/**
+ * Extrai a data de um texto de validade, removendo o prefixo
+ * ("OFERTA VÁLIDA ATÉ", "VÁLIDO ATÉ", "VENCIMENTO") e normalizando os
+ * espaços em volta da barra: "31 / 12" -> "31/12". Retorna null quando
+ * não há data no texto.
+ */
+export function normalizeValidityDateText(raw?: string | null): string | null {
+  if (!raw) return null;
+  const cleaned = raw
+    .replace(/^(?:oferta\s+v[aá]lida\s+at[eé]|v[aá]lid[ao]\s+at[eé]|vencimento)\s*/i, '')
+    .replace(/\s*\/\s*/g, '/')
+    .trim();
+  const match = cleaned.match(VALIDITY_DATE_EXTRACT_PATTERN);
+  return match ? match[0] : null;
+}
+
+/**
+ * Data do rodapé de vencimento para cartazes de OFERTA com camada no padrão
+ * "OFERTA VÁLIDA ATÉ <data>" — ou null quando o cartaz não entra na regra
+ * (modelo vencimento, sem camada de validade, ou texto fora do padrão).
+ * Fonte da data: o campo de validade do cartaz quando preenchido; senão, o
+ * texto original da camada. A camada em `priceParts` já é a VISÍVEL do PSD:
+ * o importador só sugere camadas visíveis, então em duplicadas empilhadas
+ * vale a data da camada visível (a oculta nem entra no artwork).
+ */
+export function resolveOfertaValidityFooterDate(
+  artwork?: ImportedArtwork | null,
+  validityText?: string
+): string | null {
+  if (!artwork || artwork.posterModel === 'vencimento') return null;
+  const part = artwork.priceParts?.find(p => p.role === 'validity' && !p.hidden);
+  if (!part) return null;
+  const layerText = (part.originalText ?? '').trim();
+  const fieldText = (validityText ?? '').trim();
+  if (!OFERTA_VALIDADE_ATE_PATTERN.test(layerText) && !OFERTA_VALIDADE_ATE_PATTERN.test(fieldText)) {
+    return null;
+  }
+  return normalizeValidityDateText(fieldText || layerText) ?? normalizeValidityDateText(layerText);
+}
+
 export function artworkHasNativeVencimentoFooter(artwork?: ImportedArtwork | null): boolean {
   if (!artwork) return false;
   return (
@@ -2271,6 +2323,17 @@ export async function drawImported(
   } else if (artwork.posterModel === 'vencimento' && !artworkHasNativeVencimentoFooter(artwork)) {
     drawVencimentoFooterSection(context, artwork, validityText);
   }
+  // Cartaz de oferta com camada "OFERTA VÁLIDA ATÉ": rodapé de vencimento
+  // (faixa + linha + "VENCIMENTO <data>", SEM avisos) no lugar do texto
+  // solto, que drawPart já suprimiu acima. Desenhado depois das seções de
+  // caixa, na mesma posição de rodapé do modelo Vencimento.
+  const ofertaValidityFooterDate = resolveOfertaValidityFooterDate(artwork, validityText);
+  if (ofertaValidityFooterDate) {
+    drawVencimentoFooterSection(context, artwork, validityText, {
+      showWarnings: false,
+      dateOverride: ofertaValidityFooterDate,
+    });
+  }
   if (dynamicTexts?.showGrid) {
     drawAlignmentGrid(context, artwork);
   }
@@ -2868,13 +2931,16 @@ function drawSurgicalGuides(
 function drawVencimentoFooterSection(
   context: CanvasRenderingContext2D,
   artwork: ImportedArtwork,
-  validityText?: string
+  validityText?: string,
+  options?: { showWarnings?: boolean; dateOverride?: string }
 ) {
   const canvasW = artwork.canvas.width;
   const canvasH = artwork.canvas.height;
-  const cleanDate = (validityText || '02/12')
-    .replace(/^(?:oferta\s+v[aá]lida\s+at[eé]|v[aá]lid[ao]\s+at[eé]|vencimento)\s*/i, '')
-    .trim() || '02/12';
+  const cleanDate =
+    options?.dateOverride ??
+    ((validityText || '02/12')
+      .replace(/^(?:oferta\s+v[aá]lida\s+at[eé]|v[aá]lid[ao]\s+at[eé]|vencimento)\s*/i, '')
+      .trim() || '02/12');
 
   const lineY = Math.round(canvasH * 0.888);
   const lineLeft = Math.round(canvasW * 0.065);
@@ -2906,15 +2972,20 @@ function drawVencimentoFooterSection(
   const underlineY = Math.round(canvasH * 0.927);
   context.fillRect(leftX, underlineY, underlineW, Math.max(3, Math.round(canvasH * 0.004)));
 
-  // Aviso obrigatório: ITEM PRÓXIMO AO VENCIMENTO + NÃO EFETUAMOS A TROCA
-  const warnFontSize = Math.max(13, Math.round(canvasH * 0.0205));
-  const subFontSize = Math.max(12, Math.round(canvasH * 0.0195));
-  const centerBlockX = leftX + underlineW / 2;
-  context.textAlign = 'center';
-  context.font = `700 ${warnFontSize}px ArialMT, Arial, sans-serif`;
-  context.fillText('ITEM PRÓXIMO AO VENCIMENTO', centerBlockX, Math.round(canvasH * 0.953));
-  context.font = `700 ${subFontSize}px ArialMT, Arial, sans-serif`;
-  context.fillText('NÃO EFETUAMOS A TROCA', centerBlockX, Math.round(canvasH * 0.976));
+  // Aviso obrigatório: ITEM PRÓXIMO AO VENCIMENTO + NÃO EFETUAMOS A TROCA.
+  // Só no modelo Vencimento: no rodapé que substitui o "OFERTA VÁLIDA ATÉ"
+  // dos cartazes de oferta, o Lucas decidiu NÃO exibir os avisos
+  // (showWarnings: false) — fica só faixa + linha + "VENCIMENTO <data>".
+  if (options?.showWarnings !== false) {
+    const warnFontSize = Math.max(13, Math.round(canvasH * 0.0205));
+    const subFontSize = Math.max(12, Math.round(canvasH * 0.0195));
+    const centerBlockX = leftX + underlineW / 2;
+    context.textAlign = 'center';
+    context.font = `700 ${warnFontSize}px ArialMT, Arial, sans-serif`;
+    context.fillText('ITEM PRÓXIMO AO VENCIMENTO', centerBlockX, Math.round(canvasH * 0.953));
+    context.font = `700 ${subFontSize}px ArialMT, Arial, sans-serif`;
+    context.fillText('NÃO EFETUAMOS A TROCA', centerBlockX, Math.round(canvasH * 0.976));
+  }
   context.restore();
 }
 
@@ -3380,6 +3451,18 @@ function drawPart(
   if (part.role === 'extraText') {
     const text = (part.customText ?? part.originalText ?? '').trim();
     if (!text) { context.restore(); return; }
+    // Duplicada empilhada VISÍVEL de "OFERTA VÁLIDA ATÉ" que não virou a
+    // camada de validade mapeada: também sai de cena quando o rodapé de
+    // vencimento substitui o texto solto (a data que vale é a da camada
+    // de validade, escolhida entre as visíveis pelo importador).
+    if (
+      artwork &&
+      OFERTA_VALIDADE_ATE_PATTERN.test(text) &&
+      resolveOfertaValidityFooterDate(artwork, validityText)
+    ) {
+      context.restore();
+      return;
+    }
     context.fillStyle = effectiveColor || '#000000';
     drawTextLayer(context, part, text, 'ArialMT, Arial, Helvetica, sans-serif', Boolean(part.stroke && part.stroke.size > 0), artwork);
     context.restore();
@@ -3490,6 +3573,13 @@ function drawPart(
     return;
   }
   if (part.role === 'validity') {
+    // Cartaz de oferta com camada "OFERTA VÁLIDA ATÉ": o texto solto é
+    // substituído pelo rodapé de vencimento (sem avisos) que drawImported
+    // desenha ao final — a camada em si não é desenhada.
+    if (artwork && resolveOfertaValidityFooterDate(artwork, validityText)) {
+      context.restore();
+      return;
+    }
     const val = (validityText ?? part.originalText ?? '').trim();
     if (!val) {
       context.restore();
