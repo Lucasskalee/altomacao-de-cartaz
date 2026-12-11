@@ -124,6 +124,26 @@ export type ScantechExportJob = {
    * Aplicados uma única vez, sobre o transform já auto-ajustado.
    */
   layerAdjustments?: Record<string, PsdLayerAdjustmentSpec>;
+  /**
+   * Bounds ORIGINAIS das partes no artwork, por layerId (L-01, correção
+   * pós-homologação 2026-12-10): a trava de segurança do lote passa a
+   * medir a geometria do artwork — a mesma referência da exportação
+   * individual — em vez dos bounds assados do PSD-fonte. Extraídos do
+   * artwork com extractArtworkPartBounds, como no payload individual.
+   */
+  artworkBounds?: Record<string, { left: number; top: number; right: number; bottom: number }>;
+  /** Transforms ORIGINAIS (TySh) das partes no artwork, por layerId. */
+  artworkTransforms?: Record<string, [number, number, number, number, number, number]>;
+  /** Textos ORIGINAIS das partes no artwork, por layerId (fit do inteiro). */
+  artworkOriginalTexts?: Record<string, string>;
+  /**
+   * Camadas de título/complemento do artwork (L-01): a varredura de
+   * obstáculos do lote as trata como a exportação individual — fora da
+   * varredura genérica, entrando pelo termo próprio com os bounds do
+   * artwork. Sem estes ids, o lote volta ao comportamento anterior.
+   */
+  titleLayerId?: string | null;
+  complementLayerId?: string | null;
   allowSamePath?: boolean;
 };
 

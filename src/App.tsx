@@ -74,7 +74,7 @@ import { PrintHistoryModal } from './components/history/PrintHistoryModal';
 import { expandExpositorToA3Posters } from './features/formatos/expositor';
 import { priceToCents } from './features/cartazes/validation';
 import { isTauri } from '@tauri-apps/api/core';
-import { exportDerivedPsdDirect, extractLayerAdjustmentsFromArtwork, extractArtworkPartBounds, extractArtworkPartTransforms } from './features/scantech/directExport';
+import { exportDerivedPsdDirect, extractLayerAdjustmentsFromArtwork, extractArtworkPartBounds, extractArtworkPartTransforms, extractArtworkOriginalTexts } from './features/scantech/directExport';
 import { fetchTemplateBuffer, isQuickEditNoAutoSaveModel } from './features/psd/templateService';
 import { chooseSave } from './features/cartazes/storage';
 import { openInPhotoshop } from './features/psd/service';
@@ -1770,6 +1770,7 @@ export default function App() {
       layerAdjustments: extractLayerAdjustmentsFromArtwork(artwork),
       artworkBounds: extractArtworkPartBounds(artwork),
       artworkTransforms: extractArtworkPartTransforms(artwork),
+      artworkOriginalTexts: extractArtworkOriginalTexts(artwork),
       roles: {
         wholeLayerId: wholePart?.layerId,
         fractionLayerId: fractionPart?.layerId,

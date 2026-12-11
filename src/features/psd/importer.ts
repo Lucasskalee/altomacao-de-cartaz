@@ -1,6 +1,13 @@
 import { readPsd, type ColorMode, type Layer, type Psd, type RGB, type RGBA, type FRGB, type CMYK, type Grayscale } from 'ag-psd';
 import type { ImportedArtwork, ImportedBoxRole, ImportedLayerInfo, ImportedPricePart, ImportedPriceRole, ImportedRole, ImportedTextRole, PosterTemplateModel } from '../cartazes/types';
 import { normalizeValidityTransform, resolveFontFamily, resolveFontWeight } from '../../components/editor/importedRenderer';
+import {
+  checkSkaleePartConsistency,
+  readSkaleeMetadataFromPsd,
+  type SkaleeMetadataReadResult,
+  type SkaleeStoredAdjustment,
+} from '../scantech/skaleePsdMetadata';
+import type { ImportedArtworkProvenance } from '../cartazes/types';
 
 export const PSD_COLOR_MODE = {
   Bitmap: 0,
@@ -26,6 +33,8 @@ export type PsdAnalysis = {
   boxSuggested?: PsdBoxRoleMap;
   detectedModel?: PosterTemplateModel;
   compositeSynthesized?: boolean;
+  /** Metadados versionados do Skalee gravados no XMP (F-02, 2026-12-10). */
+  skaleeMetadata?: SkaleeMetadataReadResult;
 };
 
 export function detectPosterModel(layers: ImportedLayerInfo[]): PosterTemplateModel {
@@ -204,7 +213,15 @@ export async function analyzePsd(bytes: ArrayBuffer, fileName: string, sourcePat
   const templateSuggested = suggestTemplateLayers(layers, suggested);
   const boxSuggested = suggestBoxLayers(layers, suggested);
   const detectedModel = detectPosterModel(layers);
-  return { fileName, sourcePath, hash, width: psd.width, height: psd.height, resolutionPpi, originalPreview, layers, suggested, metadata, warnings, psd, runtime, templateSuggested, boxSuggested, detectedModel, compositeSynthesized };
+  // Procedência (F-02): um PSD exportado pelo próprio Skalee Cartaz traz
+  // metadados versionados no XMP com a geometria ORIGINAL das partes; a
+  // restauração acontece em buildArtwork, após a checagem de consistência
+  // por parte. Metadado incompatível degrada para "PSD externo" + aviso.
+  const skaleeMetadata = readSkaleeMetadataFromPsd(psd);
+  if (skaleeMetadata.status === 'incompatible') {
+    warnings.push(`Metadados do Skalee Cartaz ilegíveis neste PSD (${skaleeMetadata.reason}); o arquivo foi tratado como PSD externo, sem restauração de geometria.`);
+  }
+  return { fileName, sourcePath, hash, width: psd.width, height: psd.height, resolutionPpi, originalPreview, layers, suggested, metadata, warnings, psd, runtime, templateSuggested, boxSuggested, detectedModel, compositeSynthesized, skaleeMetadata };
 }
 
 function flatten(source: Layer[], depth: number, prefix: string, parentVisible: boolean, runtime: Map<string, Layer>, result: ImportedLayerInfo[]) {
@@ -663,21 +680,44 @@ export function buildArtwork(
     }
   }
   const templateSelected = new Set(Object.values(effectiveTemplateRoles).filter(Boolean) as string[]);
+  // Conjunto de partes que o PSD trazia quando foi exportado pelo Skalee
+  // (metadados do XMP). Com procedência comprovada, ele é a fronteira do
+  // artwork: as camadas da faixa de caixa INJETADA por uma exportação
+  // anterior (clones gerados pelo app, ausentes dos metadados) NÃO são
+  // partes nativas da arte — se virarem boxParts, a reexportação desvia
+  // para o ramo nativo, que não aplica o layout de grupo do preço, e o
+  // cartaz volta maior que o exportado. No caminho injetado, a faixa é
+  // removida e reconstruída da geometria original restaurada. Numa
+  // exportação NATIVA de verdade, as partes da caixa estão nos metadados
+  // e nada é filtrado.
+  const storedPartIds: Set<string> | null =
+    analysis.skaleeMetadata?.status === 'ok'
+      ? new Set(analysis.skaleeMetadata.metadata.parts.map(part => part.layerId))
+      : null;
   const rawBoxRoles = boxRoles ?? analysis.boxSuggested ?? suggestBoxLayers(analysis.layers, roles);
   const effectiveBoxRoles: PsdBoxRoleMap = {};
   const usedBoxIds = new Set<string>();
+  const droppedBandIds = new Set<string>();
   for (const role of ['boxDivider', 'boxLabel', 'boxQuantity', 'boxWhole', 'boxFraction', 'boxFractionRule', 'boxDecimal'] as const) {
     const id = rawBoxRoles[role];
     if (id && !selected.has(id) && !templateSelected.has(id) && !usedBoxIds.has(id) && analysis.runtime.has(id)) {
+      if (storedPartIds && !storedPartIds.has(id)) {
+        // Camada da faixa injetada por exportação anterior: não é parte,
+        // mas também não entra no fundo estático (a prévia desenha a
+        // faixa dinâmica das partes virtuais restauradas).
+        droppedBandIds.add(id);
+        continue;
+      }
       effectiveBoxRoles[role] = id;
       usedBoxIds.add(id);
     }
   }
-  const allExcluded = new Set([...selected, ...templateSelected, ...usedBoxIds]);
-  const extraParts =
+  const allExcluded = new Set([...selected, ...templateSelected, ...usedBoxIds, ...droppedBandIds]);
+  const extraParts = (
     analysis.templateSuggested !== undefined || analysis.boxSuggested !== undefined
       ? extractExtraEditableParts(analysis, allExcluded)
-      : [];
+      : []
+  ).filter(part => !storedPartIds || storedPartIds.has(part.layerId));
   for (const extra of extraParts) {
     allExcluded.add(extra.layerId);
   }
@@ -689,7 +729,101 @@ export function buildArtwork(
   const boxParts = (Object.entries(effectiveBoxRoles) as [ImportedBoxRole, string | undefined][]).flatMap(([role, id]) =>
     id ? [partFromLayer(role, id, analysis)] : []
   );
-  const warnings = [...analysis.warnings], preparation: string[] = [];
+  // Restauração de procedência (F-02, correção pós-homologação 2026-12-10):
+  // se o PSD foi exportado pelo próprio Skalee Cartaz, os metadados
+  // versionados do XMP guardam a geometria ORIGINAL (pré-layout) de cada
+  // parte. Parte consistente com o final gravado → bounds/transform/
+  // ajustes voltam aos originais, e o artwork reimportado se comporta
+  // exatamente como o documento .skcartaz que gerou a exportação (o
+  // layout de caixa/destaque volta a ser função pura da geometria
+  // original, sem reaplicação cumulativa). Parte divergente (editada no
+  // Photoshop após a exportação) → mantém a geometria atual como nova
+  // geometria da parte e é sinalizada; camada ausente → nada a restaurar.
+  let provenance: ImportedArtworkProvenance = {
+    kind: 'external',
+    restoredLayerIds: [],
+    staleLayerIds: [],
+    notes: [],
+  };
+  const provenanceWarnings: string[] = [];
+  const applyStoredAdjustment = (
+    part: ImportedPricePart,
+    adj: SkaleeStoredAdjustment
+  ): void => {
+    part.adjustments = {
+      ...(adj.dx !== 0 ? { dx: adj.dx } : {}),
+      ...(adj.dy !== 0 ? { dy: adj.dy } : {}),
+      ...(adj.scale !== 1 ? { scale: adj.scale } : {}),
+      ...(typeof adj.scaleX === 'number' ? { scaleX: adj.scaleX } : {}),
+      ...(typeof adj.scaleY === 'number' ? { scaleY: adj.scaleY } : {}),
+      ...(typeof adj.rotation === 'number' && adj.rotation !== 0
+        ? { rotation: adj.rotation }
+        : {}),
+    };
+    if (adj.customText !== undefined) part.customText = adj.customText;
+    if (adj.customColor !== undefined) part.customColor = adj.customColor;
+    if (adj.hidden) part.hidden = true;
+  };
+  if (analysis.skaleeMetadata?.status === 'ok') {
+    const stored = analysis.skaleeMetadata.metadata;
+    const consistency = checkSkaleePartConsistency(analysis.psd, stored);
+    const storedByLayerId = new Map(stored.parts.map(part => [part.layerId, part]));
+    const restoredLayerIds: string[] = [];
+    const staleLayerIds: string[] = [];
+    const allParts = [...priceParts, ...templateParts, ...boxParts, ...extraParts];
+    for (const part of allParts) {
+      const storedPart = storedByLayerId.get(part.layerId);
+      if (!storedPart) continue;
+      const state = consistency.get(part.layerId);
+      if (state === 'consistent') {
+        part.bounds = { ...storedPart.originalBounds };
+        if (storedPart.originalTransform) {
+          part.transform = [...storedPart.originalTransform] as ImportedPricePart['transform'];
+        }
+        // O texto original volta a ser o da geometria restaurada — sem
+        // isto a prévia e o fit pareiam o transform original com o texto
+        // gravado no arquivo (o da última exportação).
+        if (typeof storedPart.originalText === 'string' && storedPart.originalText.length > 0) {
+          part.originalText = storedPart.originalText;
+        }
+        if (storedPart.adjustment) applyStoredAdjustment(part, storedPart.adjustment);
+        restoredLayerIds.push(part.layerId);
+      } else if (state === 'stale') {
+        staleLayerIds.push(part.layerId);
+      }
+    }
+    // Partes VIRTUAIS da caixa: a faixa injetada não tem camada na arte
+    // original; o que se restaura é a parte virtual com o ajuste manual
+    // gravado, como no documento .skcartaz — sem isto a faixa reexportada
+    // perdia o ajuste de grupo e mudava de tamanho na primeira
+    // reexportação (diagnóstico da cadeia P12, 2026-12-10).
+    for (const virtualPart of stored.virtualParts ?? []) {
+      if (boxParts.some(part => part.role === virtualPart.role)) continue;
+      const restoredVirtual: ImportedPricePart = {
+        role: virtualPart.role as ImportedPricePart['role'],
+        layerId: virtualPart.layerId,
+        bounds: { ...virtualPart.bounds },
+        color: priceParts.find(part => part.role === 'whole')?.color ?? '#d72502',
+        ...(virtualPart.text ? { originalText: virtualPart.text } : {}),
+      };
+      if (virtualPart.adjustment) applyStoredAdjustment(restoredVirtual, virtualPart.adjustment);
+      boxParts.push(restoredVirtual);
+      restoredLayerIds.push(virtualPart.layerId);
+    }
+    provenance = {
+      kind: staleLayerIds.length > 0 ? 'skalee-stale' : 'skalee',
+      metadataVersion: stored.version,
+      restoredLayerIds,
+      staleLayerIds,
+      notes: [],
+    };
+    if (staleLayerIds.length > 0) {
+      provenanceWarnings.push(
+        `Este PSD foi exportado pelo Skalee Cartaz e editado depois (${staleLayerIds.length} camada(s) divergem do arquivo gravado). A geometria atual dessas camadas foi adotada; as demais voltaram à geometria original da arte.`
+      );
+    }
+  }
+  const warnings = [...analysis.warnings, ...provenanceWarnings], preparation: string[] = [];
   const wholePart = priceParts.find(item => item.role === 'whole');
   const fractionPart = priceParts.find(item => item.role === 'fraction');
   if (wholePart && fractionPart) {
@@ -719,7 +853,21 @@ export function buildArtwork(
     kind: 'imported-psd', compatibility: hasFatalInversion ? 'requires-preparation' : 'ready',
     source: { fileName: analysis.fileName, sha256: analysis.hash, sourcePath: analysis.sourcePath ?? null },
     canvas: { width: analysis.width, height: analysis.height, resolutionPpi: analysis.resolutionPpi, fit: 'contain' },
-    staticBackground, originalPreview: analysis.originalPreview, priceParts, layers: analysis.layers, warnings,
+    staticBackground, originalPreview: analysis.originalPreview, priceParts,
+    // Camadas da faixa injetada por uma exportação anterior (droppedBandIds)
+    // continuam listadas, mas NÃO como conteúdo visível da arte: sem isto o
+    // editor detectava "caixa nativa" pelo texto 'CAIXA COM' da faixa
+    // injetada e deixava de aplicar o layout de caixa sobre o artwork
+    // reimportado (prévia divergente do documento, medida na homologação
+    // v2/H19). A faixa exibida é a dinâmica, das partes virtuais.
+    layers:
+      droppedBandIds.size > 0
+        ? analysis.layers.map(info =>
+            droppedBandIds.has(info.id) ? { ...info, visible: false } : info
+          )
+        : analysis.layers,
+    warnings,
+    provenance,
     templateParts,
     ...(boxParts.length > 0 ? { boxParts } : {}),
     ...(extraParts.length > 0 ? { extraParts } : {}),

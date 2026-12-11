@@ -23,6 +23,15 @@ import {
 } from '../../components/editor/importedRenderer';
 import { OFFICIAL_BOX_LAYERS, BOX_TEMPLATE_CANVAS, OFFICIAL_UN_LAYER_META, OFFICIAL_UN_LAYER_DEFLATED_BASE64 } from './boxModelTemplate';
 import {
+  attachSkaleeMetadataToPsd,
+  checkSkaleePartConsistency,
+  readSkaleeMetadataFromPsd,
+  type SkaleeOriginalEntry,
+  type SkaleeStoredAdjustment,
+  type SkaleeStoredPart,
+  type SkaleeVirtualPart,
+} from './skaleePsdMetadata';
+import {
   boxWholeHorizontalCompression,
   computeBoxWholeFit,
   computeCaixaGroupLayout,
@@ -1268,6 +1277,47 @@ export async function executeScantechDirectExportJob(
     };
   }
 
+  // Procedência do PSD-fonte (F-02/L-01, 2026-12-10): se o arquivo-fonte
+  // foi exportado pelo próprio Skalee Cartaz, os metadados do XMP trazem
+  // a geometria ORIGINAL das partes. Partes consistentes com o final
+  // gravado entram como referência geométrica do lote (trava de
+  // segurança e base do fit), no mesmo papel dos bounds do artwork na
+  // exportação individual — sem isto, um lote sobre um PSD já exportado
+  // media os bounds assados e divergia do individual.
+  const batchMetadataParts = new Map<string, SkaleeStoredPart>();
+  const batchSourceMetadata = readSkaleeMetadataFromPsd(psd);
+  if (batchSourceMetadata.status === 'ok') {
+    const consistency = checkSkaleePartConsistency(psd, batchSourceMetadata.metadata);
+    for (const part of batchSourceMetadata.metadata.parts) {
+      if (consistency.get(part.layerId) === 'consistent') {
+        batchMetadataParts.set(part.layerId, part);
+      }
+    }
+  }
+  // Bounds de referência de uma parte no lote (L-01): payload do job
+  // (artwork) → metadados do PSD-fonte → origBounds do spec de ajuste →
+  // bounds correntes da camada (legado). É a MESMA precedência da
+  // exportação individual (artworkBoundsFor).
+  const batchBoundsFor = (
+    layerId: string | null | undefined,
+    layer: Layer | null
+  ): ArtworkPartBounds => {
+    if (layerId) {
+      const fromJob = job.artworkBounds?.[layerId];
+      if (fromJob) return fromJob;
+      const fromMetadata = batchMetadataParts.get(layerId)?.originalBounds;
+      if (fromMetadata) return fromMetadata;
+      const fromSpec = job.layerAdjustments?.[layerId]?.origBounds;
+      if (fromSpec) return fromSpec;
+    }
+    return {
+      left: layer && typeof layer.left === 'number' ? layer.left : 0,
+      top: layer && typeof layer.top === 'number' ? layer.top : 0,
+      right: layer && typeof layer.right === 'number' ? layer.right : 0,
+      bottom: layer && typeof layer.bottom === 'number' ? layer.bottom : 0,
+    };
+  };
+
   const wholeLayer = resolveLayerByPath(psd, job.wholeLayerId);
   if (!wholeLayer || !wholeLayer.text) {
     return {
@@ -1315,9 +1365,12 @@ export async function executeScantechDirectExportJob(
   // antes de qualquer renderização de bitmap (que expande os bounds das
   // camadas de preço e mudaria a varredura), e aplicado ao final do ajuste
   // dos transforms, igual à exportação individual.
+  // Topo do bloco de preço pela geometria do ARTWORK (L-01): com os
+  // bounds assados do PSD-fonte, um lote sobre PSD já exportado media o
+  // bloco no espaço final e a trava divergia da exportação individual.
   const batchPriceBlockTop = Math.min(
-    typeof wholeLayer.top === 'number' ? wholeLayer.top : Number.POSITIVE_INFINITY,
-    typeof fractionLayer.top === 'number' ? fractionLayer.top : Number.POSITIVE_INFINITY
+    batchBoundsFor(job.wholeLayerId, wholeLayer).top,
+    batchBoundsFor(job.fractionLayerId, fractionLayer).top
   );
   const batchExcludedLayers = new Set<Layer>([wholeLayer, fractionLayer]);
   const batchDecimalLayer = job.decimalLayerId ? resolveLayerByPath(psd, job.decimalLayerId) : null;
@@ -1326,26 +1379,59 @@ export async function executeScantechDirectExportJob(
     : null;
   if (batchDecimalLayer) batchExcludedLayers.add(batchDecimalLayer);
   if (batchFractionRuleLayer) batchExcludedLayers.add(batchFractionRuleLayer);
+  // Título/complemento seguem a MESMA regra da exportação individual
+  // (getSafePriceObstacle): fora da varredura genérica quando há bounds do
+  // artwork — os bounds crus do PSD (caixa de bitmap assada) contavam o
+  // título com a base bem abaixo da real e a trava do lote encolhia o
+  // preço onde o individual não encolhia (divergência medida na
+  // homologação v2, H15). Eles entram pelo termo próprio abaixo.
+  const batchTitleLayer = job.titleLayerId ? resolveLayerByPath(psd, job.titleLayerId) : null;
+  const batchComplementLayer = job.complementLayerId
+    ? resolveLayerByPath(psd, job.complementLayerId)
+    : null;
+  const batchTitleArt = job.titleLayerId ? batchBoundsFor(job.titleLayerId, batchTitleLayer) : null;
+  const batchComplementArt = job.complementLayerId
+    ? batchBoundsFor(job.complementLayerId, batchComplementLayer)
+    : null;
+  const batchTitleFromArtwork = Boolean(
+    job.titleLayerId && job.artworkBounds?.[job.titleLayerId]
+  );
+  const batchComplementFromArtwork = Boolean(
+    job.complementLayerId && job.artworkBounds?.[job.complementLayerId]
+  );
+  if (batchTitleFromArtwork && batchTitleLayer) batchExcludedLayers.add(batchTitleLayer);
+  if (batchComplementFromArtwork && batchComplementLayer) {
+    batchExcludedLayers.add(batchComplementLayer);
+  }
   // Coleta partilhada com a exportação individual (collectObstacleScanLayers):
   // visibilidade efetiva propagada dos grupos, igual à prévia.
   const batchObstacleScanLayers = collectObstacleScanLayers(psd, batchExcludedLayers);
-  const batchObstacleBottom = Number.isFinite(batchPriceBlockTop)
+  const batchScanBottom = Number.isFinite(batchPriceBlockTop)
     ? computeUpperObstacleBottom(batchObstacleScanLayers, batchPriceBlockTop, psd.height)
     : 0;
+  const batchTitleBottom =
+    batchTitleArt && batchTitleArt.top < batchPriceBlockTop - 10 ? batchTitleArt.bottom : 0;
+  const batchComplementBottom =
+    batchComplementArt && batchComplementArt.top < batchPriceBlockTop - 10
+      ? batchComplementArt.bottom
+      : 0;
+  const batchObstacleBottom = Math.max(batchScanBottom, batchTitleBottom, batchComplementBottom);
   // Fator da trava do INTEIRO, calculado ANTES de qualquer ajuste: entra na
   // medição do fit de largura (computeAdjustedWholeTransform) para a ordem
   // das operações ser a da prévia — trava primeiro, fit depois. O fator em
   // si continua aplicado na matriz por applyBatchSafePriceFactor, ao final.
+  const batchWholeBounds = batchBoundsFor(job.wholeLayerId, wholeLayer);
   const batchWholeSafeFactor = computeSafePriceFactor({
-    boundsTop: typeof wholeLayer.top === 'number' ? wholeLayer.top : 0,
-    boundsBottom: typeof wholeLayer.bottom === 'number' ? wholeLayer.bottom : 0,
+    boundsTop: batchWholeBounds.top,
+    boundsBottom: batchWholeBounds.bottom,
     obstacleBottom: batchObstacleBottom,
   });
-  const applyBatchSafePriceFactor = (layer: Layer): void => {
+  const applyBatchSafePriceFactor = (layer: Layer, layerId?: string | null): void => {
     if (!layer.text?.transform || layer.text.transform.length !== 6) return;
+    const bounds = batchBoundsFor(layerId, layer);
     const factor = computeSafePriceFactor({
-      boundsTop: typeof layer.top === 'number' ? layer.top : 0,
-      boundsBottom: typeof layer.bottom === 'number' ? layer.bottom : 0,
+      boundsTop: bounds.top,
+      boundsBottom: bounds.bottom,
       obstacleBottom: batchObstacleBottom,
     });
     if (factor < 1) {
@@ -1361,7 +1447,13 @@ export async function executeScantechDirectExportJob(
   // recentraliza a partir dele (deltaU), igual à prévia e à exportação
   // individual — depois da troca ele se perderia e a âncora do lote
   // divergiria das demais (o texto novo viraria a própria referência).
-  const batchOriginalWholeText = (wholeLayer.text.text || '0').trim();
+  // Quando o job traz o texto do ARTWORK, ele é a referência (é o texto
+  // pareado com a geometria original); o texto da camada-fonte pode ser
+  // o de uma exportação anterior (cadeia P14, 2026-12-10).
+  const batchOriginalWholeText =
+    (job.wholeLayerId ? job.artworkOriginalTexts?.[job.wholeLayerId] : undefined) ??
+    (job.wholeLayerId ? batchMetadataParts.get(job.wholeLayerId)?.originalText : undefined) ??
+    (wholeLayer.text.text || '0').trim();
 
   // Altera os textos usando os valores da planilha
   wholeLayer.text.text = job.wholeValue.trim();
@@ -1444,6 +1536,30 @@ export async function executeScantechDirectExportJob(
   // exportação individual — sem isto o lote recalculava sobre o estado
   // assado do PSD-fonte e divergia a cada salvamento (Etapa 1, 2026-12-09).
   const batchWholeSpec = job.wholeLayerId ? job.layerAdjustments?.[job.wholeLayerId] : undefined;
+  // Base do fit: spec do job → transform ORIGINAL do artwork no payload
+  // (L-01) → metadados de procedência do PSD-fonte (F-02). Sem base, o fit
+  // media a geometria assada do arquivo e divergia a cada salvamento.
+  const batchJobWholeTransform = job.wholeLayerId
+    ? job.artworkTransforms?.[job.wholeLayerId]
+    : undefined;
+  const batchMetaWhole = job.wholeLayerId ? batchMetadataParts.get(job.wholeLayerId) : undefined;
+  const batchFitBaseTransform =
+    batchWholeSpec?.origTransform ?? batchJobWholeTransform ?? batchMetaWhole?.originalTransform ?? undefined;
+  const batchFitBaseBounds =
+    batchWholeSpec?.origBounds ??
+    (job.wholeLayerId ? job.artworkBounds?.[job.wholeLayerId] : undefined) ??
+    batchMetaWhole?.originalBounds;
+  const batchObstacleTransformFor = (
+    layerId: string | null | undefined
+  ): [number, number, number, number, number, number] | undefined => {
+    if (!layerId) return undefined;
+    return (
+      job.layerAdjustments?.[layerId]?.origTransform ??
+      job.artworkTransforms?.[layerId] ??
+      batchMetadataParts.get(layerId)?.originalTransform ??
+      undefined
+    );
+  };
   const adjJob = computeAdjustedWholeTransform(
     wholeLayer,
     job.wholeValue,
@@ -1452,17 +1568,15 @@ export async function executeScantechDirectExportJob(
     [batchDecimalLayer, batchFractionRuleLayer],
     batchWholeSafeFactor,
     batchOriginalWholeText,
-    batchWholeSpec?.origTransform
+    batchFitBaseTransform
       ? {
-          baseTransform: batchWholeSpec.origTransform,
-          wholeLeft: batchWholeSpec.origBounds?.left,
-          wholeRight: batchWholeSpec.origBounds?.right,
+          baseTransform: batchFitBaseTransform,
+          wholeLeft: batchFitBaseBounds?.left,
+          wholeRight: batchFitBaseBounds?.right,
           obstacleTransforms: [
-            job.fractionLayerId ? job.layerAdjustments?.[job.fractionLayerId]?.origTransform : undefined,
-            job.decimalLayerId ? job.layerAdjustments?.[job.decimalLayerId]?.origTransform : undefined,
-            job.fractionRuleLayerId
-              ? job.layerAdjustments?.[job.fractionRuleLayerId]?.origTransform
-              : undefined,
+            batchObstacleTransformFor(job.fractionLayerId),
+            batchObstacleTransformFor(job.decimalLayerId),
+            batchObstacleTransformFor(job.fractionRuleLayerId),
           ],
         }
       : null
@@ -1550,8 +1664,8 @@ export async function executeScantechDirectExportJob(
   // ajustes de transform (normalizedTransform / computeAdjustedWholeTransform
   // / horizontalScale) e antes de renderizar os bitmaps, igual à exportação
   // individual — o fator vai na matriz (aplicar também na fonte seria escala²).
-  applyBatchSafePriceFactor(wholeLayer);
-  applyBatchSafePriceFactor(fractionLayer);
+  applyBatchSafePriceFactor(wholeLayer, job.wholeLayerId);
+  applyBatchSafePriceFactor(fractionLayer, job.fractionLayerId);
 
   // Renderiza os bitmaps atualizados com matriz afim e bounds expandidos para exibição
   // imediata no Photoshop CS6 sem cortes e com a tipografia Zullia exata.
@@ -1618,6 +1732,27 @@ export async function executeScantechDirectExportJob(
 
   let outBytes: ArrayBuffer;
   try {
+    // Metadados de procedência (F-02, 2026-12-10): mesma gravação da
+    // exportação individual — o PSD do lote também carrega a geometria
+    // original das partes para uma reimportação futura.
+    attachSkaleeMetadataToPsd(psd, {
+      mode: 'oferta',
+      ...collectSkaleeOriginals({
+        artworkBounds: job.artworkBounds,
+        artworkTransforms: job.artworkTransforms,
+        artworkOriginalTexts: job.artworkOriginalTexts,
+        layerAdjustments: job.layerAdjustments,
+        rolesByLayerId: new Map(
+          [
+            [job.wholeLayerId, 'whole'],
+            [job.fractionLayerId, 'fraction'],
+            [job.decimalLayerId, 'decimal'],
+            [job.fractionRuleLayerId, 'fractionRule'],
+            [job.validityLayerId, 'validity'],
+          ].filter((entry): entry is [string, string] => typeof entry[0] === 'string' && Boolean(entry[0]))
+        ),
+      }),
+    });
     preparePsdForWriting(psd);
     outBytes = writePsd(psd, { invalidateTextLayers: true });
   } catch (e) {
@@ -1813,6 +1948,33 @@ export function extractLayerAdjustmentsFromArtwork(
           ? ([...part.transform] as [number, number, number, number, number, number])
           : undefined,
     };
+  }
+  return result;
+}
+
+/**
+ * Textos ORIGINAIS das partes no artwork, por layerId — o texto pareado
+ * com a geometria original. O fit do inteiro precisa dele: ler o texto
+ * "original" da camada do PSD-fonte quebra quando a fonte é um PSD já
+ * exportado (o texto gravado é o da exportação anterior, não o da
+ * geometria) — diagnóstico da cadeia P14, 2026-12-10.
+ */
+export function extractArtworkOriginalTexts(
+  artwork?: ImportedArtwork | null
+): Record<string, string> {
+  const result: Record<string, string> = {};
+  if (!artwork) return result;
+  const allParts = [
+    ...(artwork.priceParts ?? []),
+    ...(artwork.templateParts ?? []),
+    ...(artwork.boxParts ?? []),
+    ...(artwork.extraParts ?? []),
+  ];
+  for (const part of allParts) {
+    if (!part?.layerId) continue;
+    if (typeof part.originalText === 'string' && part.originalText.length > 0) {
+      result[part.layerId] = part.originalText;
+    }
   }
   return result;
 }
@@ -2678,11 +2840,85 @@ export function measureTextLayerGlyphBounds(
 }
 
 /**
+ * Limites REAIS da tinta de uma camada de texto (F-01, correção
+ * pós-homologação 2026-12-10): renderiza a camada num clone, SEM recorte
+ * da página (renderTextLayerToBitmap sem docWidth/docHeight), e mede a
+ * caixa dos pixels com alfa > 32 no bitmap resultante — a mesma régua
+ * dos testes de pixels. Substitui a estimativa por métricas de fonte,
+ * que acusava excesso onde só havia a margem interna do bitmap (falso
+ * positivo do Red Bull 250 na homologação v1: estimativa −71px contra
+ * tinta real a partir de 46px). Sombra e traço NÃO são assados no bitmap
+ * da camada (quem os aplica é o composite/Photoshop), logo a medição é
+ * da tinta principal do glifo, sem os efeitos. Camada vazia ou totalmente
+ * transparente devolve null (sem tinta, sem aviso). Sem canvas disponível
+ * para medir, cai para a estimativa por métricas
+ * (measureTextLayerGlyphBounds).
+ */
+export function measureTextLayerInkBounds(
+  layer: Layer
+): { left: number; top: number; right: number; bottom: number } | null {
+  if (!layer.text) return null;
+  const text = layer.text.text ?? '';
+  if (!text.trim()) return null;
+  try {
+    const probe: Layer = { ...layer };
+    delete (probe as unknown as Record<string, unknown>).canvas;
+    delete (probe as unknown as Record<string, unknown>).imageData;
+    renderTextLayerToBitmap(probe, text);
+    const canvas = (probe as unknown as Record<string, unknown>).canvas as
+      | { width: number; height: number; getContext?: (kind: string) => unknown }
+      | undefined;
+    if (!canvas || typeof canvas.getContext !== 'function') {
+      return measureTextLayerGlyphBounds(layer);
+    }
+    const ctx = canvas.getContext('2d') as
+      | { getImageData?: (x: number, y: number, w: number, h: number) => { data: ArrayLike<number> } }
+      | null;
+    if (!ctx || typeof ctx.getImageData !== 'function') {
+      return measureTextLayerGlyphBounds(layer);
+    }
+    const width = canvas.width | 0;
+    const height = canvas.height | 0;
+    if (!(width > 0 && height > 0)) return null;
+    const data = ctx.getImageData(0, 0, width, height).data;
+    const ALPHA_MIN = 32;
+    let minX = width;
+    let minY = height;
+    let maxX = -1;
+    let maxY = -1;
+    for (let y = 0; y < height; y++) {
+      const rowStart = y * width * 4 + 3; // canal alfa do primeiro pixel da linha
+      for (let x = 0; x < width; x++) {
+        if (data[rowStart + x * 4] > ALPHA_MIN) {
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+    if (maxX < 0) return null;
+    const originLeft = probe.left ?? 0;
+    const originTop = probe.top ?? 0;
+    return {
+      left: originLeft + minX,
+      top: originTop + minY,
+      right: originLeft + maxX + 1,
+      bottom: originTop + maxY + 1,
+    };
+  } catch {
+    return measureTextLayerGlyphBounds(layer);
+  }
+}
+
+/**
  * Rede de segurança da exportação (Etapa 5 da correção 2026-12-09): mede
  * o AABB final das camadas de preço e devolve avisos estruturados para
  * qualquer glifo que ultrapasse a página. NUNCA bloqueia a exportação e
  * NUNCA move conteúdo — transformações manuais são intencionais; o aviso
- * só torna o eventual corte visível para o usuário.
+ * só torna o eventual corte visível para o usuário. Desde a correção
+ * F-01 (2026-12-10) a medição é a TINTA REAL da camada
+ * (measureTextLayerInkBounds), não a caixa estimada do bitmap.
  */
 export function collectOffPagePriceWarnings(
   psd: Psd,
@@ -2696,7 +2932,7 @@ export function collectOffPagePriceWarnings(
   for (const { layer, label } of candidates) {
     if (!layer || layer.hidden || seen.has(layer)) continue;
     seen.add(layer);
-    const box = measureTextLayerGlyphBounds(layer);
+    const box = measureTextLayerInkBounds(layer);
     if (!box) continue;
     const overflowLeft = Math.max(0, -box.left);
     const overflowTop = Math.max(0, -box.top);
@@ -2745,6 +2981,12 @@ export type DerivedPsdPayload = {
   artworkBounds?: Record<string, ArtworkPartBounds>;
   /** Transforms originais (TySh) das partes no artwork, por layerId. */
   artworkTransforms?: Record<string, [number, number, number, number, number, number]>;
+  /**
+   * Textos ORIGINAIS das partes no artwork, por layerId — o fit do
+   * inteiro pareia o transform original com ESTE texto, não com o texto
+   * gravado no PSD-fonte (que pode ser de uma exportação anterior).
+   */
+  artworkOriginalTexts?: Record<string, string>;
   roles: {
     categoryLayerId?: string;
     titleLayerId?: string;
@@ -2764,6 +3006,114 @@ export type DerivedPsdPayload = {
     boxDecimalLayerId?: string;
   };
 };
+
+function toSkaleeStoredAdjustment(
+  spec: PsdLayerAdjustmentSpec | undefined
+): SkaleeStoredAdjustment | null {
+  if (!spec) return null;
+  return {
+    dx: spec.dx,
+    dy: spec.dy,
+    scale: spec.scale,
+    ...(typeof spec.scaleX === 'number' ? { scaleX: spec.scaleX } : {}),
+    ...(typeof spec.scaleY === 'number' ? { scaleY: spec.scaleY } : {}),
+    ...(typeof spec.rotation === 'number' ? { rotation: spec.rotation } : {}),
+    ...(spec.customText !== undefined ? { customText: spec.customText } : {}),
+    ...(spec.customColor !== undefined ? { customColor: spec.customColor } : {}),
+    ...(spec.hidden ? { hidden: true } : {}),
+  };
+}
+
+/**
+ * Geometria ORIGINAL (pré-layout) das partes, para os metadados de
+ * procedência gravados no PSD exportado (F-02, 2026-12-10). Fontes, em
+ * ordem de precedência: bounds/transforms do artwork no payload/job;
+ * origBounds/origTransform dos specs de ajuste. Partes REAIS viram
+ * `originals` (conferidas contra a geometria final na reimportação);
+ * partes VIRTUAIS da caixa viram `virtualParts` (a faixa é gerada a cada
+ * exportação — o que se preserva é o ajuste manual de cada papel).
+ */
+export function collectSkaleeOriginals(input: {
+  artworkBounds?: Record<string, ArtworkPartBounds>;
+  artworkTransforms?: Record<string, [number, number, number, number, number, number]>;
+  artworkOriginalTexts?: Record<string, string>;
+  layerAdjustments?: Record<string, PsdLayerAdjustmentSpec>;
+  rolesByLayerId: Map<string, string>;
+}): { originals: SkaleeOriginalEntry[]; virtualParts: SkaleeVirtualPart[] } {
+  const byLayerId = new Map<string, SkaleeOriginalEntry>();
+  const ensure = (layerId: string): SkaleeOriginalEntry => {
+    let entry = byLayerId.get(layerId);
+    if (!entry) {
+      entry = {
+        layerId,
+        role: input.rolesByLayerId.get(layerId) ?? 'part',
+        bounds: { left: 0, top: 0, right: 0, bottom: 0 },
+        transform: null,
+        adjustment: null,
+      };
+      byLayerId.set(layerId, entry);
+    }
+    return entry;
+  };
+  for (const [layerId, bounds] of Object.entries(input.artworkBounds ?? {})) {
+    if (isVirtualLayerId(layerId)) continue;
+    ensure(layerId).bounds = { ...bounds };
+  }
+  for (const [layerId, transform] of Object.entries(input.artworkTransforms ?? {})) {
+    if (isVirtualLayerId(layerId)) continue;
+    if (Array.isArray(transform) && transform.length === 6) {
+      ensure(layerId).transform = [...transform] as [number, number, number, number, number, number];
+    }
+  }
+  for (const [layerId, spec] of Object.entries(input.layerAdjustments ?? {})) {
+    if (isVirtualLayerId(layerId) && !isVirtualBoxLayerId(layerId)) continue;
+    const entry = ensure(layerId);
+    if (spec.origBounds) entry.bounds = { ...spec.origBounds };
+    if (spec.origTransform && spec.origTransform.length === 6) {
+      entry.transform = [...spec.origTransform] as [number, number, number, number, number, number];
+    }
+    entry.adjustment = toSkaleeStoredAdjustment(spec);
+  }
+  for (const [layerId, text] of Object.entries(input.artworkOriginalTexts ?? {})) {
+    // Partes virtuais da caixa também guardam o texto original: é ele que
+    // permite ao editor reconstruir a faixa (e o layout de grupo da prévia)
+    // quando o PSD exportado é reimportado.
+    if (isVirtualLayerId(layerId) && !isVirtualBoxLayerId(layerId)) continue;
+    if (typeof text === 'string' && text.length > 0 && byLayerId.has(layerId)) {
+      byLayerId.get(layerId)!.originalText = text;
+    }
+  }
+  const valid = [...byLayerId.values()].filter(
+    entry => entry.bounds.right > entry.bounds.left && entry.bounds.bottom > entry.bounds.top
+  );
+  const virtualRoleById = new Map(
+    Object.entries(VIRTUAL_BOX_LAYER_IDS).map(([role, id]) => [id as string, role])
+  );
+  return {
+    originals: valid.filter(entry => !isVirtualBoxLayerId(entry.layerId)),
+    virtualParts: valid
+      .filter(entry => isVirtualBoxLayerId(entry.layerId))
+      .map(entry => ({
+        layerId: entry.layerId,
+        role: virtualRoleById.get(entry.layerId) ?? entry.role,
+        bounds: entry.bounds,
+        adjustment: entry.adjustment,
+        ...(entry.originalText ? { text: entry.originalText } : {}),
+      })),
+  };
+}
+
+function rolesMapFromDerivedPayload(
+  roles: DerivedPsdPayload['roles']
+): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const [key, layerId] of Object.entries(roles)) {
+    if (typeof layerId === 'string' && layerId) {
+      map.set(layerId, key.replace(/LayerId$/, ''));
+    }
+  }
+  return map;
+}
 
 export async function exportDerivedPsdDirect(
   payload: DerivedPsdPayload,
@@ -3068,7 +3418,9 @@ export async function exportDerivedPsdDirect(
         psd.width,
         [decimalLayer, fractionRuleLayer],
         getSafePriceFactor(resolvedWholeLayer),
-        undefined,
+        // Texto pareado com a geometria original (artwork), quando o
+        // payload o traz — nunca o texto assado do PSD-fonte.
+        wholeIdForFit ? payload.artworkOriginalTexts?.[wholeIdForFit] : undefined,
         wholeBaseTransform
           ? {
               baseTransform: wholeBaseTransform,
@@ -3439,7 +3791,31 @@ function scaleAndCenterPriceLayer(
     }
 
     if (topShiftY !== 0) {
-      for (const l of topLayers) {
+      // O deslocamento é função da geometria ORIGINAL do artwork (F-02):
+      // a camada é primeiro recomposta nos bounds/transform originais e só
+      // então deslocada. Sem a recomposição, reexportar um PSD de destaque
+      // já exportado — cujas camadas já estão deslocadas — aplicava o
+      // deslocamento de novo a cada ciclo (título/categoria/complemento
+      // subiam sem parar na cadeia de reimportação; homologação v2,
+      // CADEIA-PSD).
+      const topLayerEntries: Array<{ layer: Layer | null; roleId: string | undefined }> = [
+        { layer: catLayer, roleId: payload.roles.categoryLayerId },
+        { layer: titleLayer, roleId: payload.roles.titleLayerId },
+        { layer: compLayer, roleId: payload.roles.complementLayerId },
+      ];
+      for (const { layer: l, roleId } of topLayerEntries) {
+        if (!l) continue;
+        const origTransform = roleId ? payload.artworkTransforms?.[roleId] : undefined;
+        const origBounds = roleId ? artworkBoundsStrict(roleId) : null;
+        if (origTransform && l.text) {
+          l.text.transform = [...origTransform] as [number, number, number, number, number, number];
+        }
+        if (origBounds) {
+          l.left = origBounds.left;
+          l.right = origBounds.right;
+          l.top = origBounds.top;
+          l.bottom = origBounds.bottom;
+        }
         if (typeof l.top === 'number') l.top = Math.round(l.top + topShiftY);
         if (typeof l.bottom === 'number') l.bottom = Math.round(l.bottom + topShiftY);
         if (l.text?.transform) {
@@ -4613,6 +4989,20 @@ function scaleAndCenterPriceLayer(
 
   let outBytes: ArrayBuffer;
   try {
+    // Metadados de procedência (F-02, 2026-12-10): ÚLTIMA mutação antes de
+    // gravar — registra a geometria ORIGINAL das partes e a geometria
+    // final deste arquivo, para uma reimportação futura restaurar os
+    // originais em vez de reaplicar o layout sobre o resultado dele.
+    attachSkaleeMetadataToPsd(psd, {
+      mode: payload.posterModel ?? (payload.hasBoxPrice ? 'caixa' : 'oferta'),
+      ...collectSkaleeOriginals({
+        artworkBounds: payload.artworkBounds,
+        artworkTransforms: payload.artworkTransforms,
+        artworkOriginalTexts: payload.artworkOriginalTexts,
+        layerAdjustments: payload.layerAdjustments,
+        rolesByLayerId: rolesMapFromDerivedPayload(payload.roles),
+      }),
+    });
     preparePsdForWriting(psd);
     outBytes = writePsd(psd, { invalidateTextLayers: true });
   } catch (e) {

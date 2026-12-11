@@ -43,12 +43,31 @@ export type ImportedPricePart = {
 };
 export type PosterTemplateModel = 'oferta' | 'destaque' | 'vencimento' | 'scantech' | 'caixa';
 
+/**
+ * Procedência de um artwork importado (correção pós-homologação
+ * 2026-12-10, F-02): 'external' = PSD de terceiros/sem metadados do
+ * Skalee (a geometria lida é a da arte); 'skalee' = PSD exportado pelo
+ * próprio Skalee Cartaz, com a geometria ORIGINAL restaurada dos
+ * metadados versionados gravados no XMP; 'skalee-stale' = PSD do Skalee
+ * editado depois da exportação — as partes divergentes adotaram a
+ * geometria atual (ver staleLayerIds) e só as consistentes foram
+ * restauradas.
+ */
+export type ImportedArtworkProvenance = {
+  kind: 'external' | 'skalee' | 'skalee-stale';
+  metadataVersion?: number;
+  restoredLayerIds: string[];
+  staleLayerIds: string[];
+  notes: string[];
+};
+
 export type ImportedArtwork = {
   kind: 'imported-psd'; compatibility: 'ready' | 'requires-preparation';
   source: { fileName: string; sha256: string; sourcePath?: string | null };
   canvas: { width: number; height: number; resolutionPpi: number; fit: 'contain' };
   staticBackground: string; originalPreview: string;
   priceParts: ImportedPricePart[]; layers: ImportedLayerInfo[]; warnings: string[];
+  provenance?: ImportedArtworkProvenance;
   templateParts?: ImportedPricePart[];
   boxParts?: ImportedPricePart[];
   extraParts?: ImportedPricePart[];

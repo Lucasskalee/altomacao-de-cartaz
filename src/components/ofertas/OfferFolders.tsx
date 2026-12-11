@@ -80,7 +80,7 @@ import {
   stripWindowsExtendedPrefix,
   type UniqueExportSubfolderResult,
 } from '../../features/scantech/service';
-import { exportDerivedPsdDirect, extractLayerAdjustmentsFromArtwork, extractArtworkPartBounds, extractArtworkPartTransforms } from '../../features/scantech/directExport';
+import { exportDerivedPsdDirect, extractLayerAdjustmentsFromArtwork, extractArtworkPartBounds, extractArtworkPartTransforms, extractArtworkOriginalTexts } from '../../features/scantech/directExport';
 import type { ScannedPsdEntry, ScantechExportJob } from '../../features/scantech/types';
 import { readPsdByPath } from '../../features/psd/service';
 import { analyzePsd, buildArtwork } from '../../features/psd/importer';
@@ -1380,6 +1380,7 @@ export function OfferFolders({
                   layerAdjustments: extractLayerAdjustmentsFromArtwork(artwork),
                   artworkBounds: extractArtworkPartBounds(artwork),
                   artworkTransforms: extractArtworkPartTransforms(artwork),
+                  artworkOriginalTexts: extractArtworkOriginalTexts(artwork),
                   roles: {
                     wholeLayerId: wholePart.layerId,
                     fractionLayerId: fractionPart.layerId,
@@ -2313,6 +2314,7 @@ export function OfferFolders({
       layerAdjustments: extractLayerAdjustmentsFromArtwork(artwork),
       artworkBounds: extractArtworkPartBounds(artwork),
       artworkTransforms: extractArtworkPartTransforms(artwork),
+      artworkOriginalTexts: extractArtworkOriginalTexts(artwork),
       roles: {
         wholeLayerId: wholePart.layerId,
         fractionLayerId: fractionPart.layerId,

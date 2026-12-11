@@ -12,8 +12,15 @@ import {
   extractLayerAdjustmentsFromArtwork,
   extractArtworkPartBounds,
   extractArtworkPartTransforms,
+  extractArtworkOriginalTexts,
+  measureTextLayerInkBounds,
+  collectOffPagePriceWarnings,
   type ScantechDirectExportIo,
 } from '../src/features/scantech/directExport';
+import {
+  readSkaleeMetadataFromPsd,
+  readSkaleeMetadataFromXmp,
+} from '../src/features/scantech/skaleePsdMetadata';
 import { resolveFontFamily, resolveFontWeight } from '../src/components/editor/importedRenderer';
 import { serialize, deserialize } from '../src/features/cartazes/serialization';
 import type { ImportedArtwork } from '../src/features/cartazes/types';
@@ -841,6 +848,7 @@ function fixtureCaixaPayload(sourcePsdBuffer: ArrayBuffer, artwork: ImportedArtw
     layerAdjustments: extractLayerAdjustmentsFromArtwork(artwork),
     artworkBounds: extractArtworkPartBounds(artwork),
     artworkTransforms: extractArtworkPartTransforms(artwork),
+    artworkOriginalTexts: extractArtworkOriginalTexts(artwork),
     roles: {
       wholeLayerId: '11',
       fractionLayerId: '9',
@@ -1282,3 +1290,606 @@ test('P11. Caixa: vírgula unitária preserva o scaleX manual (1,66×) na export
   const res = assertBitmapCoversGlyph('P11 vírgula do caixa', refMask, comma, 'p11-virgula');
   console.log(`[P11] vírgula: perdidos=${res.lost}/${res.total}`);
 });
+
+// ============================================================================
+// Correção pós-homologação 2026-12-10 — F-02 (procedência/idempotência após
+// reimportação), F-01 (medição pela tinta real) e L-01 (geometria final no
+// lote). Fixture principal: Achocolatado real (uso local apenas).
+// ============================================================================
+
+const RED_BULL_250_PSD = join(FIXTURE_DIR, 'ENERG_TICO_RED_BULL_TRADICIONAL_-_SABORES_250ML.psd');
+const HAS_RED_BULL = existsSync(RED_BULL_250_PSD);
+
+function bytesToAb(bytes: Uint8Array): ArrayBuffer {
+  return toArrayBuffer(Buffer.from(bytes));
+}
+
+/** Busca camada pelo TEXTO (o nome da camada não muda quando o texto muda). */
+function findLayerByTextDeep(psd: Psd, text: string): Layer {
+  let found: Layer | null = null;
+  const walk = (nodes: Layer[] | undefined): void => {
+    if (!nodes || found) return;
+    for (const node of nodes) {
+      if ((node.text?.text ?? '') === text) { found = node; return; }
+      if (node.children) walk(node.children);
+      if (found) return;
+    }
+  };
+  walk(psd.children);
+  assert.ok(found, `camada com texto "${text}" deve existir no PSD`);
+  return found!;
+}
+
+function readExported(bytes: Uint8Array): Psd {
+  return readPsd(bytesToAb(bytes), { throwForMissingFeatures: false });
+}
+
+/** Reimportação EFETIVA: analyzePsd + buildArtwork sobre os bytes de um PSD. */
+async function reimportArtwork(bytes: Uint8Array, fileName: string) {
+  const { analyzePsd, buildArtwork } = await import('../src/features/psd/importer');
+  const analysis = await analyzePsd(bytesToAb(bytes), fileName);
+  const artwork = buildArtwork(analysis, analysis.suggested, analysis.templateSuggested, analysis.boxSuggested);
+  return { analysis, artwork };
+}
+
+type AppPayloadOpts = {
+  posterModel: string;
+  whole: string;
+  fraction: string;
+  hasBoxPrice: boolean;
+  boxQuantity?: number;
+  boxWhole?: string;
+  boxFraction?: string;
+};
+
+/** Payload individual montado a partir do artwork, igual ao App (App.tsx). */
+function appPayloadFromArtwork(
+  artwork: ImportedArtwork,
+  sourcePsdBuffer: ArrayBuffer,
+  outputPsdPath: string,
+  opts: AppPayloadOpts
+) {
+  const part = (parts: ImportedArtwork['priceParts'] | undefined, role: string) =>
+    parts?.find(p => p.role === role);
+  const wholePart = part(artwork.priceParts, 'whole');
+  const fractionPart = part(artwork.priceParts, 'fraction');
+  const realBoxId = (role: string) => {
+    const found = part(artwork.boxParts, role);
+    return found && !found.layerId.startsWith('__virtual') ? found.layerId : undefined;
+  };
+  return {
+    sourcePsdBuffer,
+    outputPsdPath,
+    title: part(artwork.templateParts, 'title')?.originalText ?? '3 CORAÇÕES',
+    complement: part(artwork.templateParts, 'complement')?.originalText ?? 'LATA',
+    category: part(artwork.templateParts, 'category')?.originalText ?? 'ACHOCOLATADO EM PÓ',
+    packaging: part(artwork.templateParts, 'packaging')?.originalText ?? '350G',
+    whole: opts.whole,
+    fraction: opts.fraction,
+    hasBoxPrice: opts.hasBoxPrice,
+    boxQuantity: opts.boxQuantity,
+    boxUnitLabel: 'UND.',
+    boxWhole: opts.boxWhole,
+    boxFraction: opts.boxFraction,
+    boxPackageType: 'caixa' as const,
+    posterModel: opts.posterModel,
+    layerAdjustments: extractLayerAdjustmentsFromArtwork(artwork),
+    artworkBounds: extractArtworkPartBounds(artwork),
+    artworkTransforms: extractArtworkPartTransforms(artwork),
+    artworkOriginalTexts: extractArtworkOriginalTexts(artwork),
+    roles: {
+      wholeLayerId: wholePart?.layerId,
+      fractionLayerId: fractionPart?.layerId,
+      decimalLayerId: part(artwork.priceParts, 'decimal')?.layerId,
+      fractionRuleLayerId: part(artwork.priceParts, 'fractionRule')?.layerId,
+      categoryLayerId: part(artwork.templateParts, 'category')?.layerId,
+      titleLayerId: part(artwork.templateParts, 'title')?.layerId,
+      complementLayerId: part(artwork.templateParts, 'complement')?.layerId,
+      packagingLayerId: part(artwork.templateParts, 'packaging')?.layerId,
+      boxDividerLayerId: realBoxId('boxDivider'),
+      boxLabelLayerId: realBoxId('boxLabel'),
+      boxQtyLayerId: realBoxId('boxQuantity'),
+      boxWholeLayerId: realBoxId('boxWhole'),
+      boxFractionLayerId: realBoxId('boxFraction'),
+      boxFractionRuleLayerId: realBoxId('boxFractionRule'),
+      boxDecimalLayerId: realBoxId('boxDecimal'),
+    },
+  };
+}
+
+async function exportFromArtwork(
+  artwork: ImportedArtwork,
+  sourceBytes: Uint8Array,
+  out: string,
+  opts: AppPayloadOpts
+): Promise<Uint8Array> {
+  const res = await exportDerivedPsdDirect(
+    appPayloadFromArtwork(artwork, bytesToAb(sourceBytes), out, opts) as any
+  );
+  assert.equal(res.ok, true, res.ok ? '' : res.error);
+  return res.bytes!;
+}
+
+const CHAIN_TEXT_LAYERS = ['8', '95', ', ', '350G', '46', '68', ',  cópia 3', 'CAIXA COM ', '12 UND. '];
+
+/** Compara transforms e tinta de duas exportações da cadeia (régua do P9). */
+function assertChainStable(
+  label: string,
+  psdA: Psd,
+  psdB: Psd,
+  names: string[],
+  inkTolByName: Record<string, number> = {}
+): void {
+  for (const name of names) {
+    const la = findLayerDeep(psdA, name);
+    const lb = findLayerDeep(psdB, name);
+    const ta = la.text!.transform!;
+    const tb = lb.text!.transform!;
+    for (let i = 0; i < 6; i++) {
+      const tol = i < 4 ? 0.6 : 2;
+      assert.ok(
+        Math.abs(ta[i] - tb[i]) <= tol,
+        `${label} "${name}": transform estável (componente ${i}: A=${ta[i].toFixed(2)} B=${tb[i].toFixed(2)})`
+      );
+    }
+    const inkA = layerInkBox(la);
+    const inkB = layerInkBox(lb);
+    assert.ok(inkA && inkB, `${label} "${name}": bitmaps devem existir`);
+    // Tolerância de tinta: 2px (régua do P9). Exceção documentada: o
+    // packaging "350G" (Brush Hand) tem 12px, como no P10a — a
+    // resserialização do estilo de texto pelo ag-psd desloca o bearing do
+    // glifo em ~6px UMA vez (E1→E2), com o transform idêntico e E2..E5
+    // estáveis; não é deriva geométrica.
+    assertBoxClose(`${label} "${name}" tinta`, inkA!, inkB!, inkTolByName[name] ?? 2);
+    assert.ok(
+      inkB!.count >= inkA!.count * 0.9,
+      `${label} "${name}": tinta não pode encolher (A=${inkA!.count} B=${inkB!.count})`
+    );
+  }
+}
+
+test('P12. Cadeia PSD caixa E1→E5 com reimportação efetiva a cada ciclo (F-02)', { skip: !HAS_FIXTURE }, async () => {
+  const { artwork, source } = fixtureArtworkAndSource();
+  const opts: AppPayloadOpts = {
+    posterModel: 'caixa', whole: '8', fraction: '95', hasBoxPrice: true,
+    boxQuantity: 12, boxWhole: '107', boxFraction: '40',
+  };
+  const e1 = await exportFixtureCaixa(source, artwork, 'C:/fake/p12-e1.psd');
+  const snapshots: Psd[] = [readExported(e1)];
+  let current = e1;
+  for (let cycle = 2; cycle <= 5; cycle++) {
+    const { artwork: reArtwork } = await reimportArtwork(current, `p12-e${cycle - 1}.psd`);
+    assert.ok(
+      reArtwork.provenance?.kind === 'skalee' || reArtwork.provenance?.kind === 'skalee-stale',
+      `P12 ciclo ${cycle}: PSD exportado pelo Skalee deve ser reconhecido (kind=${reArtwork.provenance?.kind})`
+    );
+    assert.ok(
+      reArtwork.provenance?.restoredLayerIds.includes('11'),
+      `P12 ciclo ${cycle}: inteiro (camada 11) deve ter a geometria original restaurada (restauradas: ${reArtwork.provenance?.restoredLayerIds.join(',')}; divergentes: ${reArtwork.provenance?.staleLayerIds.join(',')})`
+    );
+    current = await exportFromArtwork(reArtwork, current, `C:/fake/p12-e${cycle}.psd`, opts);
+    snapshots.push(readExported(current));
+  }
+  // Sem redução acumulativa, deslocamento ou perda de rotação: E5 == E1.
+  assertChainStable('P12 E1×E5', snapshots[0], snapshots[4], CHAIN_TEXT_LAYERS);
+  assertChainStable('P12 E1×E2', snapshots[0], snapshots[1], CHAIN_TEXT_LAYERS);
+  const wholeT = findLayerDeep(snapshots[4], '8').text!.transform!;
+  assert.ok(wholeT[0] < 0 && wholeT[3] < 0, `P12: rotação de 180° preservada em E5 (a=${wholeT[0].toFixed(2)}, d=${wholeT[3].toFixed(2)})`);
+});
+
+test('P13. Cadeia PSD destaque E1→E5 com reimportação efetiva a cada ciclo (F-02)', { skip: !HAS_FIXTURE }, async () => {
+  const { artwork, source } = fixtureArtworkAndSource();
+  const opts: AppPayloadOpts = { posterModel: 'destaque', whole: '8', fraction: '95', hasBoxPrice: false };
+  const sourceAb = source.slice(0) as ArrayBuffer;
+  const e1Res = await exportDerivedPsdDirect({ ...fixtureCaixaPayload(sourceAb, artwork, 'C:/fake/p13-e1.psd'), posterModel: 'destaque', hasBoxPrice: false, boxWhole: undefined, boxFraction: undefined } as any);
+  assert.equal(e1Res.ok, true, e1Res.ok ? '' : e1Res.error);
+  let current = e1Res.bytes!;
+  const snapshots: Psd[] = [readExported(current)];
+  for (let cycle = 2; cycle <= 5; cycle++) {
+    const { artwork: reArtwork } = await reimportArtwork(current, `p13-e${cycle - 1}.psd`);
+    assert.ok(
+      reArtwork.provenance?.restoredLayerIds.includes('11'),
+      `P13 ciclo ${cycle}: inteiro deve ter a geometria original restaurada`
+    );
+    current = await exportFromArtwork(reArtwork, current, `C:/fake/p13-e${cycle}.psd`, opts);
+    snapshots.push(readExported(current));
+  }
+  assertChainStable('P13 E1×E5', snapshots[0], snapshots[4], ['8', '95', ', ', '350G'], { '350G': 12 });
+});
+
+test('P14. Alteração de preço após reimportação não deforma a geometria (F-02)', { skip: !HAS_FIXTURE }, async () => {
+  const { artwork, source } = fixtureArtworkAndSource();
+  const caixa: AppPayloadOpts = { posterModel: 'caixa', whole: '8', fraction: '95', hasBoxPrice: true, boxQuantity: 12, boxWhole: '107', boxFraction: '40' };
+  const e1 = await exportFixtureCaixa(source, artwork, 'C:/fake/p14-e1.psd');
+  const { artwork: reArtwork } = await reimportArtwork(e1, 'p14-e1.psd');
+  const changed: AppPayloadOpts = { ...caixa, whole: '9', fraction: '90', boxWhole: '118', boxFraction: '80' };
+  const e2 = await exportFromArtwork(reArtwork, e1, 'C:/fake/p14-e2.psd', changed);
+  const psd2 = readExported(e2);
+  const whole2 = findLayerByTextDeep(psd2, '9');
+  assert.equal((whole2.text?.text ?? '').trim(), '9', 'P14: novo inteiro aplicado');
+  const t2 = whole2.text!.transform!;
+  assert.ok(t2[0] < 0 && t2[3] < 0, 'P14: rotação de 180° preservada após a troca de preço');
+  // Critério F-02 da troca de preço: o resultado via reimportação deve ser
+  // o MESMO da troca feita a partir do documento original (o fit encolhe
+  // o "9" para 13,94 nos dois fluxos — comportamento legítimo do motor,
+  // não deformação da cadeia).
+  const docChange = await exportFromArtwork(artwork, new Uint8Array(source), 'C:/fake/p14-doc.psd', changed);
+  const docWhole = findLayerByTextDeep(readExported(docChange), '9');
+  assertTransformClose('P14 inteiro 9 (documento × reimportado)', docWhole.text!.transform!, t2);
+  // E o novo preço também é idempotente na cadeia seguinte. (A busca é
+  // pelo NOME da camada — '8'/'95' — que não muda com o texto.)
+  const { artwork: reArtwork2 } = await reimportArtwork(e2, 'p14-e2.psd');
+  const e3 = await exportFromArtwork(reArtwork2, e2, 'C:/fake/p14-e3.psd', changed);
+  assertChainStable('P14 E2×E3', psd2, readExported(e3), ['8', '95', ', ', '350G']);
+});
+
+test('P15. Mudança de quantidade da caixa após reimportação (F-02)', { skip: !HAS_FIXTURE }, async () => {
+  const { artwork, source } = fixtureArtworkAndSource();
+  const e1 = await exportFixtureCaixa(source, artwork, 'C:/fake/p15-e1.psd');
+  const { artwork: reArtwork } = await reimportArtwork(e1, 'p15-e1.psd');
+  const changed: AppPayloadOpts = { posterModel: 'caixa', whole: '8', fraction: '95', hasBoxPrice: true, boxQuantity: 24, boxWhole: '214', boxFraction: '80' };
+  const e2 = await exportFromArtwork(reArtwork, e1, 'C:/fake/p15-e2.psd', changed);
+  const psd2 = readExported(e2);
+  const qtyLayer = findLayerByTextDeep(psd2, '24 UND. ');
+  assert.ok((qtyLayer.text?.text ?? '').includes('24'), 'P15: quantidade da caixa atualizada para 24');
+  const boxWhole = findLayerByTextDeep(psd2, '214');
+  assert.equal((boxWhole.text?.text ?? '').trim(), '214', 'P15: inteiro da caixa atualizado');
+  const { artwork: reArtwork2 } = await reimportArtwork(e2, 'p15-e2.psd');
+  const e3 = await exportFromArtwork(reArtwork2, e2, 'C:/fake/p15-e3.psd', changed);
+  assertChainStable('P15 E2×E3', psd2, readExported(e3), ['8', '95', ', ', '350G', 'CAIXA COM ', '12 UND. ']);
+});
+
+test('P16. Alternância entre modos após reimportação: caixa → oferta → caixa (F-02)', { skip: !HAS_FIXTURE }, async () => {
+  const { artwork, source } = fixtureArtworkAndSource();
+  const caixa: AppPayloadOpts = { posterModel: 'caixa', whole: '8', fraction: '95', hasBoxPrice: true, boxQuantity: 12, boxWhole: '107', boxFraction: '40' };
+  const e1 = await exportFixtureCaixa(source, artwork, 'C:/fake/p16-e1.psd');
+  // Referência: oferta direta a partir do artwork/documento original.
+  const oferta: AppPayloadOpts = { posterModel: 'oferta', whole: '8', fraction: '95', hasBoxPrice: false };
+  const refOferta = await exportFromArtwork(artwork, new Uint8Array(source), 'C:/fake/p16-ref.psd', oferta);
+  // Caixa reimportado → oferta: deve coincidir com a oferta de referência.
+  const { artwork: reCaixa } = await reimportArtwork(e1, 'p16-e1.psd');
+  const e2 = await exportFromArtwork(reCaixa, e1, 'C:/fake/p16-e2.psd', oferta);
+  assertChainStable('P16 oferta(ref)×oferta(reimportado)', readExported(refOferta), readExported(e2), ['8', '95', ', ', '350G']);
+  // Oferta reimportada → caixa de novo: deve coincidir com o E1.
+  const { artwork: reOferta } = await reimportArtwork(e2, 'p16-e2.psd');
+  const e3 = await exportFromArtwork(reOferta, e2, 'C:/fake/p16-e3.psd', caixa);
+  assertChainStable('P16 E1×E3 (volta ao caixa)', readExported(e1), readExported(e3), CHAIN_TEXT_LAYERS);
+});
+
+test('P17. PSD sem metadados do Skalee é tratado como externo (F-02)', { skip: !HAS_FIXTURE }, async () => {
+  const { artwork, source } = fixtureArtworkAndSource();
+  const original = readPsd(source.slice(0) as ArrayBuffer, { throwForMissingFeatures: false });
+  assert.equal(readSkaleeMetadataFromPsd(original).status, 'absent', 'P17: PSD original da loja não tem metadados do Skalee');
+  const { artwork: extArtwork } = await reimportArtwork(new Uint8Array(source), 'original.psd');
+  assert.equal(extArtwork.provenance?.kind, 'external', 'P17: procedência externa para PSD sem metadados');
+  assert.equal(extArtwork.provenance?.restoredLayerIds.length, 0, 'P17: nada é restaurado num PSD externo');
+  // E a exportação a partir dele PASSA a carregar os metadados.
+  const e1 = await exportFixtureCaixa(source, artwork, 'C:/fake/p17-e1.psd');
+  const meta = readSkaleeMetadataFromPsd(readExported(e1));
+  assert.equal(meta.status, 'ok', 'P17: PSD exportado pelo app carrega metadados legíveis');
+  if (meta.status === 'ok') {
+    assert.equal(meta.metadata.version, 1, 'P17: versão dos metadados = 1');
+    assert.ok(meta.metadata.parts.length >= 8, `P17: partes registradas (${meta.metadata.parts.length})`);
+  }
+});
+
+test('P18. Ajustes manuais preservados após reimportação (F-02)', { skip: !HAS_FIXTURE }, async () => {
+  const { artwork, source } = fixtureArtworkAndSource();
+  const e1 = await exportFixtureCaixa(source, artwork, 'C:/fake/p18-e1.psd');
+  const { artwork: reArtwork } = await reimportArtwork(e1, 'p18-e1.psd');
+  const whole = reArtwork.priceParts.find(p => p.role === 'whole')!;
+  assert.equal(whole.adjustments?.dx, -173, `P18: dx manual do inteiro restaurado (obtido ${whole.adjustments?.dx})`);
+  assert.equal(whole.adjustments?.rotation, 180, `P18: rotação manual do inteiro restaurada (obtido ${whole.adjustments?.rotation})`);
+  const comma = reArtwork.priceParts.find(p => p.role === 'decimal')!;
+  assert.equal(comma.adjustments?.scaleX, 1.66, `P18: scaleX manual da vírgula restaurado (obtido ${comma.adjustments?.scaleX})`);
+  // A re-extração dos specs (o que a exportação seguinte usaria) reproduz
+  // os specs originais do documento.
+  const before = extractLayerAdjustmentsFromArtwork(artwork);
+  const after = extractLayerAdjustmentsFromArtwork(reArtwork);
+  for (const layerId of ['11', '8']) {
+    const b = before[layerId];
+    const a = after[layerId];
+    assert.ok(b && a, `P18: spec da camada ${layerId} existe antes e depois`);
+    assert.equal(a.dx, b.dx, `P18 camada ${layerId}: dx`);
+    assert.equal(a.dy, b.dy, `P18 camada ${layerId}: dy`);
+    assert.equal(a.scale, b.scale, `P18 camada ${layerId}: scale`);
+    assert.equal(a.scaleX, b.scaleX, `P18 camada ${layerId}: scaleX`);
+    assert.equal(a.rotation, b.rotation, `P18 camada ${layerId}: rotation`);
+    assert.deepEqual(a.origBounds, b.origBounds, `P18 camada ${layerId}: origBounds`);
+    assert.deepEqual(a.origTransform, b.origTransform, `P18 camada ${layerId}: origTransform`);
+  }
+});
+
+test('P19. Metadados ausentes, incompatíveis e desatualizados (F-02)', { skip: !HAS_FIXTURE }, async () => {
+  const { artwork, source } = fixtureArtworkAndSource();
+  const e1 = await exportFixtureCaixa(source, artwork, 'C:/fake/p19-e1.psd');
+
+  // (a) Metadados REMOVIDOS → comporta-se como PSD externo, sem erro.
+  const stripped = readExported(e1);
+  if (stripped.imageResources) delete (stripped.imageResources as any).xmpMetadata;
+  const strippedBytes = (() => {
+    const out: any = writePsd(stripped, { invalidateTextLayers: true });
+    return new Uint8Array(Buffer.isBuffer(out) ? out : Buffer.from(out as ArrayBuffer));
+  })();
+  const { artwork: extArtwork } = await reimportArtwork(strippedBytes, 'p19-sem-metadados.psd');
+  assert.equal(extArtwork.provenance?.kind, 'external', 'P19a: sem metadados → externo');
+
+  // (b) Versão incompatível (futura) → 'incompatible' + aviso, sem erro.
+  const futureJson = Buffer.from(JSON.stringify({ app: 'skalee-cartaz', version: 99, parts: [] }), 'utf8').toString('base64');
+  const futureXmp = `<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><skalee:cartaz xmlns:skalee="https://skalee.dev/ns/cartaz/1.0/">${futureJson}</skalee:cartaz></rdf:RDF></x:xmpmeta>`;
+  assert.equal(readSkaleeMetadataFromXmp(futureXmp).status, 'incompatible', 'P19b: versão futura é incompatível');
+  const futurePsd = readExported(e1);
+  futurePsd.imageResources = futurePsd.imageResources ?? {};
+  futurePsd.imageResources.xmpMetadata = futureXmp;
+  const futureBytes = (() => {
+    const out: any = writePsd(futurePsd, { invalidateTextLayers: true });
+    return new Uint8Array(Buffer.isBuffer(out) ? out : Buffer.from(out as ArrayBuffer));
+  })();
+  const { analysis: futureAnalysis, artwork: futureArtwork } = await reimportArtwork(futureBytes, 'p19-futuro.psd');
+  assert.equal(futureArtwork.provenance?.kind, 'external', 'P19b: incompatível → externo');
+  assert.ok(
+    futureAnalysis.warnings.some(w => /Metadados do Skalee/i.test(w)),
+    'P19b: aviso de metadados ilegíveis é emitido'
+  );
+
+  // (c) Edição externa posterior (Photoshop): inteiro movido + texto
+  // trocado → a parte é 'stale' (adota a geometria atual) e as demais
+  // partes continuam restauradas.
+  const edited = readExported(e1);
+  const wholeLayer = findLayerDeep(edited, '8');
+  wholeLayer.text!.text = '7';
+  wholeLayer.left = (wholeLayer.left ?? 0) + 40;
+  wholeLayer.right = (wholeLayer.right ?? 0) + 40;
+  const editedBytes = (() => {
+    const out: any = writePsd(edited, { invalidateTextLayers: true });
+    return new Uint8Array(Buffer.isBuffer(out) ? out : Buffer.from(out as ArrayBuffer));
+  })();
+  const { artwork: staleArtwork } = await reimportArtwork(editedBytes, 'p19-editado.psd');
+  assert.equal(staleArtwork.provenance?.kind, 'skalee-stale', `P19c: edição externa detectada (kind=${staleArtwork.provenance?.kind})`);
+  assert.ok(staleArtwork.provenance?.staleLayerIds.includes('11'), 'P19c: inteiro marcado como divergente');
+  const staleWhole = staleArtwork.priceParts.find(p => p.role === 'whole')!;
+  const editedWholeInfo = (() => {
+    const psd = readExported(editedBytes);
+    return findLayerByTextDeep(psd, '7');
+  })();
+  assert.equal(staleWhole.bounds.left, editedWholeInfo.left, 'P19c: parte divergente adota a geometria atual');
+  const fraction = staleArtwork.priceParts.find(p => p.role === 'fraction')!;
+  const originalFraction = artwork.priceParts.find(p => p.role === 'fraction')!;
+  assert.deepEqual(fraction.bounds, originalFraction.bounds, 'P19c: parte consistente continua restaurada ao original');
+});
+
+test('P20. Individual × lote após reimportação: mesmos transforms e mesmos avisos (F-02/L-01)', { skip: !HAS_FIXTURE }, async () => {
+  const { artwork, source } = fixtureArtworkAndSource();
+  const e1 = await exportFixtureCaixa(source, artwork, 'C:/fake/p20-e1.psd');
+  const { artwork: reArtwork } = await reimportArtwork(e1, 'p20-e1.psd');
+  const oferta: AppPayloadOpts = { posterModel: 'oferta', whole: '8', fraction: '95', hasBoxPrice: false };
+  const indRes = await exportDerivedPsdDirect(appPayloadFromArtwork(reArtwork, bytesToAb(e1), 'C:/fake/p20-ind.psd', oferta) as any);
+  assert.equal(indRes.ok, true, indRes.ok ? '' : indRes.error);
+
+  let captured: Uint8Array | null = null;
+  const io: ScantechDirectExportIo = {
+    readSourcePsd: async () => bytesToAb(e1),
+    writeOutputPsd: async (_out, _src, bytes) => { captured = bytes; return { fileSize: bytes.length }; },
+  };
+  const part = (role: string) => reArtwork.priceParts.find(p => p.role === role);
+  const job = {
+    itemId: 'p20', f7: '12345', description: 'CADEIA',
+    sourcePsdPath: 'C:/fake/p20-e1.psd', outputPsdPath: 'C:/fake/p20-lote.psd',
+    wholeLayerId: part('whole')!.layerId, fractionLayerId: part('fraction')!.layerId,
+    decimalLayerId: part('decimal')?.layerId, fractionRuleLayerId: part('fractionRule')?.layerId,
+    wholeValue: '8', fractionValue: '95', validityText: null,
+    rotateDeltaDeg: 0, skewDeltaDeg: 0, horizontalScale: 1, normalizedTransform: null,
+    allowSamePath: true,
+    layerAdjustments: extractLayerAdjustmentsFromArtwork(reArtwork),
+    artworkBounds: extractArtworkPartBounds(reArtwork),
+    artworkTransforms: extractArtworkPartTransforms(reArtwork),
+    artworkOriginalTexts: extractArtworkOriginalTexts(reArtwork),
+  } as unknown as ScantechExportJob;
+  const batchRes = await executeScantechDirectExportJob(job, io);
+  assert.equal(batchRes.ok, true, batchRes.error ?? '');
+  assert.ok(captured, 'P20: lote grava bytes');
+
+  const indPsd = readExported(indRes.bytes!);
+  const batchPsd = readExported(captured!);
+  for (const name of ['8', '95']) {
+    const ti = findLayerDeep(indPsd, name).text!.transform!;
+    const tb = findLayerDeep(batchPsd, name).text!.transform!;
+    assertTransformClose(`P20 "${name}"`, ti, tb);
+  }
+  assert.deepEqual(
+    [...(batchRes.warnings ?? [])].sort(),
+    [...(indRes.warnings ?? [])].sort(),
+    `P20: avisos idênticos nos dois fluxos (individual=${JSON.stringify(indRes.warnings ?? [])} lote=${JSON.stringify(batchRes.warnings ?? [])})`
+  );
+});
+
+test('P21. Red Bull 250: sem falso positivo na rede de segurança (F-01)', { skip: !HAS_RED_BULL }, async () => {
+  const { analyzePsd, buildArtwork } = await import('../src/features/psd/importer');
+  const raw = readFileSync(RED_BULL_250_PSD);
+  const buffer = raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength) as ArrayBuffer;
+  const analysis = await analyzePsd(buffer, 'ENERG_TICO_RED_BULL_TRADICIONAL_-_SABORES_250ML.psd');
+  const whole = analysis.runtime.get(analysis.suggested.whole!);
+  const fraction = analysis.runtime.get(analysis.suggested.fraction!);
+  assert.ok(whole && fraction, 'P21: papéis de preço identificados no Red Bull');
+  const ink = measureTextLayerInkBounds(whole!);
+  console.log(`[P21] tinta real do inteiro (Red Bull 250): ${JSON.stringify(ink)} (página ${analysis.width}×${analysis.height})`);
+  assert.ok(ink, 'P21: tinta do inteiro deve ser mensurável');
+  assert.ok(
+    ink!.left >= 0 && ink!.top >= 0 && ink!.right <= analysis.width && ink!.bottom <= analysis.height,
+    `P21: a tinta do inteiro está DENTRO da página (${JSON.stringify(ink)}) — a estimativa antiga acusava −71px`
+  );
+  const warnings = collectOffPagePriceWarnings(analysis.psd, [
+    { layer: whole, label: 'inteiro do preço' },
+    { layer: fraction, label: 'centavos do preço' },
+  ]);
+  assert.deepEqual(warnings, [], `P21: nenhum aviso para o Red Bull 250 (obtidos: ${JSON.stringify(warnings)})`);
+
+  // E na exportação de verdade (mesmo preço), o resultado sai sem avisos
+  // de inteiro/centavos.
+  const artwork = buildArtwork(analysis, analysis.suggested, analysis.templateSuggested, analysis.boxSuggested);
+  const wholeText = (whole!.text?.text ?? '2').trim();
+  const fractionText = (fraction!.text?.text ?? '99').trim();
+  const res = await exportDerivedPsdDirect(
+    appPayloadFromArtwork(artwork, buffer, 'C:/fake/p21.psd', {
+      posterModel: 'oferta', whole: wholeText, fraction: fractionText, hasBoxPrice: false,
+    }) as any
+  );
+  assert.equal(res.ok, true, res.ok ? '' : res.error);
+  const priceWarnings = (res.warnings ?? []).filter(w => /inteiro do preço|centavos do preço/.test(w));
+  assert.deepEqual(priceWarnings, [], `P21: exportação do Red Bull sem avisos de preço (obtidos: ${JSON.stringify(res.warnings ?? [])})`);
+});
+
+test('P22. Achocolatado: avisos da rede de segurança conferem com a tinta real (F-01)', { skip: !HAS_FIXTURE }, async () => {
+  const { artwork, source } = fixtureArtworkAndSource();
+  const res = await exportDerivedPsdDirect(fixtureCaixaPayload(source.slice(0) as ArrayBuffer, artwork, 'C:/fake/p22.psd') as any);
+  assert.equal(res.ok, true, res.ok ? '' : res.error);
+  const exported = readExported(res.bytes!);
+  const warnings = res.warnings ?? [];
+  console.log(`[P22] avisos da exportação caixa: ${JSON.stringify(warnings)}`);
+  // Para cada camada candidata rotulada, o aviso existe SE E SOMENTE SE a
+  // tinta real ultrapassa a página em mais de 2px — nada de falso positivo
+  // (nem de falso negativo).
+  const candidates: Array<{ name: string; label: string }> = [
+    { name: '8', label: 'inteiro do preço' },
+    { name: '95', label: 'centavos do preço' },
+    { name: ', ', label: 'vírgula do preço' },
+  ];
+  for (const { name, label } of candidates) {
+    const layer = findLayerDeep(exported, name);
+    const ink = measureTextLayerInkBounds(layer);
+    assert.ok(ink, `P22 "${name}": tinta mensurável`);
+    const crosses =
+      ink!.left < -2 || ink!.top < -2 || ink!.right > exported.width + 2 || ink!.bottom > exported.height + 2;
+    const warned = warnings.some(w => w.includes(label));
+    console.log(`[P22] ${label}: tinta=${JSON.stringify(ink)} cruza=${crosses} avisado=${warned}`);
+    assert.equal(warned, crosses, `P22 ${label}: aviso deve corresponder à tinta real (tinta=${JSON.stringify(ink)}, avisos=${JSON.stringify(warnings)})`);
+  }
+});
+
+test('P23. Texto propositalmente fora da página gera aviso verdadeiro (F-01)', () => {
+  const layer = makeSynthLayer({ text: '8', transform: [14.8, 0, 3.25, 21.9, 1500, 900] });
+  const psd = { width: DOC_W, height: DOC_H, children: [layer] } as unknown as Psd;
+  const ink = measureTextLayerInkBounds(layer);
+  assert.ok(ink && ink.right > DOC_W, `P23: tinta além da borda direita (${JSON.stringify(ink)})`);
+  const warnings = collectOffPagePriceWarnings(psd, [{ layer, label: 'inteiro do preço' }]);
+  assert.equal(warnings.length, 1, `P23: exatamente um aviso (obtidos: ${JSON.stringify(warnings)})`);
+});
+
+test('P24. Texto rotacionado próximo à borda: medição pela tinta, sem falso positivo (F-01)', { skip: !HAS_FIXTURE }, async () => {
+  // Caso real: o inteiro do Achocolatado no PSD ORIGINAL (rotação de 180°
+  // na própria matriz) tem a tinta colada na borda esquerda, mas dentro
+  // da página.
+  const raw = readFileSync(FIXTURE_PSD);
+  const psd = readPsd(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength) as ArrayBuffer, { throwForMissingFeatures: false });
+  const whole = findLayerDeep(psd, '8');
+  const ink = measureTextLayerInkBounds(whole);
+  console.log(`[P24] tinta do inteiro rotacionado (PSD original): ${JSON.stringify(ink)}`);
+  assert.ok(ink, 'P24: tinta mensurável');
+  assert.ok(
+    ink!.left >= 0 && ink!.top >= 0 && ink!.right <= psd.width && ink!.bottom <= psd.height,
+    `P24: tinta do glifo rotacionado está dentro da página (${JSON.stringify(ink)})`
+  );
+  const warnings = collectOffPagePriceWarnings(psd, [{ layer: whole, label: 'inteiro do preço' }]);
+  assert.deepEqual(warnings, [], `P24: sem aviso para o glifo rotacionado dentro da página (obtidos: ${JSON.stringify(warnings)})`);
+
+  // E um glifo rotacionado SINTÉTICO a 180°: a decisão de avisar segue a
+  // tinta medida, qualquer que seja o lado da borda em que ela caia.
+  const rotated = makeSynthLayer({ text: '8', transform: rotateAbout(basePrice(500, 900), 180, 500, 900) });
+  const synthPsd = { width: DOC_W, height: DOC_H, children: [rotated] } as unknown as Psd;
+  const rInk = measureTextLayerInkBounds(rotated);
+  assert.ok(rInk, 'P24: tinta do sintético rotacionado mensurável');
+  const crosses = rInk!.left < -2 || rInk!.top < -2 || rInk!.right > DOC_W + 2 || rInk!.bottom > DOC_H + 2;
+  const rWarnings = collectOffPagePriceWarnings(synthPsd, [{ layer: rotated, label: 'inteiro do preço' }]);
+  assert.equal(rWarnings.length, crosses ? 1 : 0, `P24: aviso segue a tinta (tinta=${JSON.stringify(rInk)}, avisos=${JSON.stringify(rWarnings)})`);
+});
+
+test('P25. Bitmap com margem transparente extensa não gera aviso (F-01)', () => {
+  const layer = makeSynthLayer({ text: '8', transform: basePrice(500, 900) });
+  // Caixa do bitmap muito maior que a tinta e estourando a página: a
+  // medição antiga (caixa do bitmap) avisaria; a tinta está no centro.
+  (layer as any).left = -400;
+  (layer as any).top = -300;
+  (layer as any).right = 1400;
+  (layer as any).bottom = 1500;
+  const ink = measureTextLayerInkBounds(layer);
+  assert.ok(ink && ink.left >= 0 && ink.top >= 0 && ink.right <= DOC_W && ink.bottom <= DOC_H, `P25: tinta no centro da página (${JSON.stringify(ink)})`);
+  const psd = { width: DOC_W, height: DOC_H, children: [layer] } as unknown as Psd;
+  const warnings = collectOffPagePriceWarnings(psd, [{ layer, label: 'inteiro do preço' }]);
+  assert.deepEqual(warnings, [], `P25: margem transparente não é tinta (avisos: ${JSON.stringify(warnings)})`);
+});
+
+test('P26. Camada vazia ou totalmente transparente: sem medição, sem aviso (F-01)', () => {
+  const emptyText = makeSynthLayer({ text: '', transform: basePrice(500, 900) });
+  const spacesText = makeSynthLayer({ text: '   ', transform: basePrice(500, 900) });
+  assert.equal(measureTextLayerInkBounds(emptyText), null, 'P26: texto vazio → sem tinta');
+  assert.equal(measureTextLayerInkBounds(spacesText), null, 'P26: só espaços → sem tinta');
+  const psd = { width: DOC_W, height: DOC_H, children: [emptyText, spacesText] } as unknown as Psd;
+  const warnings = collectOffPagePriceWarnings(psd, [
+    { layer: emptyText, label: 'inteiro do preço' },
+    { layer: spacesText, label: 'centavos do preço' },
+  ]);
+  assert.deepEqual(warnings, [], 'P26: camadas vazias não geram avisos');
+});
+
+test('L01. Lote × individual com geometria do artwork no job: transforms e avisos iguais (L-01)', async () => {
+  const buf = buildSyntheticPsdBuffer();
+  const artwork = syntheticArtwork();
+  const adjustments = extractLayerAdjustmentsFromArtwork(artwork);
+  const artworkBounds = extractArtworkPartBounds(artwork);
+  const artworkTransforms = extractArtworkPartTransforms(artwork);
+
+  const indRes = await exportDerivedPsdDirect({
+    sourcePsdBuffer: buf.slice(0),
+    outputPsdPath: 'C:/fake/l01-ind.psd',
+    allowSamePath: true,
+    title: '',
+    whole: '8',
+    fraction: '95',
+    roles: { wholeLayerId: '0', fractionLayerId: '1', decimalLayerId: '2', packagingLayerId: '4' },
+    layerAdjustments: adjustments,
+    artworkBounds,
+    artworkTransforms,
+    artworkOriginalTexts: extractArtworkOriginalTexts(artwork),
+  });
+  assert.equal(indRes.ok, true, indRes.ok ? '' : indRes.error);
+
+  let captured: Uint8Array | null = null;
+  const io: ScantechDirectExportIo = {
+    readSourcePsd: async () => buf.slice(0),
+    writeOutputPsd: async (_out, _src, bytes) => { captured = bytes; return { fileSize: bytes.length }; },
+  };
+  const job = {
+    itemId: 'l01', f7: '12345', description: 'SINTÉTICO',
+    sourcePsdPath: 'C:/fake/sintetico.psd', outputPsdPath: 'C:/fake/l01-lote.psd',
+    wholeLayerId: '0', fractionLayerId: '1', decimalLayerId: '2', fractionRuleLayerId: '3',
+    wholeValue: '8', fractionValue: '95', validityText: null,
+    rotateDeltaDeg: 0, skewDeltaDeg: 0, horizontalScale: 1, normalizedTransform: null,
+    allowSamePath: true,
+    layerAdjustments: adjustments,
+    artworkBounds,
+    artworkTransforms,
+    artworkOriginalTexts: extractArtworkOriginalTexts(artwork),
+  } as unknown as ScantechExportJob;
+  const batchRes = await executeScantechDirectExportJob(job, io);
+  assert.equal(batchRes.ok, true, batchRes.error ?? '');
+  assert.ok(captured, 'L01: lote grava bytes');
+
+  const indPsd = readExported(indRes.bytes!);
+  const batchPsd = readExported(captured!);
+  for (const idx of [0, 1]) {
+    const ti = layerByIndex(indPsd, idx).text!.transform!;
+    const tb = layerByIndex(batchPsd, idx).text!.transform!;
+    assertTransformClose(`L01 camada ${idx}`, ti, tb);
+  }
+  assert.deepEqual(
+    [...(batchRes.warnings ?? [])].sort(),
+    [...(indRes.warnings ?? [])].sort(),
+    `L01: avisos iguais (individual=${JSON.stringify(indRes.warnings ?? [])} lote=${JSON.stringify(batchRes.warnings ?? [])})`
+  );
+  // O PSD do lote também carrega os metadados de procedência.
+  assert.equal(readSkaleeMetadataFromPsd(batchPsd).status, 'ok', 'L01: PSD do lote carrega metadados do Skalee');
+  assert.equal(readSkaleeMetadataFromPsd(indPsd).status, 'ok', 'L01: PSD individual carrega metadados do Skalee');
+});
+
+
+

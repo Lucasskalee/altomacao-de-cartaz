@@ -42,6 +42,9 @@ import {
   duplicateScantechCampaign,
   exportScantechPsds,
   extractLayerAdjustmentsFromArtwork,
+  extractArtworkPartBounds,
+  extractArtworkPartTransforms,
+  extractArtworkOriginalTexts,
   linkCartazAndPsdToScantechItem,
   listScantechCampaigns,
   saveScantechCampaign,
@@ -665,6 +668,14 @@ export function ScantechCreator({
             // mesma extração da exportação individual — sem isto o lote
             // exportava o PSD sem as transformações que o usuário fez.
             layerAdjustments: v.artwork ? extractLayerAdjustmentsFromArtwork(v.artwork) : undefined,
+            // Geometria ORIGINAL do artwork (L-01, 2026-12-10): a trava de
+            // segurança e a base do fit do lote usam a mesma referência da
+            // exportação individual, não os bounds assados do PSD-fonte.
+            artworkBounds: v.artwork ? extractArtworkPartBounds(v.artwork) : undefined,
+            artworkTransforms: v.artwork ? extractArtworkPartTransforms(v.artwork) : undefined,
+            artworkOriginalTexts: v.artwork ? extractArtworkOriginalTexts(v.artwork) : undefined,
+            titleLayerId: v.artwork?.templateParts?.find(part => part.role === 'title')?.layerId ?? null,
+            complementLayerId: v.artwork?.templateParts?.find(part => part.role === 'complement')?.layerId ?? null,
             allowSamePath: false,
           };
         })
