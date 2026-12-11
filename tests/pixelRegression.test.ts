@@ -2281,3 +2281,179 @@ test('P40. Todos os PSDs reais da loja: tinta e transforms ind × lote (F-04)', 
   }
   assert.ok(aplicados >= 5, `P40: ao menos 5 PSDs reais exercitados (obtidos ${aplicados})`);
 });
+
+// ---------------------------------------------------------------------------
+// P41–P45 — Correção da FAIXA VIRTUAL do modo caixa (2026-12-11, autorizada
+// pelo Lucas): a síntese de buildDynamicBoxParts usava tamanhos fixos por
+// canvas e escala isotrópica; as proporções passam a ser as do template
+// oficial (modelo_caixa.psd): vírgula com fonte pelo sy do template e
+// centro fixo em relação à régua, rótulo "CAIXA COM" comprimido (sx/sy
+// ≈ 0,5009) sem colidir com o preço, quantidade "12 UND." com sx/sy
+// ≈ 0,7349. Inteiro e fração da faixa NÃO mudam. Os testes usam a fixture
+// real SEM os ajustes manuais do operador (que são preservados pelo app e
+// se aplicam sobre a nova base — ver P45b).
+// Alvos no canvas 1179×1770 (template × u, u = 1,3307):
+//   vírgula: transform (4,838; 4,592), tinta ≈ 35×48 (antes 15×20)
+//   rótulo:  transform (1,017; 2,029), tinta ≈ 278×76 (antes 455×60)
+//   quantid.: transform (1,862; 2,534), tinta ≈ 269×105 no Photoshop
+//             (neste ambiente, sem a fonte Impact, o bitmap embutido lê
+//             262×87 — a geometria TySh é a referência estável)
+// ---------------------------------------------------------------------------
+
+function fixtureArtworkSemAjustesDaFaixa(): { artwork: ImportedArtwork; source: ArrayBuffer } {
+  const { artwork, source } = fixtureArtworkAndSource();
+  const clone = JSON.parse(JSON.stringify(artwork)) as ImportedArtwork;
+  for (const part of clone.boxParts ?? []) delete (part as any).adjustments;
+  return { artwork: clone, source };
+}
+
+function transformScale(layer: Layer): { sx: number; sy: number } {
+  const t = layer.text!.transform!;
+  return { sx: Math.hypot(t[0], t[1]), sy: Math.hypot(t[2], t[3]) };
+}
+
+test('P41. Faixa virtual: vírgula da caixa com a proporção do modelo (fonte e centro)', { skip: !HAS_FIXTURE }, async () => {
+  const { artwork, source } = fixtureArtworkSemAjustesDaFaixa();
+  const e1 = await exportFixtureCaixa(source, artwork, 'C:/fake/p41.psd');
+  const psd = readPsd(toArrayBuffer(Buffer.from(e1)), { throwForMissingFeatures: false });
+  const comma = findLayerDeep(psd, ',  cópia 3');
+  const { sx, sy } = transformScale(comma);
+  assert.ok(Math.abs(sx - 4.838) <= 0.15 && Math.abs(sy - 4.592) <= 0.15,
+    `P41: transform da vírgula deve ser o do template × u (sx=${sx.toFixed(3)}, sy=${sy.toFixed(3)})`);
+  const ink = layerInkBox(comma);
+  const inkW = ink ? ink.right - ink.left : 0;
+  const inkH = ink ? ink.bottom - ink.top : 0;
+  assert.ok(ink && inkW >= 29 && inkW <= 42 && inkH >= 40 && inkH <= 56,
+    `P41: tinta da vírgula ≈35×48 (antes 15×20); obtido ${ink ? `${inkW}x${inkH}` : 'null'}`);
+  // Centro da tinta a ~30px da borda esquerda da régua (0,02566 × largura)
+  const ruleBox = knotExtremes(findLayerDeep(psd, 'Rectangle 3 cópia 2'));
+  assert.ok(ruleBox, 'P41: régua da fração da caixa deve ter knots');
+  const centro = ink!.left + inkW / 2;
+  assert.ok(Math.abs(centro - (ruleBox!.left + 30)) <= 8,
+    `P41: centro da vírgula ≈ régua+30 (centro=${centro.toFixed(1)}, régua=${ruleBox!.left})`);
+});
+
+test('P42. Faixa virtual: rótulo "CAIXA COM" comprimido e sem colisão com o preço', { skip: !HAS_FIXTURE }, async () => {
+  const { artwork, source } = fixtureArtworkSemAjustesDaFaixa();
+  const e1 = await exportFixtureCaixa(source, artwork, 'C:/fake/p42.psd');
+  const psd = readPsd(toArrayBuffer(Buffer.from(e1)), { throwForMissingFeatures: false });
+  const label = findLayerDeep(psd, 'CAIXA COM ');
+  const { sx, sy } = transformScale(label);
+  assert.ok(Math.abs(sx - 1.017) <= 0.06 && Math.abs(sy - 2.029) <= 0.06,
+    `P42: transform do rótulo deve ser o do template × u (sx=${sx.toFixed(3)}, sy=${sy.toFixed(3)})`);
+  const ink = layerInkBox(label);
+  const inkW = ink ? ink.right - ink.left : 0;
+  const inkH = ink ? ink.bottom - ink.top : 0;
+  assert.ok(ink && inkW >= 255 && inkW <= 315 && inkH >= 64 && inkH <= 88,
+    `P42: tinta do rótulo ≈278×76 (antes 455×60); obtido ${ink ? `${inkW}x${inkH}` : 'null'}`);
+  const wholeInk = layerInkBox(findLayerDeep(psd, '46'));
+  assert.ok(ink && wholeInk && wholeInk.left - ink.right >= 40,
+    `P42: sem colisão — folga rótulo→preço ≥40px (obtido ${ink && wholeInk ? wholeInk.left - ink.right : 'null'})`);
+});
+
+test('P43. Faixa virtual: quantidade "12 UND." sem achatamento (sx/sy do modelo)', { skip: !HAS_FIXTURE }, async () => {
+  const { artwork, source } = fixtureArtworkSemAjustesDaFaixa();
+  const e1 = await exportFixtureCaixa(source, artwork, 'C:/fake/p43.psd');
+  const psd = readPsd(toArrayBuffer(Buffer.from(e1)), { throwForMissingFeatures: false });
+  const qty = findLayerDeep(psd, '12 UND. ');
+  const { sx, sy } = transformScale(qty);
+  assert.ok(Math.abs(sx - 1.862) <= 0.06 && Math.abs(sy - 2.534) <= 0.06,
+    `P43: transform da quantidade deve ser o do template × u (sx=${sx.toFixed(3)}, sy=${sy.toFixed(3)})`);
+  assert.ok(Math.abs(sx / sy - 0.7349) <= 0.04,
+    `P43: razão sx/sy ≈ 0,7349 (antes 1,0 isotrópica); obtido ${(sx / sy).toFixed(4)}`);
+  const ink = layerInkBox(qty);
+  const inkW = ink ? ink.right - ink.left : 0;
+  const inkH = ink ? ink.bottom - ink.top : 0;
+  assert.ok(ink && inkW <= 290 && inkH >= 82,
+    `P43: tinta da quantidade mais estreita e mais alta que os 313×77 antigos; obtido ${ink ? `${inkW}x${inkH}` : 'null'}`);
+});
+
+test('P44. Faixa virtual: geometria das partes dinâmicas calibrada (buildDynamicBoxParts)', { skip: !HAS_FIXTURE }, async () => {
+  const { buildDynamicBoxParts } = await import('../src/components/editor/importedRenderer');
+  const { artwork } = fixtureArtworkSemAjustesDaFaixa();
+  const parts = buildDynamicBoxParts(artwork, {
+    hasBoxPrice: true, boxPrice: '107,40', boxQuantity: 12, boxUnitLabel: 'UND.', boxPackageType: 'caixa',
+  });
+  const byRole = new Map(parts.map(p => [p.role, p]));
+  const label = byRole.get('boxLabel')!;
+  const qty = byRole.get('boxQuantity')!;
+  const comma = byRole.get('boxDecimal')!;
+  const whole = byRole.get('boxWhole')!;
+  const rule = byRole.get('boxFractionRule')!;
+  assert.equal(label.fontSize, 101, 'P44: fonte do rótulo = 50 × sy do template × u');
+  assert.ok(Math.abs((label.horizontalScale ?? 1) - 0.5009) <= 0.01, 'P44: horizontalScale do rótulo ≈ 0,5009');
+  assert.equal(qty.fontSize, 127, 'P44: fonte da quantidade = 50 × sy do template × u');
+  assert.ok(Math.abs((qty.horizontalScale ?? 1) - 0.7349) <= 0.01, 'P44: horizontalScale da quantidade ≈ 0,7349');
+  assert.equal(comma.fontSize, 230, 'P44: fonte da vírgula = 50 × sy do template × u');
+  assert.ok(Math.abs((comma.horizontalScale ?? 1) - 1.0536) <= 0.01, 'P44: horizontalScale da vírgula ≈ 1,0536');
+  const centroVirgula = (comma.bounds.left + comma.bounds.right) / 2;
+  assert.ok(Math.abs(centroVirgula - rule.bounds.left - 30) <= 3,
+    `P44: centro da vírgula = régua + 30 (obtido ${(centroVirgula - rule.bounds.left).toFixed(1)})`);
+  assert.ok(label.bounds.right < whole.bounds.left,
+    `P44: bounds do rótulo (${label.bounds.right}) não invadem o inteiro da caixa (${whole.bounds.left})`);
+  // Inteiro e fração intactos
+  assert.equal(whole.fontSize, 279, 'P44: fonte do inteiro inalterada');
+  assert.equal(byRole.get('boxFraction')!.fontSize, 133, 'P44: fonte da fração inalterada');
+});
+
+function notWhiteInkBox(canvas: any, crop: { x0: number; y0: number; x1: number; y1: number }): { left: number; top: number; w: number; h: number } | null {
+  const ctx = canvas.getContext('2d');
+  const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity, count = 0;
+  for (let y = crop.y0; y < crop.y1; y++) {
+    for (let x = crop.x0; x < crop.x1; x++) {
+      const i = (y * canvas.width + x) * 4;
+      if (img.data[i + 3] > 32 && !(img.data[i] > 245 && img.data[i + 1] > 245 && img.data[i + 2] > 245)) {
+        if (x < left) left = x;
+        if (x > right) right = x;
+        if (y < top) top = y;
+        if (y > bottom) bottom = y;
+        count++;
+      }
+    }
+  }
+  return count === 0 ? null : { left, top, w: right - left + 1, h: bottom - top + 1 };
+}
+
+test('P45. Faixa virtual: prévia acompanha a nova geometria (rótulo, vírgula, quantidade)', { skip: !HAS_FIXTURE }, async () => {
+  const { drawImported } = await import('../src/components/editor/importedRenderer');
+  const { Image: NapiImage } = await import('@napi-rs/canvas');
+  const imageDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'Image');
+  Object.defineProperty(globalThis, 'Image', { configurable: true, value: NapiImage });
+  try {
+    const { artwork } = fixtureArtworkSemAjustesDaFaixa();
+    const white = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=';
+    const { buildDynamicBoxParts } = await import('../src/components/editor/importedRenderer');
+    const isolated = async (keepRole: string) => {
+      const synth = {
+        ...artwork,
+        staticBackground: white,
+        originalPreview: white,
+        priceParts: [],
+        templateParts: [],
+        layers: [],
+        extraParts: [],
+        boxParts: buildDynamicBoxParts(artwork, {
+          hasBoxPrice: true, boxPrice: '107,40', boxQuantity: 12, boxUnitLabel: 'UND.', boxPackageType: 'caixa',
+        }).map(p => ({ ...p, hidden: p.role !== keepRole })),
+      } as unknown as ImportedArtwork;
+      const canvas = createCanvas(1179, 1770) as any;
+      await drawImported(canvas, synth, '8,95', 1179, 1770, undefined, {
+        hasBoxPrice: true, boxPrice: '107,40', boxQuantity: 12, boxUnitLabel: 'UND.', boxPackageType: 'caixa',
+      });
+      return notWhiteInkBox(canvas, { x0: 0, y0: 1400, x1: 1179, y1: 1770 });
+    };
+    const labelInk = await isolated('boxLabel');
+    assert.ok(labelInk && labelInk.w >= 255 && labelInk.w <= 315 && labelInk.h >= 64 && labelInk.h <= 88,
+      `P45: prévia do rótulo ≈278×76; obtido ${labelInk ? `${labelInk.w}x${labelInk.h}` : 'null'}`);
+    const qtyInk = await isolated('boxQuantity');
+    assert.ok(qtyInk && qtyInk.w / qtyInk.h <= 4.1,
+      `P45: prévia da quantidade sem achatamento — razão w/h ≤ 4,1 (antes ≈5,0); obtido ${qtyInk ? (qtyInk.w / qtyInk.h).toFixed(2) : 'null'}`);
+    const commaInk = await isolated('boxDecimal');
+    assert.ok(commaInk && commaInk.w >= 36 && commaInk.h >= 50,
+      `P45: prévia da vírgula bem maior que os 22×30 antigos (sombra incluída); obtido ${commaInk ? `${commaInk.w}x${commaInk.h}` : 'null'}`);
+  } finally {
+    if (imageDescriptor) Object.defineProperty(globalThis, 'Image', imageDescriptor);
+    else delete (globalThis as any).Image;
+  }
+});

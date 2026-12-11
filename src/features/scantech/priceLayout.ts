@@ -154,6 +154,69 @@ export function computeInjectedBoxWholeFontPx(canvasW: number, canvasH: number):
 }
 
 /**
+ * Calibração das partes SINTETIZADAS da faixa virtual (correção
+ * 2026-12-11): sx/sy das matrizes transform das camadas de texto do
+ * template oficial da caixa (modelo_caixa.psd, canvas 886×1240,
+ * fontSize 50). A faixa virtual antiga usava tamanhos fixos por canvas
+ * e escala isotrópica, o que deixava a vírgula ~60% menor que o modelo,
+ * o rótulo "CAIXA COM" esticado (+63%) colidindo com o preço e a
+ * quantidade achatada. As razões sx/sy abaixo restauram as proporções
+ * do modelo; inteiro e fração NÃO mudam (já estavam corretos).
+ */
+export const BOX_LABEL_TEMPLATE_SX = 0.7639;
+export const BOX_LABEL_TEMPLATE_SY = 1.5249;
+export const BOX_QUANTITY_TEMPLATE_SX = 1.3995;
+export const BOX_QUANTITY_TEMPLATE_SY = 1.9043;
+export const BOX_DECIMAL_TEMPLATE_SX = 3.6356;
+export const BOX_DECIMAL_TEMPLATE_SY = 3.4505;
+
+/** Compressão horizontal (sx/sy) de cada parte, como no template. */
+export const BOX_LABEL_TEMPLATE_HSCALE = BOX_LABEL_TEMPLATE_SX / BOX_LABEL_TEMPLATE_SY;
+export const BOX_QUANTITY_TEMPLATE_HSCALE = BOX_QUANTITY_TEMPLATE_SX / BOX_QUANTITY_TEMPLATE_SY;
+export const BOX_DECIMAL_TEMPLATE_HSCALE = BOX_DECIMAL_TEMPLATE_SX / BOX_DECIMAL_TEMPLATE_SY;
+
+/**
+ * Deslocamento da linha de base de cada parte a partir da linha
+ * divisória, como fração da altura do canvas (medido no template:
+ * baseline − topo do divisor). Rótulo e quantidade divergiam dos
+ * valores fixos antigos (0,058/0,125); a vírgula já coincidia.
+ */
+export const BOX_LABEL_BASELINE_OFFSET = 0.06587;
+export const BOX_QUANTITY_BASELINE_OFFSET = 0.1338;
+export const BOX_DECIMAL_BASELINE_OFFSET = 0.13073;
+
+/**
+ * Centro horizontal da vírgula da caixa em relação à borda esquerda da
+ * régua da fração, como fração da largura do canvas (medido no
+ * template: âncora da vírgula − borda esquerda das knots da régua).
+ * A vírgula é posicionada pelo CENTRO, como no template.
+ */
+export const BOX_DECIMAL_CENTER_FROM_RULE_LEFT = 0.02566;
+
+function injectedBoxFontPx(templateSy: number, canvasW: number, canvasH: number): number {
+  const uniformTextScale = Math.min(
+    canvasW / BOX_TEMPLATE_CANVAS.width,
+    canvasH / BOX_TEMPLATE_CANVAS.height
+  );
+  return Math.round(50 * templateSy * uniformTextScale);
+}
+
+/** Fonte (px) do rótulo "CAIXA COM" da faixa virtual injetada. */
+export function computeInjectedBoxLabelFontPx(canvasW: number, canvasH: number): number {
+  return injectedBoxFontPx(BOX_LABEL_TEMPLATE_SY, canvasW, canvasH);
+}
+
+/** Fonte (px) da quantidade ("12 UND.") da faixa virtual injetada. */
+export function computeInjectedBoxQuantityFontPx(canvasW: number, canvasH: number): number {
+  return injectedBoxFontPx(BOX_QUANTITY_TEMPLATE_SY, canvasW, canvasH);
+}
+
+/** Fonte (px) da vírgula da caixa da faixa virtual injetada. */
+export function computeInjectedBoxDecimalFontPx(canvasW: number, canvasH: number): number {
+  return injectedBoxFontPx(BOX_DECIMAL_TEMPLATE_SY, canvasW, canvasH);
+}
+
+/**
  * Trava vertical de segurança: encolhe uniformemente quando o bloco de
  * preço começa antes do obstáculo superior (título/complemento) terminar.
  * Núcleo puro de `computeSafePriceFontSize` — a prévia aplica o fator no

@@ -731,7 +731,15 @@ test('15. Exportação PSD com Caixa Fechada, 2 dígitos (10,99) e descrição l
   assert.ok('r' in labelColor && !('c' in labelColor), 'CAIXA COM deve usar cor RGB em PSD RGB');
   const lblSx = Math.hypot(boxLabel!.text!.transform![0], boxLabel!.text!.transform![1]);
   const lblSy = Math.hypot(boxLabel!.text!.transform![2], boxLabel!.text!.transform![3]);
-  assert.ok(lblSy / lblSx <= 1.40, `CAIXA COM não deve ficar excessivamente esticado (sy/sx=${(lblSy / lblSx).toFixed(2)})`);
+  // Critério recalibrado na correção da faixa virtual (2026-12-11,
+  // autorizada pelo Lucas): a razão sy/sx do rótulo INJETADO passa a ser
+  // a do próprio template oficial (1,5249/0,7639 ≈ 2,00), cuja tinta
+  // (≈278×76 no canvas A5) é a proporção de referência do modelo — a
+  // exportação isotrópica antiga (razão 1,0) é que deixava o rótulo
+  // esticado na horizontal (455×60) e colidindo com o preço. A guarda
+  // continua existindo: impede razão ALÉM da do modelo (ex.: compressão
+  // aplicada em dobro). A proporção da tinta é verificada em P42.
+  assert.ok(lblSy / lblSx <= 2.05, `CAIXA COM não deve exceder a razão sy/sx do template oficial (sy/sx=${(lblSy / lblSx).toFixed(2)})`);
   assert.ok((boxDivider!.vectorMask?.paths?.[0]?.knots?.length ?? 0) >= 4, 'Rectangle 2 cópia deve preservar vectorMask completo');
   assert.ok((boxRule!.vectorMask?.paths?.[0]?.knots?.length ?? 0) >= 4, 'Rectangle 3 cópia 2 deve preservar vectorMask completo');
 });

@@ -2,11 +2,21 @@ import type { ImportedArtwork, ImportedBoxRole, ImportedPricePart, ImportedRole,
 import { computeTextLayoutAdjustment, type TextLayoutAdjustment } from '../../features/psd/textAdjustment';
 import type { PreparedPosterRenderPlan } from './posterRenderPlan';
 import {
+  BOX_DECIMAL_BASELINE_OFFSET,
+  BOX_DECIMAL_CENTER_FROM_RULE_LEFT,
+  BOX_DECIMAL_TEMPLATE_HSCALE,
+  BOX_LABEL_BASELINE_OFFSET,
+  BOX_LABEL_TEMPLATE_HSCALE,
+  BOX_QUANTITY_BASELINE_OFFSET,
+  BOX_QUANTITY_TEMPLATE_HSCALE,
   boxWholeHorizontalCompression,
   computeBoxWholeFit,
   computeCaixaGroupLayout,
   computeDestaqueGroupLayout,
   computeHorizontalScale,
+  computeInjectedBoxDecimalFontPx,
+  computeInjectedBoxLabelFontPx,
+  computeInjectedBoxQuantityFontPx,
   computeInjectedBoxWholeFontPx,
   computeSafePriceFactor,
   computeUpperObstacleBottom,
@@ -502,16 +512,20 @@ export function buildDynamicBoxParts(
   const lineRight = Math.round(canvasW * 0.903);
   const barThickness = Math.max(8, Math.round(canvasH * 0.010));
 
-  const labelFontSize = Math.round(canvasH * 0.046);
+  // Rótulo e quantidade calibrados pelas proporções do template oficial
+  // (priceLayout): fonte pelo sy do template e largura pelo avanço
+  // medido × razão sx/sy — a síntese antiga era isotrópica e deixava o
+  // rótulo esticado (colidindo com o preço) e a quantidade achatada.
+  const labelFontSize = computeInjectedBoxLabelFontPx(canvasW, canvasH);
   const labelX = lineLeft + Math.round(canvasW * 0.038);
-  const labelBaselineY = lineY + Math.round(canvasH * 0.058);
+  const labelBaselineY = lineY + Math.round(canvasH * BOX_LABEL_BASELINE_OFFSET);
   const labelFontStr = `700 ${labelFontSize}px ArialMT, Arial, sans-serif`;
-  const labelW = measureBoxTextWidth(pkgLabel, labelFontStr, labelFontSize, 0.58, measureCtx);
+  const labelW = measureBoxTextWidth(pkgLabel, labelFontStr, labelFontSize, 0.58, measureCtx) * BOX_LABEL_TEMPLATE_HSCALE;
 
-  const qtyFontSize = Math.round(canvasH * 0.063);
-  const qtyBaselineY = lineY + Math.round(canvasH * 0.125);
+  const qtyFontSize = computeInjectedBoxQuantityFontPx(canvasW, canvasH);
+  const qtyBaselineY = lineY + Math.round(canvasH * BOX_QUANTITY_BASELINE_OFFSET);
   const qtyFontStr = `900 ${qtyFontSize}px Impact, "Arial Black", sans-serif`;
-  const qtyW = measureBoxTextWidth(qtyText, qtyFontStr, qtyFontSize, 0.46, measureCtx);
+  const qtyW = measureBoxTextWidth(qtyText, qtyFontStr, qtyFontSize, 0.46, measureCtx) * BOX_QUANTITY_TEMPLATE_HSCALE;
 
   const wholeFontSize = computeInjectedBoxWholeFontPx(canvasW, canvasH);
   const priceStartX = Math.round(canvasW * 0.44);
@@ -534,11 +548,19 @@ export function buildDynamicBoxParts(
   const ruleTopY = lineY + Math.round(canvasH * 0.0960);
   const ruleHeight = Math.max(8, Math.round(canvasH * 0.009));
 
-  const commaFontSize = Math.round(canvasH * 0.055);
-  const commaBaselineY = lineY + Math.round(canvasH * 0.1307);
-  const commaX = ruleX + 8;
-  const commaFontStr = `700 ${commaFontSize}px Zullia, sans-serif`;
-  const commaW = Math.max(20, measureBoxTextWidth(',', commaFontStr, commaFontSize, 0.45, measureCtx));
+  // Vírgula da caixa calibrada pelo template: fonte pelo sy do
+  // template (≈2,37× a antiga) e posicionamento pelo CENTRO em relação
+  // à régua da fração, como na camada oficial — antes ela nascia
+  // encostada na régua com ~60% menos tinta que o modelo.
+  const commaFontSize = computeInjectedBoxDecimalFontPx(canvasW, canvasH);
+  const commaBaselineY = lineY + Math.round(canvasH * BOX_DECIMAL_BASELINE_OFFSET);
+  // A camada da vírgula no template NÃO é negrito (sem fauxBold): medir
+  // e desenhar em peso regular, como o Photoshop renderiza a camada —
+  // o 700 sintético alargava o glifo da prévia em relação ao PSD.
+  const commaFontStr = `400 ${commaFontSize}px Zullia, sans-serif`;
+  const commaW = Math.max(20, measureBoxTextWidth(',', commaFontStr, commaFontSize, 0.45, measureCtx) * BOX_DECIMAL_TEMPLATE_HSCALE);
+  const commaCenterX = ruleX + Math.round(canvasW * BOX_DECIMAL_CENTER_FROM_RULE_LEFT);
+  const commaX = commaCenterX - commaW / 2;
 
   const unitWholePart = artwork.priceParts?.find(p => p.role === 'whole');
   const unitRulePart = artwork.priceParts?.find(p => p.role === 'fractionRule');
@@ -578,6 +600,7 @@ export function buildDynamicBoxParts(
       },
       fontFamily: 'ArialMT',
       fontSize: labelFontSize,
+      horizontalScale: BOX_LABEL_TEMPLATE_HSCALE,
       originalText: pkgLabel,
       color: '#000000',
     }),
@@ -590,6 +613,7 @@ export function buildDynamicBoxParts(
       },
       fontFamily: 'Impact',
       fontSize: qtyFontSize,
+      horizontalScale: BOX_QUANTITY_TEMPLATE_HSCALE,
       originalText: qtyText,
       color: '#000000',
     }),
@@ -635,6 +659,7 @@ export function buildDynamicBoxParts(
       },
       fontFamily: 'Zullia',
       fontSize: commaFontSize,
+      horizontalScale: BOX_DECIMAL_TEMPLATE_HSCALE,
       originalText: ',',
       color: priceColor,
     }),
@@ -3050,34 +3075,47 @@ function drawBoxPriceSection(
     context.restore();
   }
 
-  // Rótulo "CAIXA COM" ou "FARDO COM" (ArialMT)
+  // Rótulo "CAIXA COM" ou "FARDO COM" (ArialMT) — fonte e compressão
+  // horizontal calibradas pelo template oficial (priceLayout), como em
+  // buildDynamicBoxParts: sem a compressão sx/sy o rótulo esticava
+  // ~63% e colidia com o preço da caixa.
   const isFardo = boxPackageType === 'fardo' || /fardo/i.test(boxPackageLabel ?? '');
   const pkgLabel = boxPackageLabel?.trim() || (isFardo ? 'FARDO COM' : 'CAIXA COM');
-  const labelFontSize = Math.round(canvasH * 0.046);
+  const labelFontSize = computeInjectedBoxLabelFontPx(canvasW, canvasH);
   const labelX = lineLeft + Math.round(canvasW * 0.038);
+  const labelBaselineY = lineY + Math.round(canvasH * BOX_LABEL_BASELINE_OFFSET);
   const labelPart = byRole.get('boxLabel');
   if (!labelPart?.hidden) {
     context.save();
     applyPartAdjustmentTransform(context, labelPart);
+    context.translate(labelX, labelBaselineY);
+    context.scale(BOX_LABEL_TEMPLATE_HSCALE, 1);
+    context.translate(-labelX, -labelBaselineY);
     context.font = `700 ${labelFontSize}px ArialMT, Arial, sans-serif`;
     context.textAlign = 'left';
     context.textBaseline = 'alphabetic';
     context.fillStyle = labelPart?.customColor || '#000000';
-    context.fillText(pkgLabel, labelX, lineY + Math.round(canvasH * 0.058));
+    context.fillText(pkgLabel, labelX, labelBaselineY);
     context.restore();
   }
 
-  // Quantidade "12 UND." (Impact)
-  const qtyFontSize = Math.round(canvasH * 0.063);
+  // Quantidade "12 UND." (Impact) — mesma calibração do template:
+  // fonte maior e compressão sx/sy, em vez da escala isotrópica antiga
+  // que a deixava achatada.
+  const qtyFontSize = computeInjectedBoxQuantityFontPx(canvasW, canvasH);
+  const qtyBaselineY = lineY + Math.round(canvasH * BOX_QUANTITY_BASELINE_OFFSET);
   const qtyPart = byRole.get('boxQuantity');
   if (!qtyPart?.hidden) {
     context.save();
     applyPartAdjustmentTransform(context, qtyPart);
+    context.translate(labelX, qtyBaselineY);
+    context.scale(BOX_QUANTITY_TEMPLATE_HSCALE, 1);
+    context.translate(-labelX, -qtyBaselineY);
     context.font = `900 ${qtyFontSize}px Impact, "Arial Black", sans-serif`;
     context.textAlign = 'left';
     context.textBaseline = 'alphabetic';
     context.fillStyle = qtyPart?.customColor || '#000000';
-    context.fillText(`${boxQty} ${boxUnit.toUpperCase()}`, labelX, lineY + Math.round(canvasH * 0.125));
+    context.fillText(`${boxQty} ${boxUnit.toUpperCase()}`, labelX, qtyBaselineY);
     context.restore();
   }
 
@@ -3118,13 +3156,14 @@ function drawBoxPriceSection(
     sDx: number,
     sDy: number,
     strokePx: number,
-    fillHex: string
+    fillHex: string,
+    align: CanvasTextAlign = 'left'
   ) => {
     // Pass 1: Sombra projetada sólida fiel ao Photoshop
     context.save();
     context.font = fontStr;
     context.textBaseline = 'alphabetic';
-    context.textAlign = 'left';
+    context.textAlign = align;
     if (strokePx > 0) {
       context.lineJoin = 'round';
       context.miterLimit = 2;
@@ -3140,7 +3179,7 @@ function drawBoxPriceSection(
     context.save();
     context.font = fontStr;
     context.textBaseline = 'alphabetic';
-    context.textAlign = 'left';
+    context.textAlign = align;
     if (strokePx > 0) {
       context.lineJoin = 'round';
       context.miterLimit = 2;
@@ -3234,26 +3273,34 @@ function drawBoxPriceSection(
     context.restore();
   }
 
-  // Vírgula (,  cópia 3) - abaixo do traço sublinhado, com sombra projetada fiel
-  const commaFontSize = Math.round(canvasH * 0.055);
-  const commaBaselineY = lineY + Math.round(canvasH * 0.1307);
-  const commaX = ruleX + 8;
-  const commaFontStr = `700 ${commaFontSize}px Zullia, sans-serif`;
+  // Vírgula (,  cópia 3) - abaixo do traço sublinhado, com sombra projetada fiel.
+  // Calibrada pelo template: fonte pelo sy oficial e CENTRO fixo em
+  // relação à régua da fração (antes: fonte ~2,37× menor, encostada na
+  // régua pela borda esquerda).
+  const commaFontSize = computeInjectedBoxDecimalFontPx(canvasW, canvasH);
+  const commaBaselineY = lineY + Math.round(canvasH * BOX_DECIMAL_BASELINE_OFFSET);
+  const commaCenterX = ruleX + Math.round(canvasW * BOX_DECIMAL_CENTER_FROM_RULE_LEFT);
+  const commaFontStr = `400 ${commaFontSize}px Zullia, sans-serif`;
   const boxCommaStroke = unitStrokeSize > 0 ? Math.max(1, unitStrokeSize * 0.35) : 0;
 
   const boxCommaPart = byRole.get('boxDecimal');
   if (!boxCommaPart?.hidden) {
     context.save();
     applyPartAdjustmentTransform(context, boxCommaPart);
+    // Compressão horizontal do template em torno do centro da vírgula.
+    context.translate(commaCenterX, commaBaselineY);
+    context.scale(BOX_DECIMAL_TEMPLATE_HSCALE, 1);
+    context.translate(-commaCenterX, -commaBaselineY);
     drawShadowedBoxText(
       ',',
-      commaX,
+      commaCenterX,
       commaBaselineY,
       commaFontStr,
       commaShadowDx,
       commaShadowDy,
       boxCommaStroke,
-      boxCommaPart?.customColor || priceColor
+      boxCommaPart?.customColor || priceColor,
+      'center'
     );
     context.restore();
   }

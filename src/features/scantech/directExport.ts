@@ -1721,10 +1721,36 @@ export async function executeScantechDirectExportJob(
 
   // Rede de segurança (Etapa 5): mede o AABB final das camadas de preço e
   // AVISA se algum glifo sair da página — sem bloquear e sem mover nada.
+  // Paridade com a exportação individual (correção da faixa virtual,
+  // 2026-12-11): o lote também verifica as camadas de preço da caixa
+  // injetadas — sem isso, os avisos dos dois fluxos divergiam quando um
+  // glifo da faixa saía da página (P20/P32).
+  const batchInjectedBoxLayers: Layer[] = [];
+  const collectBatchInjectedBoxLayers = (container: { children?: Layer[] }) => {
+    if (!container?.children) return;
+    for (const child of container.children) {
+      if (
+        child.text &&
+        !child.hidden &&
+        (child.name === '46' ||
+          child.name === '68' ||
+          child.name === '32' ||
+          child.name === '28' ||
+          child.name === '20' ||
+          child.name === ',  cópia 3' ||
+          child.name === ', cópia 3')
+      ) {
+        batchInjectedBoxLayers.push(child);
+      }
+      if (child.children) collectBatchInjectedBoxLayers(child);
+    }
+  };
+  collectBatchInjectedBoxLayers(psd);
   const exportWarnings = collectOffPagePriceWarnings(psd, [
     { layer: wholeLayer, label: 'inteiro do preço' },
     { layer: fractionLayer, label: 'centavos do preço' },
     { layer: batchDecimalLayer, label: 'vírgula do preço' },
+    ...batchInjectedBoxLayers.map(layer => ({ layer, label: 'preço da caixa' })),
   ]);
   for (const warning of exportWarnings) {
     console.warn(`[Skalee Cartaz] ${warning}`);
@@ -4368,10 +4394,21 @@ function scaleAndCenterPriceLayer(
               ? cloned.text.style.fontSize
               : 50;
           const isoScale = fontPx / baseFontSize;
+          // Compressão horizontal: o inteiro usa a regra oficial por nº
+          // de dígitos; rótulo, quantidade e vírgula usam a razão sx/sy
+          // do template carregada na parte dinâmica (calibração
+          // 2026-12-11 da faixa virtual — antes saíam isotrópicos:
+          // rótulo esticado, quantidade achatada, vírgula menor).
+          const dynHScale =
+            typeof dynPart.horizontalScale === 'number' && dynPart.horizontalScale > 0
+              ? dynPart.horizontalScale
+              : 1;
           const hComp =
             role === 'boxWhole'
               ? boxWholeHorizontalCompression((cloned.text.text ?? '').trim().length)
-              : 1;
+              : role === 'boxLabel' || role === 'boxQuantity' || role === 'boxDecimal'
+                ? dynHScale
+                : 1;
           const baselineOffset = (role ? boxBaselineOffsetByRole[role] : undefined) ?? 0.08;
           cloned.text.transform = [
             isoScale * hComp,
