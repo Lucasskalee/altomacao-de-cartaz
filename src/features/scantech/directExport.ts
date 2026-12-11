@@ -3131,6 +3131,20 @@ export async function exportDerivedPsdDirect(
     return { ok: false, error: 'Bloqueado por segurança: o arquivo de saída não pode sobrescrever o PSD de referência original.', outputPsdPath: payload.outputPsdPath };
   }
 
+  // Guarda F-03 (homologação v3, 2026-12-10): os campos de caixa só têm
+  // significado com hasBoxPrice=true. Se um chamador enviar boxWhole/
+  // boxFraction/boxQuantity com a caixa desligada, o motor os ignora por
+  // completo — antes, a mera presença de boxWhole/boxFraction ligava a
+  // geometria de caixa e aplicava a escala de grupo 0,64 sobre o preço
+  // unitário, encolhendo fração/vírgula/embalagem ×0,64 a cada ciclo de
+  // reimportação. A normalização acontece aqui, na entrada, para valer
+  // para TODOS os pontos que consomem esses campos (exportação direta e
+  // em lote passam por esta função). Com hasBoxPrice=true o payload segue
+  // intacto. O objeto do chamador não é mutado.
+  if (!payload.hasBoxPrice && (payload.boxWhole || payload.boxFraction || payload.boxQuantity != null)) {
+    payload = { ...payload, boxWhole: undefined, boxFraction: undefined, boxQuantity: undefined };
+  }
+
   ensureCanvasInitialized();
 
   let rawBuffer: ArrayBuffer;

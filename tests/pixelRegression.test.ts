@@ -1893,3 +1893,26 @@ test('L01. Lote × individual com geometria do artwork no job: transforms e avis
 
 
 
+test('P27. Guarda F-03: campos de caixa com hasBoxPrice=false são ignorados pelo motor', { skip: !HAS_FIXTURE }, async () => {
+  const { artwork, source } = fixtureArtworkAndSource();
+  const clean: AppPayloadOpts = { posterModel: 'oferta', whole: '8', fraction: '95', hasBoxPrice: false };
+  const dirty: AppPayloadOpts = { ...clean, boxQuantity: 12, boxWhole: '107', boxFraction: '40' };
+  // Exportação direta: o payload "sujo" (campos de caixa preenchidos com a
+  // caixa desligada) deve produzir a MESMA geometria do payload limpo —
+  // antes da guarda, a presença de boxWhole/boxFraction ligava a geometria
+  // de caixa e aplicava a escala de grupo 0,64 sobre o preço unitário.
+  const ref = await exportFromArtwork(artwork, new Uint8Array(source), 'C:/fake/p27-ref.psd', clean);
+  const got = await exportFromArtwork(artwork, new Uint8Array(source), 'C:/fake/p27-dirty.psd', dirty);
+  assertChainStable('P27 limpo×sujo', readExported(ref), readExported(got), ['8', '95', ', ', '350G'], { '350G': 12 });
+  // Cadeia de reimportação com o payload sujo: bit-estável entre ciclos,
+  // sem o encolhimento ×0,64 por ciclo medido no achado F-03.
+  let current = got;
+  let prev = readExported(got);
+  for (let cycle = 2; cycle <= 5; cycle++) {
+    const { artwork: reArtwork } = await reimportArtwork(current, `p27-e${cycle - 1}.psd`);
+    current = await exportFromArtwork(reArtwork, current, `C:/fake/p27-e${cycle}.psd`, dirty);
+    const snap = readExported(current);
+    assertChainStable(`P27 E${cycle - 1}×E${cycle}`, prev, snap, ['8', '95', ', ', '350G'], { '350G': 12 });
+    prev = snap;
+  }
+});
