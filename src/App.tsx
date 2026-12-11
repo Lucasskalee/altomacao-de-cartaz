@@ -1799,6 +1799,7 @@ export default function App() {
       unitBadgeMode: d.product.unitBadgeMode,
       productImage: d.product.productImage,
       posterModel: editor.posterModel,
+      forcePriceExpansion: Boolean(d.product.priceExpansion),
       layerAdjustments: extractLayerAdjustmentsFromArtwork(artwork),
       artworkBounds: extractArtworkPartBounds(artwork),
       artworkTransforms: extractArtworkPartTransforms(artwork),
@@ -2737,6 +2738,25 @@ export default function App() {
                   )}
                 </div>
               </div>
+
+              {editor.posterModel !== 'vencimento' && (
+                <div className="editor-field">
+                  <label>Expansão do preço</label>
+                  <button
+                    type="button"
+                    className={`editor-btn subtle${editor.document.product.priceExpansion ? ' is-active' : ''}`}
+                    aria-pressed={Boolean(editor.document.product.priceExpansion)}
+                    onClick={() =>
+                      editor.change('priceExpansion', !editor.document.product.priceExpansion)
+                    }
+                    title="Expandir preços: amplia o conjunto do preço (e o da caixa) na horizontal para ocupar a largura livre da arte, sem mudar a altura. A expansão já atua automaticamente ao editar o preço; este botão a força mesmo sem editar. Um ajuste manual em qualquer parte do conjunto desliga a expansão daquele conjunto."
+                  >
+                    {editor.document.product.priceExpansion
+                      ? 'Expandir preços: ligado'
+                      : 'Expandir preços'}
+                  </button>
+                </div>
+              )}
 
               {editor.posterModel === 'vencimento' ? (
                 <div className="sk-validity-section">

@@ -13,6 +13,7 @@ import './validityFooter.test';
 import './psdColorDepth.test';
 import './boxPrice.test';
 import './saveFlow.test';
+import './priceExpansion.test';
 import assert from 'node:assert/strict';
 import { createDocument, duplicate, serialize, deserialize } from '../src/features/cartazes/serialization';
 import { priceToCents, fileName, MAX_DOCUMENT_CHARS } from '../src/features/cartazes/validation';
@@ -3516,8 +3517,27 @@ test('Exportação PSD preserva ajustes manuais de posição/escala/rotação no
   const baseBoxWhole = basePsd.children?.find(l => l.name === '46');
   const adjBoxWhole = adjPsd.children?.find(l => l.name === '46');
   assert.ok(baseBoxWhole?.text?.transform && adjBoxWhole?.text?.transform);
+  // Expansão horizontal (regra 2026-12-11): a exportação BASE (sem ajuste
+  // manual) expande o conjunto da caixa — a faixa é virtual e nasce dos
+  // dados — enquanto a exportação COM ajuste em boxWhole tem a expansão
+  // SUPRIMIDA por esse ajuste. A comparação do deslocamento manual, por
+  // isso, desfaz a expansão da base em torno do pivô antes de conferir o
+  // +30px do ajuste (antes da regra os dois lados coincidiam direto).
+  const baseBoxExpansion = baseRes.expansion?.box;
   assert.ok(
-    Math.abs((adjBoxWhole.text.transform[4] - baseBoxWhole.text.transform[4]) - 30) <= 2,
+    baseBoxExpansion && baseBoxExpansion.factor > 1,
+    'exportação base deve expandir o conjunto da caixa (faixa virtual, dados novos)'
+  );
+  assert.equal(
+    adjRes.expansion?.box.factor,
+    1,
+    'ajuste manual em boxWhole deve suprimir a expansão do conjunto da caixa'
+  );
+  const baseWholeEUnexpanded =
+    baseBoxExpansion.pivotX +
+    (baseBoxWhole.text.transform[4] - baseBoxExpansion.pivotX) / baseBoxExpansion.factor;
+  assert.ok(
+    Math.abs(adjBoxWhole.text.transform[4] - baseWholeEUnexpanded - 30) <= 2,
     'boxWhole deve deslocar +30px em X no PSD exportado'
   );
   assert.ok(

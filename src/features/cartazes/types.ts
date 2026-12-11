@@ -105,6 +105,13 @@ export type CartazProduct = {
   unitBadgeMode?: UnitBadgeMode;
   productImage?: ProductImageAsset;
   posterModel?: PosterTemplateModel;
+  /**
+   * Comando explícito "Expandir preços" (regra 2026-12-11): quando true,
+   * a expansão horizontal dos conjuntos de preço atua mesmo sem edição
+   * de dados. Ausente/false = a regra só atua quando o preço é editado.
+   * Não se aplica ao modelo Vencimento (congelado).
+   */
+  priceExpansion?: boolean;
   [key: string]: unknown;
 };
 

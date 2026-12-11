@@ -1405,6 +1405,7 @@ export function useCartaz(options?: UseCartazOptions) {
               boxPackageLabel: (d.product as any).boxPackageLabel,
               unitBadgeMode: (d.product as any).unitBadgeMode,
               posterModel: getPosterModel(d),
+              forcePriceExpansion: Boolean((d.product as any).priceExpansion),
               layerAdjustments: extractLayerAdjustmentsFromArtwork(d.layout.artwork),
               artworkBounds: extractArtworkPartBounds(d.layout.artwork),
               artworkTransforms: extractArtworkPartTransforms(d.layout.artwork),

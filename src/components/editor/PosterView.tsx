@@ -58,6 +58,8 @@ export type Poster = {
   boxPackageLabel?: string;
   unitBadgeMode?: 'auto' | 'un' | 'text';
   productImage?: { dataUrl: string; fileName?: string; bounds?: { left: number; top: number; right: number; bottom: number } };
+  /** Comando explícito "Expandir preços" do documento (regra 2026-12-11). */
+  priceExpansion?: boolean;
   posterModel?: PosterTemplateModel;
   showSurgicalGuides?: boolean;
 };
@@ -1425,6 +1427,7 @@ function ImportedPosterView({
           boxPackageType: poster.boxPackageType,
           boxPackageLabel: poster.boxPackageLabel,
           unitBadgeMode: poster.unitBadgeMode,
+          forcePriceExpansion: poster.priceExpansion,
           productImage: poster.productImage,
           showSurgicalGuides: isPrint ? false : poster.showSurgicalGuides,
           showGrid: isPrint ? false : showGrid,
@@ -1447,6 +1450,7 @@ function ImportedPosterView({
           boxPackageType: dynamicPayload.boxPackageType,
           boxPackageLabel: dynamicPayload.boxPackageLabel,
           unitBadgeMode: dynamicPayload.unitBadgeMode,
+          forcePriceExpansion: dynamicPayload.forcePriceExpansion,
           hasProductImage: Boolean(poster.productImage?.dataUrl),
           productImageBounds: poster.productImage?.bounds,
           showSurgicalGuides: dynamicPayload.showSurgicalGuides,

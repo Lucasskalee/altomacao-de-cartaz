@@ -159,6 +159,8 @@ export type ScantechExportJobResult = {
   validityApplied: string | null;
   horizontalScaleApplied?: number | null;
   normalizedTransform?: boolean | null;
+  /** Fator da expansão horizontal aplicado ao conjunto principal (regra 2026-12-11). */
+  expansionMainFactor?: number | null;
   fileSize: number | null;
 };
 

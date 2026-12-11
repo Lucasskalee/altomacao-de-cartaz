@@ -39,7 +39,14 @@
 
 import type { Layer, Psd } from 'ag-psd';
 
-export const SKALEE_PSD_METADATA_VERSION = 1;
+/**
+ * Versão do bloco de metadados. v2 (2026-12-11) adiciona o campo opcional
+ * `expansion` (fatores da expansão horizontal de preços aplicados na
+ * exportação); blocos v1 continuam legíveis — sem o campo, nenhuma
+ * expansão é presumida. Versões mais novas que a suportada são recusadas
+ * pela leitura, como sempre.
+ */
+export const SKALEE_PSD_METADATA_VERSION = 2;
 /** Versão do app que grava os metadados (espelha o package.json). */
 export const SKALEE_APP_VERSION = '0.11.9';
 
@@ -111,6 +118,23 @@ export type SkaleeVirtualPart = {
   text?: string;
 };
 
+/**
+ * Registro da expansão horizontal aplicada na exportação (v2). Os fatores
+ * são os do PLANO calculado da geometria original restaurada — é esse
+ * registro que torna a regra auditável e impede a multiplicação do fator
+ * no ciclo exportar → reimportar → reexportar: na reimportação as partes
+ * voltam à geometria original (originalBounds/originalTransform) e o plano
+ * recalculado sobre ela produz o mesmo fator, nunca um fator novo sobre a
+ * geometria já expandida.
+ */
+export type SkaleeExpansionRecord = {
+  ruleVersion: number;
+  /** Fator aplicado ao conjunto principal (1 = sem expansão). */
+  main: number;
+  /** Fator aplicado ao conjunto da caixa (1 = sem expansão/sem caixa). */
+  box: number;
+};
+
 export type SkaleePsdMetadata = {
   app: 'skalee-cartaz';
   version: number;
@@ -124,6 +148,8 @@ export type SkaleePsdMetadata = {
   parts: SkaleeStoredPart[];
   /** Partes virtuais da caixa com ajustes a preservar (opcional). */
   virtualParts?: SkaleeVirtualPart[];
+  /** Expansão horizontal aplicada nesta exportação (v2, opcional). */
+  expansion?: SkaleeExpansionRecord;
 };
 
 export type SkaleeMetadataReadResult =
@@ -316,6 +342,7 @@ export function buildSkaleePsdMetadata(
     mode: string;
     originals: Iterable<SkaleeOriginalEntry>;
     virtualParts?: SkaleeVirtualPart[];
+    expansion?: SkaleeExpansionRecord | null;
   }
 ): SkaleePsdMetadata {
   const parts: SkaleeStoredPart[] = [];
@@ -345,6 +372,15 @@ export function buildSkaleePsdMetadata(
     ...(input.virtualParts && input.virtualParts.length > 0
       ? { virtualParts: input.virtualParts.map(part => ({ ...part, bounds: { ...part.bounds } })) }
       : {}),
+    ...(input.expansion
+      ? {
+          expansion: {
+            ruleVersion: input.expansion.ruleVersion,
+            main: input.expansion.main,
+            box: input.expansion.box,
+          },
+        }
+      : {}),
   };
 }
 
@@ -358,6 +394,7 @@ export function attachSkaleeMetadataToPsd(
     mode: string;
     originals: Iterable<SkaleeOriginalEntry>;
     virtualParts?: SkaleeVirtualPart[];
+    expansion?: SkaleeExpansionRecord | null;
   }
 ): SkaleePsdMetadata | null {
   const metadata = buildSkaleePsdMetadata(psd, input);
@@ -432,6 +469,23 @@ export function parseSkaleeMetadataJson(raw: unknown): SkaleeMetadataReadResult 
       if (!part || typeof part.layerId !== 'string' || !isValidBox(part.bounds)) {
         return { status: 'incompatible', reason: 'parte virtual de metadados com geometria inválida' };
       }
+    }
+  }
+  if (meta.expansion !== undefined) {
+    const expansion = meta.expansion as Partial<SkaleeExpansionRecord> | null;
+    if (
+      !expansion ||
+      typeof expansion !== 'object' ||
+      typeof expansion.ruleVersion !== 'number' ||
+      !Number.isFinite(expansion.ruleVersion) ||
+      typeof expansion.main !== 'number' ||
+      !Number.isFinite(expansion.main) ||
+      expansion.main < 1 ||
+      typeof expansion.box !== 'number' ||
+      !Number.isFinite(expansion.box) ||
+      expansion.box < 1
+    ) {
+      return { status: 'incompatible', reason: 'registro de expansão de metadados inválido' };
     }
   }
   return { status: 'ok', metadata: meta as SkaleePsdMetadata };

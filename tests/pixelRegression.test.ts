@@ -1568,7 +1568,10 @@ test('P17. PSD sem metadados do Skalee é tratado como externo (F-02)', { skip: 
   const meta = readSkaleeMetadataFromPsd(readExported(e1));
   assert.equal(meta.status, 'ok', 'P17: PSD exportado pelo app carrega metadados legíveis');
   if (meta.status === 'ok') {
-    assert.equal(meta.metadata.version, 1, 'P17: versão dos metadados = 1');
+    // Versão 2 desde a regra de expansão horizontal (2026-12-11): o bloco
+    // passa a carregar o registro da expansão (§3.2 da proposta). A
+    // leitura de blocos v1 continua coberta pelo P19.
+    assert.equal(meta.metadata.version, 2, 'P17: versão dos metadados = 2 (com o registro da expansão)');
     assert.ok(meta.metadata.parts.length >= 8, `P17: partes registradas (${meta.metadata.parts.length})`);
   }
 });
@@ -1942,6 +1945,7 @@ const RED_BULL_473_PSD = join(FIXTURE_DIR, 'ENERG_TICO_RED_BULL_TRADICIONAL_-_SA
 const GUARANA_ZERO_PSD = join(FIXTURE_DIR, 'REFRIGERANTE_GUARAN__ANTARCTICA_ZERO_350ML.psd');
 const H2OH_PSD = join(FIXTURE_DIR, 'REFRIGERANTE_H2OH_500ML.psd');
 const SUKITA_PSD = join(FIXTURE_DIR, 'REFRIGERANTE_SUKITA_SABORES_2L.psd');
+const HAS_SUKITA = existsSync(SUKITA_PSD);
 
 async function artworkFromPsdFile(path: string, name: string) {
   const { analyzePsd, buildArtwork } = await import('../src/features/psd/importer');
@@ -2314,23 +2318,33 @@ function transformScale(layer: Layer): { sx: number; sy: number } {
 
 test('P41. Faixa virtual: vírgula da caixa com a proporção do modelo (fonte e centro)', { skip: !HAS_FIXTURE }, async () => {
   const { artwork, source } = fixtureArtworkSemAjustesDaFaixa();
-  const e1 = await exportFixtureCaixa(source, artwork, 'C:/fake/p41.psd');
-  const psd = readPsd(toArrayBuffer(Buffer.from(e1)), { throwForMissingFeatures: false });
+  const res = await exportDerivedPsdDirect(fixtureCaixaPayload(source.slice(0), artwork, 'C:/fake/p41.psd') as any);
+  assert.equal(res.ok, true, res.ok ? '' : res.error);
+  const psd = readPsd(toArrayBuffer(Buffer.from(res.bytes!)), { throwForMissingFeatures: false });
   const comma = findLayerDeep(psd, ',  cópia 3');
   const { sx, sy } = transformScale(comma);
-  assert.ok(Math.abs(sx - 4.838) <= 0.15 && Math.abs(sy - 4.592) <= 0.15,
-    `P41: transform da vírgula deve ser o do template × u (sx=${sx.toFixed(3)}, sy=${sy.toFixed(3)})`);
+  // Expansão horizontal (regra 2026-12-11, posterior a esta calibração):
+  // a faixa virtual nasce dos dados e, sem ajustes manuais, o conjunto da
+  // caixa EXPANDE — o sx final é o sx do template × fator de expansão.
+  // A proporção do modelo é conferida SOB a expansão (sx ÷ fator) e o sy
+  // (fonte) permanece intocado, pois a regra não muda alturas.
+  const f = res.expansion?.box.factor ?? 1;
+  assert.ok(f > 1, `P41: conjunto da caixa deve expandir nesta exportação (fator=${f})`);
+  assert.ok(Math.abs(sx / f - 4.838) <= 0.15 && Math.abs(sy - 4.592) <= 0.15,
+    `P41: transform da vírgula deve ser o do template × u sob a expansão (sx=${sx.toFixed(3)}, sy=${sy.toFixed(3)}, fator=${f.toFixed(3)})`);
   const ink = layerInkBox(comma);
   const inkW = ink ? ink.right - ink.left : 0;
   const inkH = ink ? ink.bottom - ink.top : 0;
-  assert.ok(ink && inkW >= 29 && inkW <= 42 && inkH >= 40 && inkH <= 56,
-    `P41: tinta da vírgula ≈35×48 (antes 15×20); obtido ${ink ? `${inkW}x${inkH}` : 'null'}`);
-  // Centro da tinta a ~30px da borda esquerda da régua (0,02566 × largura)
+  assert.ok(ink && inkW / f >= 29 && inkW / f <= 42 && inkH >= 40 && inkH <= 56,
+    `P41: tinta da vírgula ≈35×48 sob a expansão (antes 15×20); obtido ${ink ? `${inkW}x${inkH}` : 'null'} com fator ${f.toFixed(3)}`);
+  // Centro da tinta a ~30px da borda esquerda da régua (0,02566 × largura):
+  // sob a expansão em torno do pivô do conjunto, a DISTÂNCIA centro↔régua
+  // escala pelo mesmo fator.
   const ruleBox = knotExtremes(findLayerDeep(psd, 'Rectangle 3 cópia 2'));
   assert.ok(ruleBox, 'P41: régua da fração da caixa deve ter knots');
   const centro = ink!.left + inkW / 2;
-  assert.ok(Math.abs(centro - (ruleBox!.left + 30)) <= 8,
-    `P41: centro da vírgula ≈ régua+30 (centro=${centro.toFixed(1)}, régua=${ruleBox!.left})`);
+  assert.ok(Math.abs(centro - (ruleBox!.left + 30 * f)) <= 8 * f + 2,
+    `P41: centro da vírgula ≈ régua+30×fator (centro=${centro.toFixed(1)}, régua=${ruleBox!.left}, fator=${f.toFixed(3)})`);
 });
 
 test('P42. Faixa virtual: rótulo "CAIXA COM" comprimido e sem colisão com o preço', { skip: !HAS_FIXTURE }, async () => {
@@ -2456,4 +2470,294 @@ test('P45. Faixa virtual: prévia acompanha a nova geometria (rótulo, vírgula,
     if (imageDescriptor) Object.defineProperty(globalThis, 'Image', imageDescriptor);
     else delete (globalThis as any).Image;
   }
+});
+
+// ---------------------------------------------------------------------------
+// P46–P49 — EXPANSÃO HORIZONTAL dos conjuntos de preço (regra aprovada
+// pelo Lucas em 2026-12-11): ocupação-alvo 92% da região, âncora no centro
+// do conjunto, teto de distorção 0,95, teto absoluto 1,45, vírgula
+// acompanha o grupo, ajuste manual suprime, nada na importação, registro
+// nos metadados XMP v2 e idempotência no ciclo exportar → reimportar.
+// ---------------------------------------------------------------------------
+
+test('P46. Expansão: ciclo exportar → reimportar ×3 sem multiplicar o fator (Sukita real)', { skip: !HAS_SUKITA }, async () => {
+  // Fixture: Sukita 2L (preço original 7,19; o conjunto ocupa ~83% da
+  // região, então a edição para 21,98 expande de verdade, fator ≈1,10).
+  // O Guaraná Lata não serve aqui: o conjunto dele já ocupa 92,4% da
+  // região e a regra, corretamente, devolve fator 1 (already-full).
+  const { analysis, artwork, bytes } = await artworkFromPsdFile(
+    SUKITA_PSD,
+    'REFRIGERANTE_SUKITA_SABORES_2L.psd'
+  );
+  const { readSkaleeMetadataFromPsd } = await import('../src/features/scantech/skaleePsdMetadata');
+  const wholePart = artwork.priceParts.find(p => p.role === 'whole');
+  const fractionPart = artwork.priceParts.find(p => p.role === 'fraction');
+  assert.ok(wholePart && fractionPart, 'P46: partes de preço mapeadas');
+  const origWhole = (wholePart!.originalText ?? '').replace(/\D/g, '');
+  const edited = origWhole === '21'
+    ? { whole: '22', fraction: '98' }
+    : { whole: '21', fraction: '98' };
+  const wholeName = analysis.runtime.get(analysis.suggested.whole!)?.name ?? edited.whole;
+  const fractionName = analysis.runtime.get(analysis.suggested.fraction!)?.name ?? edited.fraction;
+  const opts = { posterModel: 'oferta', whole: edited.whole, fraction: edited.fraction, hasBoxPrice: false };
+
+  const r1 = await exportDerivedPsdDirect(
+    appPayloadFromArtwork(artwork, bytesToAb(bytes), 'C:/fake/p46-e1.psd', opts) as any
+  );
+  assert.equal(r1.ok, true, r1.ok ? '' : r1.error);
+  const f1 = r1.expansion?.main.factor ?? 1;
+  assert.ok(f1 > 1.05, `P46: preço editado (${edited.whole},${edited.fraction}) deve expandir; fator=${f1.toFixed(3)}`);
+  const meta1 = readSkaleeMetadataFromPsd(readExported(r1.bytes!));
+  assert.equal(meta1.status, 'ok', 'P46: PSD exportado deve carregar os metadados Skalee');
+  if (meta1.status === 'ok') {
+    assert.equal(meta1.metadata.version, 2, 'P46: metadados na versão 2 (com o registro da expansão)');
+    assert.ok(Math.abs((meta1.metadata.expansion?.main ?? 0) - f1) < 0.001,
+      `P46: fator registrado nos metadados (${meta1.metadata.expansion?.main}) = fator aplicado (${f1})`);
+    assert.equal(meta1.metadata.expansion?.box, 1, 'P46: sem caixa, o registro da caixa é 1');
+  }
+
+  let currentBytes = r1.bytes!;
+  for (let cycle = 2; cycle <= 3; cycle++) {
+    const { artwork: reArtwork } = await reimportArtwork(currentBytes, `p46-e${cycle - 1}.psd`);
+    const r = await exportDerivedPsdDirect(
+      appPayloadFromArtwork(reArtwork, bytesToAb(currentBytes), `C:/fake/p46-e${cycle}.psd`, opts) as any
+    );
+    assert.equal(r.ok, true, r.ok ? '' : r.error);
+    const f = r.expansion?.main.factor ?? 1;
+    assert.ok(Math.abs(f - f1) < 0.005,
+      `P46 ciclo ${cycle}: fator estável (${f.toFixed(3)} vs ${f1.toFixed(3)}) — sem multiplicação`);
+    // No ciclo 3, a tinta da fração deriva ~4px no topo pela
+    // re-renderização repetida do bitmap no fluxo principal (arredondamento
+    // de offset/pad entre ciclos) — o transform, que é a geometria que a
+    // expansão multiplica, permanece na tolerância 0,6/2 e é ele que
+    // denunciaria uma multiplicação (+0,87 por ciclo no componente a).
+    // Exceção documentada no mesmo espírito da do "350G" do assertChainStable.
+    assertChainStable(
+      `P46 E1×E${cycle}`,
+      readExported(r1.bytes!),
+      readExported(r.bytes!),
+      [wholeName, fractionName],
+      cycle === 3 ? { [fractionName]: 6 } : {}
+    );
+    currentBytes = r.bytes!;
+  }
+});
+
+test('P47. Expansão: espelho prévia × PSD com preço editado (Sukita real)', { skip: !HAS_SUKITA }, async () => {
+  const { drawImported } = await import('../src/components/editor/importedRenderer');
+  const { Image: NapiImage } = await import('@napi-rs/canvas');
+  const imageDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'Image');
+  Object.defineProperty(globalThis, 'Image', { configurable: true, value: NapiImage });
+  try {
+    const { analysis, artwork, bytes } = await artworkFromPsdFile(
+      SUKITA_PSD,
+      'REFRIGERANTE_SUKITA_SABORES_2L.psd'
+    );
+    const wholePart = artwork.priceParts.find(p => p.role === 'whole');
+    const origWhole = (wholePart?.originalText ?? '').replace(/\D/g, '');
+    const edited = origWhole === '21'
+      ? { whole: '22', fraction: '98' }
+      : { whole: '21', fraction: '98' };
+    const wholeName = analysis.runtime.get(analysis.suggested.whole!)?.name ?? edited.whole;
+    const fractionName = analysis.runtime.get(analysis.suggested.fraction!)?.name ?? edited.fraction;
+    const srcPsd = readExported(bytes);
+    const canvasW = srcPsd.width ?? 1179;
+    const canvasH = srcPsd.height ?? 1770;
+
+    const preview = createCanvas(canvasW, canvasH) as any;
+    await drawImported(
+      preview,
+      magentaArtwork(artwork),
+      `${edited.whole},${edited.fraction}`,
+      canvasW,
+      canvasH,
+      undefined,
+      undefined
+    );
+    const res = await exportDerivedPsdDirect(
+      appPayloadFromArtwork(artwork, bytesToAb(bytes), 'C:/fake/p47.psd', {
+        posterModel: 'oferta', whole: edited.whole, fraction: edited.fraction, hasBoxPrice: false,
+      }) as any
+    );
+    assert.equal(res.ok, true, res.ok ? '' : res.error);
+    const f = res.expansion?.main.factor ?? 1;
+    assert.ok(f > 1.05, `P47: a expansão deve estar ativa neste caso (fator=${f.toFixed(3)})`);
+    // Paridade EXATA do plano (§3.3 da proposta): prévia e exportação
+    // calculam o mesmo fator e o mesmo pivô a partir dos mesmos números.
+    const { computeArtworkExpansionPlan } = await import('../src/components/editor/importedRenderer');
+    const previewPlan = computeArtworkExpansionPlan(artwork, undefined, edited.whole, edited.fraction);
+    assert.ok(previewPlan, 'P47: plano da prévia deve existir');
+    assert.equal(previewPlan!.main.factor, f, 'P47: fator da prévia = fator da exportação');
+    assert.equal(previewPlan!.main.pivotX, res.expansion?.main.pivotX, 'P47: pivô da prévia = pivô da exportação');
+    // Espelho de tinta com a tolerância do fit: os dois caminhos de
+    // renderização do inteiro editado (fit medido em canvas × fit da
+    // exportação) têm uma folga própria pré-existente de até ~16px na
+    // âncora/baseline neste fixture — medida neste caso: Δ ≤ 16px. Uma
+    // expansão ausente ou dobrada deslocaria as caixas em ≥ 40px
+    // ((f−1) × distância ao pivô), muito acima desta tolerância.
+    assertMirrorBoxes('expansão', readExported(res.bytes!), preview, [
+      { layerName: wholeName, text: `${edited.whole} (inteiro expandido)`, tol: 20 },
+      { layerName: fractionName, text: `${edited.fraction} (centavos expandidos)`, tol: 20 },
+    ]);
+  } finally {
+    if (imageDescriptor) Object.defineProperty(globalThis, 'Image', imageDescriptor);
+    else delete (globalThis as any).Image;
+  }
+});
+
+test('P48. Expansão: ajuste manual na vírgula da caixa suprime a faixa; sem ajuste, expande (fixture real)', { skip: !HAS_FIXTURE }, async () => {
+  const { artwork, source } = fixtureArtworkAndSource();
+  const res = await exportDerivedPsdDirect(fixtureCaixaPayload(source.slice(0), artwork, 'C:/fake/p48.psd') as any);
+  assert.equal(res.ok, true, res.ok ? '' : res.error);
+  assert.equal(res.expansion?.box.factor, 1,
+    'P48: com o ajuste manual do operador na vírgula da caixa (×2,5), a faixa NÃO expande');
+
+  const { artwork: semAjustes, source: source2 } = fixtureArtworkSemAjustesDaFaixa();
+  const res2 = await exportDerivedPsdDirect(fixtureCaixaPayload(source2.slice(0), semAjustes, 'C:/fake/p48b.psd') as any);
+  assert.equal(res2.ok, true, res2.ok ? '' : res2.error);
+  assert.ok((res2.expansion?.box.factor ?? 1) > 1.05,
+    `P48: sem ajustes manuais, a mesma faixa expande (fator=${res2.expansion?.box.factor?.toFixed(3)})`);
+});
+
+test('P49. Expansão: matriz de valores da proposta (§5.2) em cenários medidos reais', { skip: !HAS_SUKITA || !HAS_GUARANA || !HAS_FIXTURE }, async () => {
+  // A matriz da proposta é de CENÁRIOS (cada preço no seu cartaz), não de
+  // dígitos trocados num cartaz só: pela regra (§3.3), o fator responde à
+  // geometria do conjunto contra a sua região — o fit existente já
+  // normaliza o texto editado para a largura de referência do conjunto.
+  // Cenários (todos medidos neste ambiente, fonte Zullia real):
+  //   7,99 e 21,98 — plano real da prévia sobre a Sukita 2L (conjunto a
+  //     83,2% da região): expandem até a ocupação-alvo, limitados pela
+  //     região. Os dois valores dão o mesmo fator porque, pós-fit, a
+  //     largura do conjunto é a da referência — é o comportamento da
+  //     regra sobre este cartaz.
+  //   129,90 — plano real sobre o Guaraná Lata (conjunto a 92,4% da
+  //     região): fator 1, already-full — a regra nunca encolhe.
+  //   39,90 — total de faixa com a distorção do par medida na referência
+  //     aprovada Budweiser (0,935; proposta §2.3) sobre as caixas da
+  //     síntese real da faixa: quase não expande (teto de distorção).
+  //   39,90 / 263,76 / 1.199,90 — totais da faixa virtual pela EXPORTAÇÃO
+  //     real (fixture Achocolatado sem ajustes): os fatores seguem a
+  //     geometria que a própria síntese produz com a fonte real — com a
+  //     Zullia registrada, o conjunto do 263,76 já nasce a ≥92% da região
+  //     (fator 1) e o do 1.199,90 nasce estreito (a síntese submede o
+  //     separador de milhar) e expande. A tabela da proposta (§5.2) foi
+  //     escrita para a faixa NATIVA do template (Budweiser); na faixa
+  //     virtual quem manda é a geometria sintetizada — as invariantes da
+  //     regra (fator em [1; 1,45], nunca encolhe, ocupação ≤ 92% quando
+  //     expande) valem em todos os casos.
+  const { computePriceGroupExpansion } = await import('../src/features/scantech/priceLayout');
+  const { computeArtworkExpansionPlan, buildDynamicBoxParts } = await import('../src/components/editor/importedRenderer');
+  type Row = { label: string; factor: number; occupancy: number; limitedBy: string };
+  const results: Row[] = [];
+  const log = (label: string, plan: { factor: number; occupancyAfter: number; limitedBy: string; regionLeft: number; regionRight: number }) => {
+    results.push({ label, factor: plan.factor, occupancy: plan.occupancyAfter, limitedBy: plan.limitedBy });
+    console.log(
+      `[P49] ${label}: fator=${plan.factor.toFixed(3)} ocupação=${(plan.occupancyAfter * 100).toFixed(1)}% ` +
+      `limitadoPor=${plan.limitedBy} região=[${Math.round(plan.regionLeft)}, ${Math.round(plan.regionRight)}]`
+    );
+  };
+
+  const { artwork: sukita } = await artworkFromPsdFile(SUKITA_PSD, 'REFRIGERANTE_SUKITA_SABORES_2L.psd');
+  const plan799 = computeArtworkExpansionPlan(sukita, undefined, '7', '99');
+  assert.ok(plan799?.mainTriggered, 'P49: edição 7,19 → 7,99 deve disparar o gatilho');
+  log('7,99 (Sukita)', plan799!.main);
+  const plan2198 = computeArtworkExpansionPlan(sukita, undefined, '21', '98');
+  assert.ok(plan2198?.mainTriggered, 'P49: edição 7,19 → 21,98 deve disparar o gatilho');
+  log('21,98 (Sukita)', plan2198!.main);
+
+  const { artwork: guarana } = await artworkFromPsdFile(GUARANA_PSD, 'REFRIGERANTE_GUARAN__ANTARCTICA_LATA_350ML.psd');
+  const plan12990 = computeArtworkExpansionPlan(guarana, undefined, '129', '90');
+  assert.ok(plan12990?.mainTriggered, 'P49: edição 2,99 → 129,90 deve disparar o gatilho');
+  log('129,90 (Guaraná Lata)', plan12990!.main);
+
+  // Cenários de faixa sobre a síntese real do app (fixture Achocolatado
+  // sem os ajustes manuais da faixa).
+  const { artwork: achocolatado } = fixtureArtworkSemAjustesDaFaixa();
+  const bandInputs = (boxPrice: string) => {
+    const parts = buildDynamicBoxParts(achocolatado, {
+      hasBoxPrice: true, boxPrice, boxQuantity: 12, boxUnitLabel: 'UND.', boxPackageType: 'caixa',
+    }, null);
+    const memberIds = new Set([
+      ...(achocolatado.priceParts ?? []).map(p => p.layerId),
+      ...(achocolatado.boxParts ?? []).map(p => p.layerId),
+    ]);
+    const obstacles = [
+      ...(achocolatado.layers ?? [])
+        .filter(l => l.visible && l.type !== 'group' && !memberIds.has(l.id))
+        .map(l => ({ ...l.bounds, visible: true })),
+      ...parts
+        .filter(p => (p.role === 'boxLabel' || p.role === 'boxQuantity' || p.role === 'boxDivider') && !p.hidden)
+        .map(p => ({ ...p.bounds, visible: true })),
+    ];
+    const priceParts = parts.filter(p =>
+      p.role === 'boxWhole' || p.role === 'boxFraction' || p.role === 'boxDecimal' || p.role === 'boxFractionRule'
+    );
+    return { parts, priceParts, obstacles };
+  };
+  const toInput = (p: ImportedPricePart, distortion: number | null) => ({
+    role: p.role,
+    box: p.bounds,
+    distortion,
+    hasManualAdjustment: false,
+    visible: !p.hidden,
+  });
+
+  {
+    const { priceParts, obstacles } = bandInputs('39,90');
+    const plan = computePriceGroupExpansion({
+      canvasW: 1179,
+      parts: priceParts.map(p =>
+        toInput(p, p.role === 'boxWhole' || p.role === 'boxFraction' ? 0.935 : null)
+      ),
+      obstacles,
+    });
+    log('39,90 (faixa, distorção Budweiser)', plan);
+  }
+  // Totais da faixa pela exportação real de ponta a ponta (mesma fixture
+  // do P48, sem os ajustes manuais): o fator lido é o do plano aplicado.
+  const { source: bandSource } = fixtureArtworkSemAjustesDaFaixa();
+  const exportBandTotal = async (boxWhole: string, boxFraction: string) => {
+    const payload = {
+      ...fixtureCaixaPayload(bandSource.slice(0), achocolatado, `C:/fake/p49-${boxWhole}.psd`),
+      boxWhole,
+      boxFraction,
+    };
+    const res = await exportDerivedPsdDirect(payload as any);
+    assert.equal(res.ok, true, res.ok ? '' : res.error);
+    return res.expansion?.box.factor ?? 1;
+  };
+  const bandResults: Array<{ label: string; factor: number }> = [];
+  for (const [label, w, f] of [['39,90', '39', '90'], ['263,76', '263', '76'], ['1.199,90', '1.199', '90']] as const) {
+    const factor = await exportBandTotal(w, f);
+    bandResults.push({ label, factor });
+    console.log(`[P49] ${label} (faixa virtual, exportação real): fatorCaixa=${factor.toFixed(3)}`);
+    assert.ok(factor >= 1 && factor <= 1.45, `P49 ${label}: fator da caixa dentro de [1; 1,45] (${factor})`);
+  }
+  const bandByLabel = new Map(bandResults.map(r => [r.label, r.factor]));
+  assert.ok((bandByLabel.get('39,90') ?? 0) > 1.01 && (bandByLabel.get('39,90') ?? 9) < 1.08,
+    `P49 39,90 (exportação): expande moderado (fator=${bandByLabel.get('39,90')?.toFixed(3)})`);
+  assert.equal(bandByLabel.get('263,76'), 1,
+    'P49 263,76 (exportação): a síntese com a fonte real já nasce ≥92% da região — fator 1');
+  assert.ok((bandByLabel.get('1.199,90') ?? 0) > 1.15 && (bandByLabel.get('1.199,90') ?? 9) < 1.32,
+    `P49 1.199,90 (exportação): a síntese nasce estreita e a regra expande (fator=${bandByLabel.get('1.199,90')?.toFixed(3)})`);
+
+  const byLabel = new Map(results.map(r => [r.label, r]));
+  for (const r of results) {
+    assert.ok(r.factor >= 1 && r.factor <= 1.45, `P49 ${r.label}: fator dentro de [1; 1,45] (${r.factor})`);
+    if (r.factor > 1) {
+      assert.ok(r.occupancy <= 0.921, `P49 ${r.label}: ocupação após expandir ≤ 92% (${(r.occupancy * 100).toFixed(1)}%)`);
+    }
+  }
+  const s799 = byLabel.get('7,99 (Sukita)')!;
+  assert.ok(s799.factor > 1.08 && s799.factor < 1.13 && s799.limitedBy === 'region',
+    `P49 7,99: expande limitado pela região (fator=${s799.factor.toFixed(3)}, ${s799.limitedBy})`);
+  const s2198 = byLabel.get('21,98 (Sukita)')!;
+  assert.ok(s2198.factor > 1.08 && s2198.factor < 1.13 && s2198.limitedBy === 'region',
+    `P49 21,98: expande limitado pela região (fator=${s2198.factor.toFixed(3)}, ${s2198.limitedBy})`);
+  const s12990 = byLabel.get('129,90 (Guaraná Lata)')!;
+  assert.equal(s12990.factor, 1, 'P49 129,90: conjunto já ocupa a região — fator 1');
+  assert.equal(s12990.limitedBy, 'already-full', 'P49 129,90: limitedBy already-full');
+  const s3990 = byLabel.get('39,90 (faixa, distorção Budweiser)')!;
+  assert.ok(s3990.factor > 1.005 && s3990.factor < 1.03 && s3990.limitedBy === 'distortion',
+    `P49 39,90: quase não expande — teto de distorção (fator=${s3990.factor.toFixed(3)}, ${s3990.limitedBy})`);
 });

@@ -18,11 +18,17 @@ import {
   computeInjectedBoxLabelFontPx,
   computeInjectedBoxQuantityFontPx,
   computeInjectedBoxWholeFontPx,
+  computePriceGroupExpansion,
   computeSafePriceFactor,
   computeUpperObstacleBottom,
   computeWholePriceLimits,
   computeWholeWidthFit,
   MIN_SAFE_HORIZONTAL_SCALE,
+  transformDistortion,
+  type PriceExpansionObstacle,
+  type PriceExpansionPartInput,
+  type PriceExpansionPlan,
+  type PriceGroupExpansion,
 } from '../../features/scantech/priceLayout';
 
 // Piso único de compressão horizontal — definido em priceLayout.ts e usado
@@ -1365,6 +1371,164 @@ export function getUnrotatedPartBoxInArtwork(
   };
 }
 
+/**
+ * Ajuste manual EFETIVO na parte (deslocamento, escala ou rotação fora do
+ * padrão). Um objeto de ajuste todo-default não conta: é a presença de um
+ * ajuste real do operador que suprime a expansão do conjunto.
+ */
+export function partHasEffectiveAdjustment(part: ImportedPricePart): boolean {
+  if (!part.adjustments) return false;
+  const { dx, dy, rotation = 0 } = clampPartAdjustment(part.adjustments);
+  const { sx, sy } = getEffectivePartScales(part.adjustments);
+  return dx !== 0 || dy !== 0 || rotation !== 0 || sx !== 1 || sy !== 1;
+}
+
+export type ArtworkPriceExpansionPlan = PriceExpansionPlan;
+
+function expansionDigits(value: string | null | undefined): string {
+  return (value ?? '').replace(/\D/g, '');
+}
+
+/**
+ * Plano de expansão horizontal da PRÉVIA (regra aprovada em 2026-12-11;
+ * núcleo puro em priceLayout.computePriceGroupExpansion). Calculado das
+ * caixas do artwork pós-layout de grupo — as mesmas entradas que a
+ * exportação PSD usa sobre a geometria original — para o fator ser
+ * idêntico nos dois lados.
+ *
+ * Gatilho (proposta §4.6): a regra atua quando os dados de preço foram
+ * editados em relação aos textos originais do artwork, ou quando o
+ * usuário pede explicitamente (dynamicTexts.forcePriceExpansion, campo
+ * "Expandir preços" do documento). Na importação pura (dados iguais aos
+ * da arte) NADA é aplicado. Modelo Vencimento: congelado — retorna null.
+ */
+export function computeArtworkExpansionPlan(
+  artwork: ImportedArtwork,
+  dynamicTexts: DynamicPosterTexts | undefined,
+  whole: string,
+  fraction: string,
+  measureCtx?: CanvasRenderingContext2D | null
+): ArtworkPriceExpansionPlan | null {
+  if (!artwork || artwork.posterModel === 'vencimento') return null;
+  const canvasW = artwork.canvas.width;
+  const hasBoxPrice = dynamicTexts?.hasBoxPrice;
+  const forced = dynamicTexts?.forcePriceExpansion === true;
+
+  const mainParts = [
+    ...(artwork.priceParts ?? []),
+    ...(artwork.templateParts ?? []),
+  ].filter(part => isPriceGroupRole(part.role) && !part.hidden);
+  const wholePart = artwork.priceParts?.find(part => part.role === 'whole');
+  const fractionPart = artwork.priceParts?.find(part => part.role === 'fraction');
+  const mainDataChanged =
+    expansionDigits(whole) !== expansionDigits(wholePart?.originalText) ||
+    expansionDigits(fraction) !== expansionDigits(fractionPart?.originalText);
+  const mainTriggered = forced || mainDataChanged;
+
+  const hasNativeBoxLayers = Boolean(
+    artwork.layers?.some(l => l.visible && /caixa\s+com|fardo\s+com/i.test(l.text ?? l.name))
+  );
+  const nativeBoxParts = (artwork.boxParts ?? []).filter(
+    part => !isVirtualBoxLayerId(part.layerId) && isBoxPriceGroupRole(part.role) && !part.hidden
+  );
+  let boxParts: ImportedPricePart[] = [];
+  let boxDataChanged = false;
+  // Mobiliário da faixa VIRTUAL (rótulo/quantidade/divisória): não existe
+  // como camada no artwork, mas ocupa a coluna esquerda da faixa — entra
+  // como obstáculo explícito para a expansão do preço da caixa não
+  // invadir essa coluna. Na faixa NATIVA o mobiliário é camada real e
+  // chega pela lista de camadas (não está em memberIds).
+  const boxFurnitureObstacles: PriceExpansionObstacle[] = [];
+  if (nativeBoxParts.length > 0) {
+    boxParts = nativeBoxParts;
+    const boxPriceParts = sanitizePrice(dynamicTexts?.boxPrice ?? '');
+    const boxWholePart = nativeBoxParts.find(part => part.role === 'boxWhole');
+    const boxFractionPart = nativeBoxParts.find(part => part.role === 'boxFraction');
+    boxDataChanged =
+      expansionDigits(boxPriceParts.whole) !== expansionDigits(boxWholePart?.originalText) ||
+      expansionDigits(boxPriceParts.fraction) !== expansionDigits(boxFractionPart?.originalText);
+  } else if (hasBoxPrice && dynamicTexts?.boxPrice && !hasNativeBoxLayers) {
+    // Faixa virtual: a geometria nasce dos dados atuais a cada desenho —
+    // não existe "arte original" da faixa, então o gatilho de dados é
+    // sempre verdadeiro quando a faixa está ativa.
+    const dynamicParts = buildDynamicBoxParts(
+      artwork,
+      {
+        hasBoxPrice: true,
+        boxPrice: dynamicTexts.boxPrice,
+        boxQuantity: dynamicTexts.boxQuantity ?? 12,
+        boxUnitLabel: dynamicTexts.boxUnitLabel ?? 'UND.',
+        boxPackageType: dynamicTexts.boxPackageType ?? 'caixa',
+        boxPackageLabel: dynamicTexts.boxPackageLabel,
+      },
+      measureCtx ?? null
+    );
+    boxParts = dynamicParts.filter(part => isBoxPriceGroupRole(part.role) && !part.hidden);
+    for (const part of dynamicParts) {
+      if (
+        (part.role === 'boxLabel' || part.role === 'boxQuantity' || part.role === 'boxDivider') &&
+        !part.hidden
+      ) {
+        boxFurnitureObstacles.push({ ...part.bounds, visible: true });
+      }
+    }
+    boxDataChanged = true;
+  }
+  const boxTriggered = boxParts.length > 0 && (forced || boxDataChanged);
+
+  const memberIds = new Set<string>([
+    ...mainParts.map(part => part.layerId),
+    ...boxParts.map(part => part.layerId),
+    ...(artwork.priceParts ?? [])
+      .filter(part => part.role === 'validity')
+      .map(part => part.layerId),
+  ]);
+  const obstacles: PriceExpansionObstacle[] = [
+    ...(artwork.layers ?? [])
+      .filter(
+        layer =>
+          layer.visible &&
+          layer.type !== 'group' &&
+          !memberIds.has(layer.id) &&
+          layer.bounds.right > layer.bounds.left &&
+          layer.bounds.bottom > layer.bounds.top
+      )
+      .map(layer => ({ ...layer.bounds, visible: true })),
+    ...boxFurnitureObstacles,
+  ];
+
+  const toInput = (part: ImportedPricePart): PriceExpansionPartInput => ({
+    role: part.role,
+    box: getUnrotatedPartBoxInArtwork(part, artwork, hasBoxPrice),
+    distortion:
+      part.role === 'whole' ||
+      part.role === 'fraction' ||
+      part.role === 'boxWhole' ||
+      part.role === 'boxFraction'
+        ? transformDistortion(part.transform)
+        : null,
+    hasManualAdjustment: partHasEffectiveAdjustment(part),
+    visible: !part.hidden,
+  });
+  const finalize = (expansion: PriceGroupExpansion, triggered: boolean): PriceGroupExpansion =>
+    triggered
+      ? expansion
+      : { ...expansion, factor: 1, occupancyAfter: expansion.occupancyBefore };
+
+  return {
+    main: finalize(
+      computePriceGroupExpansion({ canvasW, parts: mainParts.map(toInput), obstacles }),
+      mainTriggered
+    ),
+    box: finalize(
+      computePriceGroupExpansion({ canvasW, parts: boxParts.map(toInput), obstacles }),
+      boxTriggered
+    ),
+    mainTriggered,
+    boxTriggered,
+  };
+}
+
 export function isPointInPartBounds(
   pt: { x: number; y: number },
   part: ImportedPricePart,
@@ -2185,6 +2349,12 @@ export type DynamicPosterTexts = {
   boxPackageLabel?: string;
   unitBadgeMode?: 'auto' | 'un' | 'text';
   productImage?: { dataUrl: string; fileName?: string; bounds?: { left: number; top: number; right: number; bottom: number } };
+  /**
+   * Comando explícito do usuário ("Expandir preços" no documento): força
+   * a expansão horizontal dos conjuntos mesmo sem edição de dados. Sem
+   * ele, a regra só atua quando o preço difere do texto original da arte.
+   */
+  forcePriceExpansion?: boolean;
   showSurgicalGuides?: boolean;
   /** Preview-only Photoshop-style alignment grid (never set during print/PNG export). */
   showGrid?: boolean;
@@ -2247,6 +2417,11 @@ export async function drawImported(
       })
     : rawExtraParts;
   const wholeAdjustment = preparedPlan?.wholeAdjustment ?? computeWholePriceAdjustment(artwork, whole);
+  // Expansão horizontal dos conjuntos de preço (regra 2026-12-11): plano
+  // único para esta renderização, calculado da geometria do artwork — a
+  // exportação PSD calcula o mesmo plano da geometria original e aplica o
+  // mesmo fator nas camadas (espelho prévia = PSD).
+  const expansionPlan = computeArtworkExpansionPlan(artwork, dynamicTexts, whole, fraction, context);
 
   // Pré-carrega imagens raster de camadas extras visíveis (ex.: selo UN, logotipos, divisor raster)
   const loadedExtraImages = new Map<string, HTMLImageElement>();
@@ -2306,15 +2481,15 @@ export async function drawImported(
       }
       continue;
     }
-    drawPart(context, extra, whole, fraction, wholeAdjustment, validityText, dynamicTexts, artwork, canvas);
+    drawPart(context, extra, whole, fraction, wholeAdjustment, validityText, dynamicTexts, artwork, canvas, expansionPlan);
   }
 
   for (const part of parts) {
-    drawPart(context, part, whole, fraction, wholeAdjustment, validityText, dynamicTexts, artwork, canvas);
+    drawPart(context, part, whole, fraction, wholeAdjustment, validityText, dynamicTexts, artwork, canvas, expansionPlan);
   }
   if (templateParts.length > 0) {
     for (const part of templateParts) {
-      drawPart(context, part, whole, fraction, wholeAdjustment, validityText, dynamicTexts, artwork, canvas);
+      drawPart(context, part, whole, fraction, wholeAdjustment, validityText, dynamicTexts, artwork, canvas, expansionPlan);
     }
   }
 
@@ -2329,7 +2504,7 @@ export async function drawImported(
   if (nativeBoxParts.length > 0) {
     if (dynamicTexts?.hasBoxPrice !== false) {
       for (const boxPart of nativeBoxParts) {
-        drawPart(context, boxPart, whole, fraction, wholeAdjustment, validityText, dynamicTexts, artwork, canvas);
+        drawPart(context, boxPart, whole, fraction, wholeAdjustment, validityText, dynamicTexts, artwork, canvas, expansionPlan);
       }
       activeBoxPartsForOverlay = nativeBoxParts;
     }
@@ -2341,7 +2516,8 @@ export async function drawImported(
       dynamicTexts.boxQuantity ?? 12,
       dynamicTexts.boxUnitLabel ?? 'UND.',
       dynamicTexts.boxPackageType ?? 'caixa',
-      dynamicTexts.boxPackageLabel
+      dynamicTexts.boxPackageLabel,
+      expansionPlan
     );
   } else if (artwork.posterModel === 'vencimento' && !artworkHasNativeVencimentoFooter(artwork)) {
     drawVencimentoFooterSection(context, artwork, validityText);
@@ -3038,7 +3214,8 @@ function drawBoxPriceSection(
   boxQty = 12,
   boxUnit = 'UND.',
   boxPackageType: 'caixa' | 'fardo' = 'caixa',
-  boxPackageLabel?: string
+  boxPackageLabel?: string,
+  expansionPlan?: ArtworkPriceExpansionPlan | null
 ): ImportedPricePart[] {
   const { whole, fraction } = sanitizePrice(boxPrice);
   const canvasW = artwork.canvas.width;
@@ -3058,6 +3235,19 @@ function drawBoxPriceSection(
   );
   const byRole = new Map<ImportedRole, ImportedPricePart>();
   for (const p of dynamicParts) byRole.set(p.role, p);
+
+  // Expansão horizontal do conjunto da caixa (regra 2026-12-11): aplicada
+  // só ao preço da faixa (inteiro, fração, traço e vírgula), em torno do
+  // pivô do conjunto e ANTES do ajuste manual de cada parte. Divisória,
+  // rótulo e quantidade são contexto da faixa e não expandem.
+  const boxExpansion = expansionPlan?.box;
+  const applyBoxExpansion = () => {
+    if (boxExpansion && boxExpansion.factor > 1) {
+      context.translate(boxExpansion.pivotX, 0);
+      context.scale(boxExpansion.factor, 1);
+      context.translate(-boxExpansion.pivotX, 0);
+    }
+  };
 
   // Linha divisória oficial da caixa (Rectangle 2 cópia a 82.1% da altura do cartaz)
   const lineY = Math.round(canvasH * 0.821);
@@ -3206,6 +3396,7 @@ function drawBoxPriceSection(
   const boxWholePart = byRole.get('boxWhole');
   if (!boxWholePart?.hidden) {
     context.save();
+    applyBoxExpansion();
     applyPartAdjustmentTransform(context, boxWholePart);
     // Comprime horizontalmente em torno da âncora do preço, como a exportação
     // faz na matriz transform (sem tocar na escala vertical).
@@ -3240,6 +3431,7 @@ function drawBoxPriceSection(
   const boxFracPart = byRole.get('boxFraction');
   if (!boxFracPart?.hidden) {
     context.save();
+    applyBoxExpansion();
     applyPartAdjustmentTransform(context, boxFracPart);
     drawShadowedBoxText(
       fraction,
@@ -3265,6 +3457,7 @@ function drawBoxPriceSection(
   const boxRulePart = byRole.get('boxFractionRule');
   if (!boxRulePart?.hidden) {
     context.save();
+    applyBoxExpansion();
     applyPartAdjustmentTransform(context, boxRulePart);
     context.fillStyle = shadowColor;
     context.fillRect(ruleX + ruleShadowDx, ruleTopY + ruleShadowDy, ruleW, ruleHeight);
@@ -3286,6 +3479,7 @@ function drawBoxPriceSection(
   const boxCommaPart = byRole.get('boxDecimal');
   if (!boxCommaPart?.hidden) {
     context.save();
+    applyBoxExpansion();
     applyPartAdjustmentTransform(context, boxCommaPart);
     // Compressão horizontal do template em torno do centro da vírgula.
     context.translate(commaCenterX, commaBaselineY);
@@ -3440,7 +3634,8 @@ function drawPart(
   validityText?: string,
   dynamicTexts?: DynamicPosterTexts,
   artwork?: ImportedArtwork,
-  canvas?: HTMLCanvasElement
+  canvas?: HTMLCanvasElement,
+  expansionPlan?: ArtworkPriceExpansionPlan | null
 ) {
   if (part.hidden) return;
   const b = part.bounds;
@@ -3460,6 +3655,24 @@ function drawPart(
     context.translate(layoutTransform.centerX, layoutTransform.effectiveCenterY);
     context.scale(layoutTransform.scale, layoutTransform.scale);
     context.translate(-layoutTransform.centerX, -layoutTransform.origCenterY);
+  }
+
+  // Expansão horizontal do conjunto (regra 2026-12-11): DEPOIS do layout
+  // de grupo e ANTES dos ajustes manuais — o ajuste do operador continua
+  // relativo à posição expandida e nunca é sobrescrito (um conjunto com
+  // ajuste manual nem entra no plano: o fator dele é 1). Só a horizontal
+  // escala: o dx da sombra acompanha e o dy fica, como na regra.
+  const partExpansion = expansionPlan
+    ? isBoxPriceGroupRole(part.role)
+      ? expansionPlan.box
+      : isPriceGroupRole(part.role)
+        ? expansionPlan.main
+        : null
+    : null;
+  if (partExpansion && partExpansion.factor > 1) {
+    context.translate(partExpansion.pivotX, 0);
+    context.scale(partExpansion.factor, 1);
+    context.translate(-partExpansion.pivotX, 0);
   }
 
   // Per-layer operator fine adjustments (move/resize/stretch/rotate directly in editor, persisted in .skcartaz)

@@ -422,3 +422,299 @@ export function computeDestaqueGroupLayout(args: {
     boxDividerY: Math.round(args.canvasH * 0.821),
   };
 }
+
+// ---------------------------------------------------------------------------
+// Expansão horizontal dos conjuntos de preço (regra aprovada pelo Lucas em
+// 2026-12-11; proposta em expansao-horizontal-precos-2026-12-11/).
+//
+// Problema: com preço curto/médio, o conjunto (inteiro, fração, vírgula,
+// traço, unidade e sombra) fica estreito no meio de uma região larga — a
+// arte parece vazia e o preço perde protagonismo. A regra amplia o
+// conjunto INTEIRO na horizontal até ocupar a fração-alvo da largura da
+// sua região, sem tocar na altura, sem encolher nunca e sem ultrapassar o
+// teto de distorção do par inteiro/fração medido nas referências aprovadas.
+//
+// Funções PURAS, sem medição de texto: as entradas são as caixas das
+// partes no artwork (bounds/transforms) e as caixas dos obstáculos — os
+// mesmos números na prévia e na exportação, para o fator ser idêntico nos
+// dois lados (espelho editor = PSD). Quem chama decide SE a regra atua
+// (gatilho: edição de dados ou comando explícito) e QUAIS camadas recebem
+// o fator; aqui só se calcula o fator e a geometria expandida.
+// ---------------------------------------------------------------------------
+
+/** Versão da regra de expansão gravada nos metadados XMP do PSD (v2). */
+export const PRICE_EXPANSION_RULE_VERSION = 1;
+
+/** Parâmetros adotados pelo Lucas (2026-12-11). */
+export const PRICE_EXPANSION_OCCUPANCY_TARGET = 0.92;
+export const PRICE_EXPANSION_MAX_FACTOR = 1.45;
+export const PRICE_EXPANSION_DISTORTION_CEILING = 0.95;
+
+export type PriceExpansionBox = {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+};
+
+export type PriceExpansionPartInput = {
+  role: string;
+  /** Caixa final da parte (pós-layout de grupo, pré-ajuste manual). */
+  box: PriceExpansionBox;
+  /**
+   * Distorção corrente sx/sy — informada apenas para o par
+   * inteiro/fração (é sobre ele que vale o teto); null nas demais partes.
+   */
+  distortion: number | null;
+  /** Ajuste manual vigente na parte: suprime a expansão do conjunto. */
+  hasManualAdjustment: boolean;
+  visible: boolean;
+};
+
+export type PriceExpansionObstacle = PriceExpansionBox & { visible: boolean };
+
+export type PriceGroupExpansionLimitedBy =
+  | 'none'
+  | 'region'
+  | 'absolute-cap'
+  | 'distortion'
+  | 'already-full'
+  | 'suppressed'
+  | 'empty';
+
+/** Plano de expansão dos dois conjuntos de um cartaz (principal + caixa). */
+export type PriceExpansionPlan = {
+  main: PriceGroupExpansion;
+  box: PriceGroupExpansion;
+  /** A regra foi disparada para o conjunto (edição de dados ou comando). */
+  mainTriggered: boolean;
+  boxTriggered: boolean;
+};
+
+export type PriceGroupExpansion = {
+  /** Fator horizontal aplicado ao conjunto (sempre >= 1; 1 = sem expansão). */
+  factor: number;
+  /** Âncora da expansão: centro horizontal do conjunto (simetria). */
+  pivotX: number;
+  regionLeft: number;
+  regionRight: number;
+  groupLeft: number;
+  groupRight: number;
+  /** Ocupação da região antes/depois (largura do conjunto ÷ largura da região). */
+  occupancyBefore: number;
+  occupancyAfter: number;
+  suppressedByAdjustment: boolean;
+  limitedBy: PriceGroupExpansionLimitedBy;
+};
+
+const EXPANSION_EPSILON = 1.001;
+
+function isValidExpansionBox(box: PriceExpansionBox): boolean {
+  return (
+    Number.isFinite(box.left) &&
+    Number.isFinite(box.top) &&
+    Number.isFinite(box.right) &&
+    Number.isFinite(box.bottom) &&
+    box.right > box.left &&
+    box.bottom > box.top
+  );
+}
+
+function boxesIntersect(a: PriceExpansionBox, b: PriceExpansionBox): boolean {
+  return (
+    Math.min(a.right, b.right) - Math.max(a.left, b.left) > 0 &&
+    Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 0
+  );
+}
+
+/** Expande uma caixa na horizontal em torno do pivô (altura intocada). */
+export function expandBoxAroundPivotX(
+  box: PriceExpansionBox,
+  factor: number,
+  pivotX: number
+): PriceExpansionBox {
+  if (factor === 1) return { ...box };
+  return {
+    left: pivotX + (box.left - pivotX) * factor,
+    top: box.top,
+    right: pivotX + (box.right - pivotX) * factor,
+    bottom: box.bottom,
+  };
+}
+
+/**
+ * Expande uma matriz TySh [a,b,c,d,e,f] na horizontal em torno do pivô:
+ * a e b (componentes horizontais) escalam pelo fator, c e d ficam — a
+ * altura não muda — e a translação e é reposicionada em torno do pivô.
+ * Como a sombra do Photoshop deriva do canal alfa da camada, o dx da
+ * sombra escala junto e o dy permanece (regra da proposta §2.1).
+ */
+export function expandTransformAroundPivotX(
+  transform: readonly number[],
+  factor: number,
+  pivotX: number
+): [number, number, number, number, number, number] {
+  const [a, b, c, d, e, f] = transform;
+  return [a * factor, b * factor, c, d, pivotX + (e - pivotX) * factor, f];
+}
+
+/** Distorção sx/sy de uma matriz TySh; null quando a matriz não é utilizável. */
+export function transformDistortion(
+  transform: readonly number[] | null | undefined
+): number | null {
+  if (!transform || transform.length < 4) return null;
+  const sx = Math.hypot(transform[0], transform[1]);
+  const sy = Math.hypot(transform[2], transform[3]);
+  if (!Number.isFinite(sx) || !Number.isFinite(sy) || sy <= 0) return null;
+  return sx / sy;
+}
+
+/**
+ * Calcula a expansão de UM conjunto de preço (principal ou da caixa).
+ *
+ * Região: margens da página + obstáculos visíveis fora do conjunto que
+ * cruzam a faixa vertical do conjunto, com respiro mínimo entre o
+ * conjunto expandido e cada obstáculo. Fundos de página inteira não são
+ * obstáculos. Fator = min(região, teto absoluto, teto de distorção),
+ * sempre >= 1 — a regra NUNCA encolhe. Ao final, uma verificação
+ * geométrica reduz o fator em passos de 5% se alguma parte expandida
+ * invadir um obstáculo que não a invadia antes.
+ */
+export function computePriceGroupExpansion(args: {
+  canvasW: number;
+  parts: PriceExpansionPartInput[];
+  obstacles: PriceExpansionObstacle[];
+  occupancyTarget?: number;
+  maxFactor?: number;
+  distortionCeiling?: number;
+  /** Margem lateral da página como fração da largura (padrão 4%). */
+  pageMarginRatio?: number;
+  /** Respiro mínimo entre o conjunto expandido e um obstáculo, em px. */
+  breathPx?: number;
+}): PriceGroupExpansion {
+  const occupancyTarget = args.occupancyTarget ?? PRICE_EXPANSION_OCCUPANCY_TARGET;
+  const maxFactor = args.maxFactor ?? PRICE_EXPANSION_MAX_FACTOR;
+  const distortionCeiling = args.distortionCeiling ?? PRICE_EXPANSION_DISTORTION_CEILING;
+  const pageMargin = Math.round(args.canvasW * (args.pageMarginRatio ?? 0.04));
+  const breath = args.breathPx ?? Math.max(16, Math.round(args.canvasW * 0.02));
+
+  const parts = args.parts.filter(part => part.visible && isValidExpansionBox(part.box));
+  if (parts.length === 0) {
+    return {
+      factor: 1,
+      pivotX: args.canvasW / 2,
+      regionLeft: pageMargin,
+      regionRight: args.canvasW - pageMargin,
+      groupLeft: 0,
+      groupRight: 0,
+      occupancyBefore: 0,
+      occupancyAfter: 0,
+      suppressedByAdjustment: false,
+      limitedBy: 'empty',
+    };
+  }
+
+  const groupLeft = Math.min(...parts.map(part => part.box.left));
+  const groupRight = Math.max(...parts.map(part => part.box.right));
+  const groupTop = Math.min(...parts.map(part => part.box.top));
+  const groupBottom = Math.max(...parts.map(part => part.box.bottom));
+  const pivotX = (groupLeft + groupRight) / 2;
+  const groupWidth = Math.max(1, groupRight - groupLeft);
+
+  // Obstáculos úteis: visíveis, com caixa válida, fora da faixa de fundo
+  // de página (camada que cobre a página inteira não limita a região).
+  const obstacles = args.obstacles.filter(obstacle => {
+    if (!obstacle.visible || !isValidExpansionBox(obstacle)) return false;
+    const w = obstacle.right - obstacle.left;
+    const h = obstacle.bottom - obstacle.top;
+    if (w >= args.canvasW * 0.9 && h >= args.canvasW * 0.45) return false;
+    return true;
+  });
+
+  let regionLeft = pageMargin;
+  let regionRight = args.canvasW - pageMargin;
+  for (const obstacle of obstacles) {
+    const overlapsBand = obstacle.bottom > groupTop && obstacle.top < groupBottom;
+    if (!overlapsBand) continue;
+    if (obstacle.right <= groupLeft) {
+      regionLeft = Math.max(regionLeft, obstacle.right + breath);
+    } else if (obstacle.left >= groupRight) {
+      regionRight = Math.min(regionRight, obstacle.left - breath);
+    }
+  }
+  if (regionRight - regionLeft < groupWidth) {
+    // Região degenerada (obstáculos colados no conjunto): sem expansão.
+    regionLeft = Math.min(regionLeft, groupLeft);
+    regionRight = Math.max(regionRight, groupRight);
+  }
+  const regionWidth = Math.max(1, regionRight - regionLeft);
+  const occupancyBefore = groupWidth / regionWidth;
+
+  const base: PriceGroupExpansion = {
+    factor: 1,
+    pivotX,
+    regionLeft,
+    regionRight,
+    groupLeft,
+    groupRight,
+    occupancyBefore,
+    occupancyAfter: occupancyBefore,
+    suppressedByAdjustment: false,
+    limitedBy: 'none',
+  };
+
+  // Ajuste manual em qualquer parte suprime o conjunto inteiro: o
+  // operador já dimensionou/posicionou aquela arte à mão e a expansão
+  // automática nunca sobrescreve um ajuste manual (proposta §2.6).
+  if (parts.some(part => part.hasManualAdjustment)) {
+    return { ...base, suppressedByAdjustment: true, limitedBy: 'suppressed' };
+  }
+
+  const targetWidth = regionWidth * occupancyTarget;
+  if (groupWidth >= targetWidth) {
+    return { ...base, limitedBy: 'already-full' };
+  }
+
+  const byRegion = targetWidth / groupWidth;
+  const pairDistortions = parts
+    .map(part => part.distortion)
+    .filter((value): value is number => typeof value === 'number' && value > 0);
+  const pairDistortion = pairDistortions.length > 0 ? Math.max(...pairDistortions) : null;
+  const byDistortion = pairDistortion ? distortionCeiling / pairDistortion : Number.POSITIVE_INFINITY;
+
+  let factor = Math.min(byRegion, maxFactor, byDistortion);
+  let limitedBy: PriceGroupExpansionLimitedBy = 'region';
+  if (factor === maxFactor && maxFactor <= byRegion && maxFactor <= byDistortion) {
+    limitedBy = 'absolute-cap';
+  } else if (factor === byDistortion && byDistortion <= byRegion) {
+    limitedBy = 'distortion';
+  }
+  if (factor < EXPANSION_EPSILON) {
+    return { ...base, limitedBy: pairDistortion && byDistortion < EXPANSION_EPSILON ? 'distortion' : 'already-full' };
+  }
+
+  // Verificação geométrica final (proposta §3.5): nenhuma parte expandida
+  // pode invadir um obstáculo que não invadia antes da expansão. Reduz em
+  // passos de 5% até caber; se chegar a 1, o conjunto fica como está.
+  const groupBox: PriceExpansionBox = { left: groupLeft, top: groupTop, right: groupRight, bottom: groupBottom };
+  const blockers = obstacles.filter(obstacle => !boxesIntersect(groupBox, obstacle));
+  let guard = 0;
+  while (factor > EXPANSION_EPSILON && guard < 24) {
+    const collides = parts.some(part =>
+      blockers.some(obstacle => boxesIntersect(expandBoxAroundPivotX(part.box, factor, pivotX), obstacle))
+    );
+    if (!collides) break;
+    factor *= 0.95;
+    guard += 1;
+  }
+  if (factor < EXPANSION_EPSILON) {
+    return { ...base, limitedBy };
+  }
+
+  return {
+    ...base,
+    factor,
+    occupancyAfter: (groupWidth * factor) / regionWidth,
+    limitedBy,
+  };
+}

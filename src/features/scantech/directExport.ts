@@ -13,9 +13,11 @@ import { colorHex } from '../psd/importer';
 import { computeTextLayoutAdjustment } from '../psd/textAdjustment';
 import {
   buildDynamicBoxParts,
+  isBoxPriceGroupRole,
   isVirtualBoxLayerId,
   isVirtualLayerId,
   normalizeValidityTransform,
+  partHasEffectiveAdjustment,
   resolveFontFamily,
   resolveFontWeight,
   VIRTUAL_BOX_LAYER_IDS,
@@ -25,7 +27,10 @@ import { OFFICIAL_BOX_LAYERS, BOX_TEMPLATE_CANVAS, OFFICIAL_UN_LAYER_META, OFFIC
 import {
   attachSkaleeMetadataToPsd,
   checkSkaleePartConsistency,
+  layerFinalGeometryBox,
   readSkaleeMetadataFromPsd,
+  SKALEE_PART_CONSISTENCY_TOLERANCE_PX,
+  type SkaleeBox,
   type SkaleeOriginalEntry,
   type SkaleeStoredAdjustment,
   type SkaleeStoredPart,
@@ -36,12 +41,21 @@ import {
   computeBoxWholeFit,
   computeCaixaGroupLayout,
   computeDestaqueGroupLayout,
+  computePriceGroupExpansion,
   computeSafePriceFactor,
   computeUpperObstacleBottom,
   computeWholePriceLimits,
   computeWholeWidthFit,
   estimateZulliaWidth,
+  expandBoxAroundPivotX,
+  expandTransformAroundPivotX,
+  PRICE_EXPANSION_RULE_VERSION,
+  transformDistortion,
   type GroupPriceLayout,
+  type PriceExpansionObstacle,
+  type PriceExpansionPartInput,
+  type PriceExpansionPlan,
+  type PriceGroupExpansion,
   type WholePriceObstacle,
 } from './priceLayout';
 import {
@@ -1377,6 +1391,95 @@ export async function executeScantechDirectExportJob(
   const batchFractionRuleLayer = job.fractionRuleLayerId
     ? resolveLayerByPath(psd, job.fractionRuleLayerId)
     : null;
+
+  // Expansão horizontal do conjunto principal (regra 2026-12-11): plano
+  // calculado AGORA, da geometria original (batchBoundsFor — a mesma
+  // precedência da exportação individual), antes de qualquer mutação.
+  // O lote é um fluxo de dados (planilha → PSD): o gatilho é a edição de
+  // dados — preço do job diferente do texto original da parte. Sem caixa
+  // neste fluxo: só o conjunto principal participa.
+  const batchExpansionPlan = ((): PriceExpansionPlan | null => {
+    const snapshot = snapshotPsdLayersForExpansion(psd);
+    const snapshotById = new Map(snapshot.map(entry => [entry.id, entry]));
+    const digits = (value?: string | null) => (value ?? '').replace(/\D/g, '');
+    const originalTextFor = (id: string | null | undefined): string | undefined =>
+      (id ? job.artworkOriginalTexts?.[id] : undefined) ??
+      (id ? batchMetadataParts.get(id)?.originalText ?? undefined : undefined) ??
+      (id ? snapshotById.get(id)?.text : undefined);
+    const originalTransformFor = (
+      id: string | null | undefined,
+      layer: Layer | null
+    ): readonly number[] | null | undefined =>
+      (id ? job.artworkTransforms?.[id] : undefined) ??
+      (id ? batchMetadataParts.get(id)?.originalTransform ?? undefined : undefined) ??
+      layer?.text?.transform;
+    const partInput = (
+      role: string,
+      id: string | null | undefined,
+      layer: Layer | null
+    ): PriceExpansionPartInput | null => {
+      if (!id || !layer) return null;
+      const spec = job.layerAdjustments?.[id];
+      return {
+        role,
+        box: batchBoundsFor(id, layer),
+        distortion:
+          role === 'whole' || role === 'fraction'
+            ? transformDistortion(originalTransformFor(id, layer))
+            : null,
+        hasManualAdjustment: specHasEffectiveAdjustment(spec),
+        visible: !spec?.hidden && (snapshotById.get(id)?.visible ?? true),
+      };
+    };
+    const mainInputs = [
+      partInput('whole', job.wholeLayerId, wholeLayer),
+      partInput('fraction', job.fractionLayerId, fractionLayer),
+      partInput('decimal', job.decimalLayerId, batchDecimalLayer),
+      partInput('fractionRule', job.fractionRuleLayerId, batchFractionRuleLayer),
+    ].filter((input): input is PriceExpansionPartInput => input !== null);
+    const mainDataChanged =
+      digits(job.wholeValue) !== digits(originalTextFor(job.wholeLayerId)) ||
+      digits(job.fractionValue) !== digits(originalTextFor(job.fractionLayerId));
+    const memberIds = new Set(
+      [
+        job.wholeLayerId,
+        job.fractionLayerId,
+        job.decimalLayerId,
+        job.fractionRuleLayerId,
+        job.validityLayerId,
+      ].filter((id): id is string => Boolean(id))
+    );
+    const obstacles: PriceExpansionObstacle[] = snapshot
+      .filter(
+        entry =>
+          entry.visible &&
+          !entry.hasChildren &&
+          !memberIds.has(entry.id) &&
+          entry.box.right > entry.box.left &&
+          entry.box.bottom > entry.box.top
+      )
+      .map(entry => ({ ...entry.box, visible: true }));
+    const main = computePriceGroupExpansion({ canvasW: psd.width, parts: mainInputs, obstacles });
+    return {
+      main: mainDataChanged
+        ? main
+        : { ...main, factor: 1, occupancyAfter: main.occupancyBefore },
+      box: {
+        factor: 1,
+        pivotX: psd.width / 2,
+        regionLeft: 0,
+        regionRight: psd.width,
+        groupLeft: 0,
+        groupRight: 0,
+        occupancyBefore: 0,
+        occupancyAfter: 0,
+        suppressedByAdjustment: false,
+        limitedBy: 'empty' as const,
+      },
+      mainTriggered: mainDataChanged,
+      boxTriggered: false,
+    };
+  })();
   if (batchDecimalLayer) batchExcludedLayers.add(batchDecimalLayer);
   if (batchFractionRuleLayer) batchExcludedLayers.add(batchFractionRuleLayer);
   // Título/complemento seguem a MESMA regra da exportação individual
@@ -1710,6 +1813,50 @@ export async function executeScantechDirectExportJob(
     applyOfertaValidityFooterToPsd(psd, ofertaFooterDate, job.validityLayerId);
   }
 
+  // Expansão horizontal (regra 2026-12-11): sobre as camadas finais do
+  // conjunto principal, antes do composto e dos avisos — mesmo ponto da
+  // exportação individual. Mesma idempotência contra fonte já expandida:
+  // camada que já está na geometria final registrada nos metadados da
+  // fonte recebe só o fator líquido (novo ÷ antigo).
+  if (batchExpansionPlan && batchExpansionPlan.main.factor > 1) {
+    const recordedMain =
+      batchSourceMetadata.status === 'ok' ? batchSourceMetadata.metadata.expansion?.main ?? 1 : 1;
+    const recordedFinalById = new Map<string, SkaleeBox>();
+    if (batchSourceMetadata.status === 'ok') {
+      for (const part of batchSourceMetadata.metadata.parts) {
+        recordedFinalById.set(part.layerId, part.finalBounds);
+      }
+    }
+    const batchEntries: Array<{ layer: Layer | null | undefined; layerId?: string }> = [
+      { layer: wholeLayer, layerId: job.wholeLayerId ?? undefined },
+      { layer: fractionLayer, layerId: job.fractionLayerId ?? undefined },
+      { layer: batchDecimalLayer, layerId: job.decimalLayerId ?? undefined },
+      { layer: batchFractionRuleLayer, layerId: job.fractionRuleLayerId ?? undefined },
+    ];
+    for (const { layer, layerId } of batchEntries) {
+      if (!layer) continue;
+      let effective = batchExpansionPlan.main.factor;
+      const recordedFinal = layerId ? recordedFinalById.get(layerId) : undefined;
+      if (recordedMain > 1 && recordedFinal) {
+        const currentBox = layerFinalGeometryBox(layer);
+        const alreadyExpanded =
+          Math.abs(currentBox.left - recordedFinal.left) <= SKALEE_PART_CONSISTENCY_TOLERANCE_PX &&
+          Math.abs(currentBox.top - recordedFinal.top) <= SKALEE_PART_CONSISTENCY_TOLERANCE_PX &&
+          Math.abs(currentBox.right - recordedFinal.right) <= SKALEE_PART_CONSISTENCY_TOLERANCE_PX &&
+          Math.abs(currentBox.bottom - recordedFinal.bottom) <= SKALEE_PART_CONSISTENCY_TOLERANCE_PX;
+        if (alreadyExpanded) effective = batchExpansionPlan.main.factor / recordedMain;
+      }
+      if (Math.abs(effective - 1) > 1e-9) {
+        applyPriceExpansionToLayers(
+          [layer],
+          { ...batchExpansionPlan.main, factor: effective },
+          psd.width,
+          psd.height
+        );
+      }
+    }
+  }
+
   const rebuiltComposite = buildCompositeCanvasFromLayers(psd);
   if (rebuiltComposite) {
     psd.canvas = rebuiltComposite;
@@ -1778,6 +1925,11 @@ export async function executeScantechDirectExportJob(
           ].filter((entry): entry is [string, string] => typeof entry[0] === 'string' && Boolean(entry[0]))
         ),
       }),
+      expansion: {
+        ruleVersion: PRICE_EXPANSION_RULE_VERSION,
+        main: batchExpansionPlan?.main.factor ?? 1,
+        box: 1,
+      },
     });
     preparePsdForWriting(psd);
     outBytes = writePsd(psd, { invalidateTextLayers: true });
@@ -1836,6 +1988,7 @@ export async function executeScantechDirectExportJob(
     validityApplied: validityApplied || null,
     horizontalScaleApplied: appliedHScale,
     normalizedTransform: normalizedTransformApplied,
+    expansionMainFactor: batchExpansionPlan?.main.factor ?? null,
     fileSize,
   };
 }
@@ -2997,6 +3150,13 @@ export type DerivedPsdPayload = {
   unitBadgeMode?: 'auto' | 'un' | 'text';
   productImage?: { dataUrl: string; fileName?: string };
   posterModel?: PosterTemplateModel;
+  /**
+   * Comando explícito do usuário ("Expandir preços" no documento): força
+   * a expansão horizontal dos conjuntos de preço mesmo sem edição de
+   * dados. Sem ele, a regra só atua quando o preço do payload difere do
+   * texto original gravado no artwork (ver computePriceGroupExpansion).
+   */
+  forcePriceExpansion?: boolean;
   layerAdjustments?: Record<string, PsdLayerAdjustmentSpec>;
   /**
    * Bounds das partes no artwork (.skcartaz) por layerId — geometria de
@@ -3048,6 +3208,142 @@ function toSkaleeStoredAdjustment(
     ...(spec.customColor !== undefined ? { customColor: spec.customColor } : {}),
     ...(spec.hidden ? { hidden: true } : {}),
   };
+}
+
+/**
+ * Expansão horizontal dos conjuntos de preço (regra aprovada em
+ * 2026-12-11) — lado da exportação. O PLANO (fator por conjunto) é
+ * calculado da geometria ORIGINAL do artwork (payload), com a mesma
+ * função pura e as mesmas entradas da prévia
+ * (priceLayout.computePriceGroupExpansion); a APLICAÇÃO acontece no fim
+ * da exportação, sobre as camadas já renderizadas, e o fator aplicado é
+ * gravado nos metadados XMP v2. Como a reimportação restaura a geometria
+ * original (F-02), o plano recalculado é o mesmo — o fator nunca se
+ * multiplica entre ciclos.
+ */
+
+export type ExpansionLayerSnapshotEntry = {
+  id: string;
+  name: string;
+  text?: string;
+  box: { left: number; top: number; right: number; bottom: number };
+  visible: boolean;
+  hasChildren: boolean;
+};
+
+/**
+ * Fotografia das camadas do PSD-fonte ANTES de qualquer mutação, com ids
+ * no esquema do importador ("0", "1.2", ...) e visibilidade efetiva
+ * (grupo oculto oculta os filhos). É a fonte dos obstáculos do plano de
+ * expansão na exportação — o equivalente ao artwork.layers da prévia.
+ */
+export function snapshotPsdLayersForExpansion(psd: Psd): ExpansionLayerSnapshotEntry[] {
+  const entries: ExpansionLayerSnapshotEntry[] = [];
+  const walk = (nodes: Layer[] | undefined, prefix: string, parentVisible: boolean) => {
+    if (!nodes) return;
+    nodes.forEach((node, index) => {
+      const id = prefix ? `${prefix}.${index}` : String(index);
+      const visible = parentVisible && !node.hidden;
+      entries.push({
+        id,
+        name: node.name ?? '',
+        text: node.text?.text,
+        box: {
+          left: node.left ?? 0,
+          top: node.top ?? 0,
+          right: node.right ?? 0,
+          bottom: node.bottom ?? 0,
+        },
+        visible,
+        hasChildren: Array.isArray(node.children) && node.children.length > 0,
+      });
+      if (node.children) walk(node.children, id, visible);
+    });
+  };
+  walk(psd.children, '', true);
+  return entries;
+}
+
+/** Ajuste manual EFETIVO num spec (mesma noção da prévia). */
+export function specHasEffectiveAdjustment(spec: PsdLayerAdjustmentSpec | undefined): boolean {
+  if (!spec) return false;
+  const sx = (spec.scale ?? 1) * (spec.scaleX ?? 1);
+  const sy = (spec.scale ?? 1) * (spec.scaleY ?? 1);
+  return (
+    (spec.dx ?? 0) !== 0 ||
+    (spec.dy ?? 0) !== 0 ||
+    (spec.rotation ?? 0) !== 0 ||
+    sx !== 1 ||
+    sy !== 1
+  );
+}
+
+function mapBoxThroughGroupLayout(
+  box: { left: number; top: number; right: number; bottom: number },
+  layout: GroupPriceLayout
+): { left: number; top: number; right: number; bottom: number } {
+  return {
+    left: layout.centerX + (box.left - layout.centerX) * layout.scale,
+    top: layout.effectiveCenterY + (box.top - layout.origCenterY) * layout.scale,
+    right: layout.centerX + (box.right - layout.centerX) * layout.scale,
+    bottom: layout.effectiveCenterY + (box.bottom - layout.origCenterY) * layout.scale,
+  };
+}
+
+/**
+ * Aplica o fator de expansão às camadas FINAIS de um conjunto: bounds e
+ * matriz TySh expandem na horizontal em torno do pivô do plano, os nós do
+ * vetor (traço) acompanham, e o bitmap de cada camada de texto é
+ * re-renderizado a partir da matriz final — o cálculo de bounds do bitmap
+ * (textBitmapBounds) enxerga a matriz inteira, então as proteções
+ * anti-corte continuam valendo sobre a geometria expandida. Altura,
+ * posição vertical e dy da sombra não mudam.
+ */
+export function applyPriceExpansionToLayers(
+  layers: Array<Layer | null | undefined>,
+  expansion: PriceGroupExpansion,
+  canvasW: number,
+  canvasH: number
+): void {
+  if (!expansion || expansion.factor <= 1) return;
+  const { factor, pivotX } = expansion;
+  for (const layer of layers) {
+    if (!layer || layer.hidden) continue;
+    if (
+      typeof layer.left === 'number' &&
+      typeof layer.right === 'number' &&
+      typeof layer.top === 'number' &&
+      typeof layer.bottom === 'number'
+    ) {
+      const expanded = expandBoxAroundPivotX(
+        { left: layer.left, top: layer.top, right: layer.right, bottom: layer.bottom },
+        factor,
+        pivotX
+      );
+      layer.left = Math.round(expanded.left);
+      layer.right = Math.round(expanded.right);
+    }
+    if (layer.text?.transform && layer.text.transform.length === 6) {
+      layer.text.transform = expandTransformAroundPivotX(layer.text.transform, factor, pivotX);
+    }
+    if (layer.vectorMask?.paths) {
+      for (const path of layer.vectorMask.paths) {
+        if (path.knots) {
+          for (const knot of path.knots) {
+            if (Array.isArray(knot.points)) {
+              for (let i = 0; i < knot.points.length; i += 2) {
+                knot.points[i] = pivotX + (knot.points[i] - pivotX) * factor;
+              }
+            }
+          }
+        }
+      }
+      updateBoundsFromVectorMask(layer);
+    }
+    if (layer.text?.text) {
+      renderTextLayerToBitmap(layer, layer.text.text, canvasW, canvasH);
+    }
+  }
 }
 
 /**
@@ -3144,7 +3440,18 @@ function rolesMapFromDerivedPayload(
 export async function exportDerivedPsdDirect(
   payload: DerivedPsdPayload,
   io: ScantechDirectExportIo = defaultDirectExportIo
-): Promise<{ ok: boolean; error?: string; outputPsdPath: string; bytes?: Uint8Array; warnings?: string[] }> {
+): Promise<{
+  ok: boolean;
+  error?: string;
+  outputPsdPath: string;
+  bytes?: Uint8Array;
+  warnings?: string[];
+  /** Expansão horizontal aplicada por conjunto (null no modelo Vencimento). */
+  expansion?: {
+    main: { factor: number; pivotX: number };
+    box: { factor: number; pivotX: number };
+  } | null;
+}> {
   if (!payload.sourcePsdBuffer && (!payload.sourcePsdPath || !payload.sourcePsdPath.trim())) {
     return { ok: false, error: 'Arquivo PSD de referência não informado.', outputPsdPath: payload.outputPsdPath };
   }
@@ -3197,6 +3504,270 @@ export async function exportDerivedPsdDirect(
   const appliedAdjustmentLayerIds = new Set<string>();
   const layerAdjustments = payload.layerAdjustments ?? {};
   const artworkCtx = buildArtworkContextFromPsd(psd, payload.roles);
+
+  // Expansão horizontal dos conjuntos de preço (regra 2026-12-11):
+  // fotografia das camadas ANTES de qualquer mutação (fonte dos
+  // obstáculos) e plano calculado da geometria ORIGINAL do artwork —
+  // as mesmas entradas e a mesma função pura da prévia
+  // (computeArtworkExpansionPlan), para o fator ser idêntico nos dois
+  // lados. A aplicação acontece no fim da exportação, sobre as camadas
+  // finais, e o fator é gravado nos metadados XMP v2.
+  const expansionSnapshot = snapshotPsdLayersForExpansion(psd);
+  const buildDerivedExpansionPlan = (): PriceExpansionPlan | null => {
+    if (payload.posterModel === 'vencimento') return null;
+    const canvasW = psd.width;
+    const canvasH = psd.height;
+    const roles = payload.roles;
+    const forced = payload.forcePriceExpansion === true;
+    const snapshotById = new Map(expansionSnapshot.map(entry => [entry.id, entry]));
+    const hasNativeBoxText = expansionSnapshot.some(
+      entry => entry.visible && /caixa\s+com|fardo\s+com/i.test(entry.text ?? entry.name)
+    );
+    const resolveArt = (id?: string) => {
+      const layer = id ? resolveLayerByPath(psd, id) : null;
+      return { layer, bounds: artworkBoundsFor(id, layer) };
+    };
+    const groupArtBounds = [
+      roles.wholeLayerId,
+      roles.fractionLayerId,
+      roles.decimalLayerId,
+      roles.fractionRuleLayerId,
+      roles.packagingLayerId,
+    ]
+      .map(id => resolveArt(id).bounds)
+      .filter((b): b is ArtworkPartBounds => b !== null);
+    // Layout de grupo (destaque / caixa virtual) sobre os bounds do
+    // artwork — espelho de getPartLayoutTransform da prévia.
+    let layout: GroupPriceLayout | null = null;
+    if (groupArtBounds.length > 0) {
+      if (payload.posterModel === 'destaque') {
+        const topBounds = [roles.categoryLayerId, roles.titleLayerId, roles.complementLayerId]
+          .map(id => resolveArt(id).bounds)
+          .filter((b): b is ArtworkPartBounds => b !== null);
+        let shiftedTextsBottom: number | null = null;
+        if (topBounds.length > 0) {
+          const topMinY = Math.min(...topBounds.map(b => b.top));
+          const topMaxY = Math.max(...topBounds.map(b => b.bottom));
+          const targetTopY = Math.round(canvasH * 0.065);
+          const topShiftY = topMinY > targetTopY ? targetTopY - topMinY : 0;
+          shiftedTextsBottom = topMaxY + topShiftY;
+        }
+        const caixaActive = Boolean(payload.hasBoxPrice && !hasNativeBoxText);
+        layout = computeDestaqueGroupLayout({
+          canvasW,
+          canvasH,
+          priceMinX: Math.min(...groupArtBounds.map(b => b.left)),
+          priceMaxX: Math.max(...groupArtBounds.map(b => b.right)),
+          priceMinY: Math.min(...groupArtBounds.map(b => b.top)),
+          priceMaxY: Math.max(...groupArtBounds.map(b => b.bottom)),
+          availTop:
+            shiftedTextsBottom !== null
+              ? shiftedTextsBottom + Math.round(canvasH * 0.032)
+              : Math.round(canvasH * 0.12),
+          availBottom: caixaActive
+            ? Math.round(canvasH * 0.821) - Math.round(canvasH * 0.022)
+            : Math.round(canvasH * 0.945),
+          caixaActive,
+        });
+      } else if (payload.hasBoxPrice && !hasNativeBoxText) {
+        const wholeArt = resolveArt(roles.wholeLayerId).bounds;
+        const fracArt = resolveArt(roles.fractionLayerId).bounds;
+        const titleArt = resolveArt(roles.titleLayerId).bounds;
+        const compArt = resolveArt(roles.complementLayerId).bounds;
+        layout = computeCaixaGroupLayout({
+          canvasW,
+          canvasH,
+          priceTop: wholeArt
+            ? Math.min(wholeArt.top, fracArt?.top ?? wholeArt.top)
+            : canvasH * 0.5,
+          priceBottom: wholeArt
+            ? Math.max(wholeArt.bottom, fracArt?.bottom ?? wholeArt.bottom)
+            : canvasH * 0.8,
+          obstacleBottom: Math.max(compArt?.bottom ?? 0, titleArt?.bottom ?? 0),
+        });
+      }
+    }
+    const partInput = (
+      role: string,
+      id: string | undefined,
+      applyLayout: boolean
+    ): PriceExpansionPartInput | null => {
+      if (!id) return null;
+      const { layer, bounds } = resolveArt(id);
+      if (!bounds) return null;
+      const spec = layerAdjustments[id];
+      return {
+        role,
+        box: applyLayout && layout ? mapBoxThroughGroupLayout(bounds, layout) : bounds,
+        distortion:
+          role === 'whole' || role === 'fraction' || role === 'boxWhole' || role === 'boxFraction'
+            ? transformDistortion(payload.artworkTransforms?.[id] ?? layer?.text?.transform)
+            : null,
+        hasManualAdjustment: specHasEffectiveAdjustment(spec),
+        visible: !spec?.hidden && (snapshotById.get(id)?.visible ?? true),
+      };
+    };
+    const mainInputs = (
+      [
+        ['whole', roles.wholeLayerId],
+        ['fraction', roles.fractionLayerId],
+        ['decimal', roles.decimalLayerId],
+        ['fractionRule', roles.fractionRuleLayerId],
+        ['packaging', roles.packagingLayerId],
+      ] as Array<[string, string | undefined]>
+    )
+      .map(([role, id]) => partInput(role, id, true))
+      .filter((input): input is PriceExpansionPartInput => input !== null);
+
+    const hasNativeBoxStructure = Boolean(
+      roles.boxWholeLayerId && resolveLayerByPath(psd, roles.boxWholeLayerId)
+    );
+    let boxInputs: PriceExpansionPartInput[] = [];
+    let boxDataChanged = false;
+    // Mobiliário da faixa VIRTUAL (rótulo/quantidade/divisória): não é
+    // camada do PSD-fonte, mas ocupa a coluna esquerda da faixa — entra
+    // como obstáculo explícito do plano (na faixa nativa ele é camada
+    // real e chega pela fotografia, fora de memberIds).
+    const boxFurnitureObstacles: PriceExpansionObstacle[] = [];
+    if (hasNativeBoxStructure) {
+      boxInputs = (
+        [
+          ['boxWhole', roles.boxWholeLayerId],
+          ['boxFraction', roles.boxFractionLayerId],
+          ['boxFractionRule', roles.boxFractionRuleLayerId],
+          ['boxDecimal', roles.boxDecimalLayerId],
+        ] as Array<[string, string | undefined]>
+      )
+        .map(([role, id]) => partInput(role, id, false))
+        .filter((input): input is PriceExpansionPartInput => input !== null);
+    } else if (payload.hasBoxPrice || payload.boxWhole) {
+      const virtualStubs: ImportedPricePart[] = (
+        Object.entries(VIRTUAL_BOX_LAYER_IDS) as Array<[string, string]>
+      )
+        .map(([role, layerId]) => {
+          const spec = layerAdjustments[layerId];
+          if (!spec) return null;
+          const stub: ImportedPricePart = {
+            role: role as ImportedPricePart['role'],
+            layerId,
+            bounds: spec.origBounds ?? { left: 0, top: 0, right: 0, bottom: 0 },
+            color: '#000000',
+            ...(specHasEffectiveAdjustment(spec) || spec.hidden
+              ? {
+                  adjustments: {
+                    ...(spec.dx ? { dx: spec.dx } : {}),
+                    ...(spec.dy ? { dy: spec.dy } : {}),
+                    ...(spec.scale !== 1 ? { scale: spec.scale } : {}),
+                    ...(typeof spec.scaleX === 'number' ? { scaleX: spec.scaleX } : {}),
+                    ...(typeof spec.scaleY === 'number' ? { scaleY: spec.scaleY } : {}),
+                    ...(typeof spec.rotation === 'number' && spec.rotation !== 0
+                      ? { rotation: spec.rotation }
+                      : {}),
+                  },
+                }
+              : {}),
+            ...(spec.hidden ? { hidden: true } : {}),
+          };
+          return stub;
+        })
+        .filter((stub): stub is ImportedPricePart => stub !== null);
+      const dynamicParts = buildDynamicBoxParts(
+        { ...artworkCtx, boxParts: virtualStubs },
+        {
+          hasBoxPrice: true,
+          boxPrice: `${payload.boxWhole ?? '0'},${payload.boxFraction ?? '00'}`,
+          boxQuantity: payload.boxQuantity ?? 12,
+          boxUnitLabel: payload.boxUnitLabel ?? 'UND.',
+          boxPackageType: payload.boxPackageType ?? 'caixa',
+          boxPackageLabel: payload.boxPackageLabel,
+        },
+        resolveBoxMeasureContext()
+      );
+      boxInputs = dynamicParts
+        .filter(part => isBoxPriceGroupRole(part.role))
+        .map(part => ({
+          role: part.role,
+          box: part.bounds,
+          distortion: null,
+          hasManualAdjustment: partHasEffectiveAdjustment(part),
+          visible: !part.hidden,
+        }));
+      for (const part of dynamicParts) {
+        if (
+          (part.role === 'boxLabel' || part.role === 'boxQuantity' || part.role === 'boxDivider') &&
+          !part.hidden
+        ) {
+          boxFurnitureObstacles.push({ ...part.bounds, visible: true });
+        }
+      }
+      // Faixa virtual: a geometria nasce dos dados atuais — gatilho de
+      // dados sempre verdadeiro quando a faixa está ativa (como na prévia).
+      boxDataChanged = true;
+    }
+
+    const digits = (value?: string | null) => (value ?? '').replace(/\D/g, '');
+    const originalTextFor = (id?: string): string | undefined =>
+      (id ? payload.artworkOriginalTexts?.[id] : undefined) ??
+      (id ? snapshotById.get(id)?.text : undefined);
+    const mainDataChanged =
+      digits(payload.whole) !== digits(originalTextFor(roles.wholeLayerId)) ||
+      digits(payload.fraction) !== digits(originalTextFor(roles.fractionLayerId));
+    if (hasNativeBoxStructure) {
+      boxDataChanged =
+        digits(payload.boxWhole) !== digits(originalTextFor(roles.boxWholeLayerId)) ||
+        digits(payload.boxFraction) !== digits(originalTextFor(roles.boxFractionLayerId));
+    }
+    const mainTriggered = forced || mainDataChanged;
+    const boxTriggered = boxInputs.length > 0 && (forced || boxDataChanged);
+
+    const memberIds = new Set(
+      [
+        roles.wholeLayerId,
+        roles.fractionLayerId,
+        roles.decimalLayerId,
+        roles.fractionRuleLayerId,
+        roles.packagingLayerId,
+        roles.validityLayerId,
+        roles.boxWholeLayerId,
+        roles.boxFractionLayerId,
+        roles.boxFractionRuleLayerId,
+        roles.boxDecimalLayerId,
+      ].filter((id): id is string => Boolean(id))
+    );
+    const obstacles: PriceExpansionObstacle[] = [
+      ...expansionSnapshot
+        .filter(
+          entry =>
+            entry.visible &&
+            !entry.hasChildren &&
+            !memberIds.has(entry.id) &&
+            entry.box.right > entry.box.left &&
+            entry.box.bottom > entry.box.top
+        )
+        .map(entry => ({ ...entry.box, visible: true })),
+      ...boxFurnitureObstacles,
+    ];
+
+    const finalize = (expansion: PriceGroupExpansion, triggered: boolean): PriceGroupExpansion =>
+      triggered
+        ? expansion
+        : { ...expansion, factor: 1, occupancyAfter: expansion.occupancyBefore };
+    return {
+      main: finalize(
+        computePriceGroupExpansion({ canvasW, parts: mainInputs, obstacles }),
+        mainTriggered
+      ),
+      box: finalize(
+        computePriceGroupExpansion({ canvasW, parts: boxInputs, obstacles }),
+        boxTriggered
+      ),
+      mainTriggered,
+      boxTriggered,
+    };
+  };
+  // Referências das camadas injetadas da faixa virtual, por id virtual —
+  // preenchido na seção de caixa para a aplicação da expansão no fim.
+  const injectedBoxLayersByVirtualId = new Map<string, Layer>();
 
   const applySavedAdjustmentIfAny = (
     layer: Layer | null,
@@ -3423,6 +3994,11 @@ export async function exportDerivedPsdDirect(
       t[3] *= factor;
     }
   };
+
+  // Plano de expansão calculado com as camadas ainda pristinas (o
+  // fallback de artworkBoundsFor lê os bounds correntes); a aplicação é
+  // no fim da exportação, sobre as camadas finais.
+  const expansionPlan = buildDerivedExpansionPlan();
 
   if (payload.roles.wholeLayerId) {
     resolvedWholeLayer = resolveLayerByPath(psd, payload.roles.wholeLayerId);
@@ -4489,6 +5065,7 @@ function scaleAndCenterPriceLayer(
           renderTextLayerToBitmap(cloned, cloned.text.text, psd.width, psd.height);
         }
 
+        if (virtualBoxId) injectedBoxLayersByVirtualId.set(virtualBoxId, cloned);
         newBoxLayers.push(cloned);
       }
 
@@ -4986,6 +5563,87 @@ function scaleAndCenterPriceLayer(
     }
   }
 
+  // Expansão horizontal dos conjuntos de preço (regra 2026-12-11):
+  // aplicada sobre as camadas FINAIS (depois de fit, layouts de grupo,
+  // ajustes manuais — que suprimem o conjunto no plano — e rodapé),
+  // antes da reconstrução do composto e da rede de avisos, para os dois
+  // refletirem a geometria expandida. Fator 1 = nenhuma mudança.
+  //
+  // Idempotência contra uma FONTE já expandida: o fluxo principal
+  // recompõe o inteiro a partir do artwork a cada exportação, mas
+  // PRESERVA o transform atual de fração/vírgula/traço quando nada muda
+  // para elas. Se a fonte é um export anterior com a expansão registrada
+  // (metadados v2) e a camada chega a esta fase exatamente na geometria
+  // final registrada (finalBounds, mesma comparação do F-02), ela JÁ
+  // está expandida pelo fator antigo: aplica-se só o fator LÍQUIDO
+  // (novo ÷ antigo) em torno do pivô do plano atual — sem isto, o fator
+  // multiplicaria a cada ciclo exportar → reexportar.
+  if (expansionPlan && (expansionPlan.main.factor > 1 || expansionPlan.box.factor > 1)) {
+    const sourceMeta = readSkaleeMetadataFromPsd(psd);
+    const recordedExpansion = sourceMeta.status === 'ok' ? sourceMeta.metadata.expansion : undefined;
+    const recordedFinalById = new Map<string, SkaleeBox>();
+    if (sourceMeta.status === 'ok') {
+      for (const part of sourceMeta.metadata.parts) {
+        recordedFinalById.set(part.layerId, part.finalBounds);
+      }
+    }
+    const applyGroupIdempotent = (
+      entries: Array<{ layer: Layer | null | undefined; layerId?: string }>,
+      group: PriceGroupExpansion,
+      recordedFactor: number
+    ) => {
+      for (const { layer, layerId } of entries) {
+        if (!layer) continue;
+        let effective = group.factor;
+        const recordedFinal = layerId ? recordedFinalById.get(layerId) : undefined;
+        if (recordedFactor > 1 && recordedFinal) {
+          const currentBox = layerFinalGeometryBox(layer);
+          const alreadyExpanded =
+            Math.abs(currentBox.left - recordedFinal.left) <= SKALEE_PART_CONSISTENCY_TOLERANCE_PX &&
+            Math.abs(currentBox.top - recordedFinal.top) <= SKALEE_PART_CONSISTENCY_TOLERANCE_PX &&
+            Math.abs(currentBox.right - recordedFinal.right) <= SKALEE_PART_CONSISTENCY_TOLERANCE_PX &&
+            Math.abs(currentBox.bottom - recordedFinal.bottom) <= SKALEE_PART_CONSISTENCY_TOLERANCE_PX;
+          if (alreadyExpanded) effective = group.factor / recordedFactor;
+        }
+        if (Math.abs(effective - 1) > 1e-9) {
+          applyPriceExpansionToLayers([layer], { ...group, factor: effective }, psd.width, psd.height);
+          updatedAnyText = true;
+        }
+      }
+    };
+    if (expansionPlan.main.factor > 1) {
+      applyGroupIdempotent(
+        [
+          { layer: resolveLayerByPath(psd, payload.roles.wholeLayerId), layerId: payload.roles.wholeLayerId },
+          { layer: resolveLayerByPath(psd, payload.roles.fractionLayerId), layerId: payload.roles.fractionLayerId },
+          { layer: resolveLayerByPath(psd, payload.roles.decimalLayerId), layerId: payload.roles.decimalLayerId },
+          { layer: resolveLayerByPath(psd, payload.roles.fractionRuleLayerId), layerId: payload.roles.fractionRuleLayerId },
+          { layer: resolveLayerByPath(psd, payload.roles.packagingLayerId), layerId: payload.roles.packagingLayerId },
+        ],
+        expansionPlan.main,
+        recordedExpansion?.main ?? 1
+      );
+    }
+    if (expansionPlan.box.factor > 1) {
+      applyGroupIdempotent(
+        [
+          { layer: resolveLayerByPath(psd, payload.roles.boxWholeLayerId), layerId: payload.roles.boxWholeLayerId },
+          { layer: resolveLayerByPath(psd, payload.roles.boxFractionLayerId), layerId: payload.roles.boxFractionLayerId },
+          { layer: resolveLayerByPath(psd, payload.roles.boxFractionRuleLayerId), layerId: payload.roles.boxFractionRuleLayerId },
+          { layer: resolveLayerByPath(psd, payload.roles.boxDecimalLayerId), layerId: payload.roles.boxDecimalLayerId },
+          // Camadas injetadas da faixa virtual nascem de templates a cada
+          // exportação — nunca chegam pré-expandidas (sem layerId real).
+          { layer: injectedBoxLayersByVirtualId.get(VIRTUAL_BOX_LAYER_IDS.boxWhole) },
+          { layer: injectedBoxLayersByVirtualId.get(VIRTUAL_BOX_LAYER_IDS.boxFraction) },
+          { layer: injectedBoxLayersByVirtualId.get(VIRTUAL_BOX_LAYER_IDS.boxFractionRule) },
+          { layer: injectedBoxLayersByVirtualId.get(VIRTUAL_BOX_LAYER_IDS.boxDecimal) },
+        ],
+        expansionPlan.box,
+        recordedExpansion?.box ?? 1
+      );
+    }
+  }
+
   if (updatedAnyText) {
     const rebuiltComposite = buildCompositeCanvasFromLayers(psd);
     if (rebuiltComposite) {
@@ -5053,6 +5711,11 @@ function scaleAndCenterPriceLayer(
         layerAdjustments: payload.layerAdjustments,
         rolesByLayerId: rolesMapFromDerivedPayload(payload.roles),
       }),
+      expansion: {
+        ruleVersion: PRICE_EXPANSION_RULE_VERSION,
+        main: expansionPlan?.main.factor ?? 1,
+        box: expansionPlan?.box.factor ?? 1,
+      },
     });
     preparePsdForWriting(psd);
     outBytes = writePsd(psd, { invalidateTextLayers: true });
@@ -5083,5 +5746,11 @@ function scaleAndCenterPriceLayer(
     outputPsdPath: payload.outputPsdPath,
     bytes: new Uint8Array(outBytes),
     ...(exportWarnings.length > 0 ? { warnings: exportWarnings } : {}),
+    expansion: expansionPlan
+      ? {
+          main: { factor: expansionPlan.main.factor, pivotX: expansionPlan.main.pivotX },
+          box: { factor: expansionPlan.box.factor, pivotX: expansionPlan.box.pivotX },
+        }
+      : null,
   };
 }
