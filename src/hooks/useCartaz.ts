@@ -18,6 +18,13 @@ import {
   resolveEffectiveBoxPriceCents,
 } from '../features/cartazes/boxPrice';
 import * as storage from '../features/cartazes/storage';
+import {
+  assertPsdExportOk,
+  deriveCompanionPaths,
+  forcePathExtension,
+  planSaveWrites,
+  resolveSaveFlowKind,
+} from '../features/cartazes/saveFlow';
 import { digitsOnly } from '../features/cartazes/f7';
 import { resolveAutoSaveTargetPath } from '../features/cartazes/folders';
 import {
@@ -58,8 +65,13 @@ export type SaveCartazOptions = {
   isAutoSave?: boolean;
   libraryRoot?: string | null;
   onProgress?: (progress: AsyncSaveProgress) => void;
-  /** Exporta somente o PSD derivado, sem gravar o arquivo próprio .skcartaz. */
+  /**
+   * Mantido por compatibilidade: desde 2026-12-11 Salvar/Salvar Como já gravam
+   * SOMENTE o PSD (decisão do Lucas) — a opção não muda mais o comportamento.
+   */
   exportPsdOnly?: boolean;
+  /** Comando explícito "Salvar projeto": grava SOMENTE o documento .skcartaz. */
+  saveProjectOnly?: boolean;
 };
 
 /**
@@ -1022,7 +1034,11 @@ export function useCartaz(options?: UseCartazOptions) {
     },
     async save(as = false, saveOpts?: SaveCartazOptions) {
       const isAutoSave = Boolean(saveOpts?.isAutoSave);
-      const psdOnly = Boolean(saveOpts?.exportPsdOnly);
+      // Fluxos de salvamento (decisão do Lucas, 2026-12-11; regras em saveFlow.ts):
+      // - 'psd' (Salvar / Salvar Como): grava SOMENTE o PSD derivado.
+      // - 'project' ("Salvar projeto", comando explícito): grava SOMENTE o .skcartaz.
+      // - 'autosave': não grava arquivo algum; só o snapshot interno de recuperação.
+      const flowKind = resolveSaveFlowKind(saveOpts);
       const report = (percent: number, stage: string) => {
         saveOpts?.onProgress?.({ percent, stage });
       };
@@ -1032,28 +1048,33 @@ export function useCartaz(options?: UseCartazOptions) {
         return null;
       }
 
-      // Se o .skcartaz foi apagado fora do app com o cartaz aberto, o caminho
-      // guardado aponta para um arquivo inexistente e o auto-salvar insistia
-      // nele, repetindo "Falha ao salvar" e o pedido de autorização — e o PSD
-      // ficava refém disso. Revalida uma única vez: limpa o caminho guardado
-      // e avisa para usar Salvar Como; no auto-salvar apenas desiste em
-      // silêncio (o próximo salvamento manual pede um novo destino).
-      if (!as && activePath && isTauri()) {
-        const activeSkPath = activePath.toLowerCase().endsWith('.psd')
-          ? activePath.replace(/\.psd$/i, '') + '.skcartaz'
-          : activePath;
-        let stillExists = true;
-        try {
-          stillExists = await storage.fileExists(activeSkPath);
-        } catch {
-          stillExists = true; // sem conseguir verificar, não bloqueia o salvamento
-        }
-        if (!stillExists) {
+      const hasDerivedPsd = documentRef.current.layout.template === 'imported-psd';
+      const plan = planSaveWrites(flowKind, hasDerivedPsd);
+
+      // Se os arquivos do cartaz foram apagados fora do app com o cartaz aberto,
+      // o caminho guardado aponta para arquivos inexistentes e o salvamento
+      // insistia nele, repetindo "Falha ao salvar" e o pedido de autorização.
+      // Revalida uma única vez: se NENHUM dos artefatos (PSD/.skcartaz) existe
+      // mais, limpa o caminho guardado e avisa para usar Salvar Como; no
+      // auto-salvar apenas desiste em silêncio (ele nem grava arquivos mais).
+      if (!as && activePath && isTauri() && flowKind !== 'autosave') {
+        const companions = deriveCompanionPaths(activePath);
+        const checkExists = async (p: string): Promise<boolean> => {
+          try {
+            return await storage.fileExists(p);
+          } catch {
+            return true; // sem conseguir verificar, não bloqueia o salvamento
+          }
+        };
+        const [psdExists, skExists] = await Promise.all([
+          checkExists(companions.psdPath),
+          checkExists(companions.skPath),
+        ]);
+        if (!psdExists && !skExists) {
           pathRef.current = null;
           setPath(null);
           backedUpPathRef.current = null;
-          report(0, 'O arquivo .skcartaz foi removido. Use Salvar Como para escolher um novo destino.');
-          if (isAutoSave) return null;
+          report(0, 'O arquivo do cartaz foi removido. Use Salvar Como para escolher um novo destino.');
           activePath = null;
         }
       }
@@ -1082,8 +1103,41 @@ export function useCartaz(options?: UseCartazOptions) {
         }
       }
 
+      // AUTO-SALVAR (novo comportamento): não deposita .skcartaz nem PSD ao lado
+      // dos arquivos do usuário. O progresso fica guardado apenas no snapshot
+      // interno de recuperação (histórico de versões, dados internos do app),
+      // restaurável pelo painel "Versões". A pasta do usuário só recebe arquivos
+      // por ação deliberada: Salvar/Salvar Como (PSD) ou Salvar projeto (.skcartaz).
+      if (flowKind === 'autosave') {
+        if (!activePath) return null; // autosave exige documento com destino (ver guarda no início)
+        report(55, 'Guardando cópia de recuperação interna…');
+        await yieldToMain();
+        await recordSaveVersion(d, activePath, 'autosave');
+        const sameDocStillOpen = documentRef.current.id === snapshotDocId;
+        if (sameDocStillOpen && revisionRef.current === snapshotRevision) {
+          setDocument(prev => ({
+            ...prev,
+            layout:
+              prev.layout.template === 'imported-psd' && d.layout.template === 'imported-psd'
+                ? {
+                    ...prev.layout,
+                    artwork: {
+                      ...prev.layout.artwork,
+                      originalPreview: d.layout.artwork.originalPreview,
+                    },
+                  }
+                : prev.layout,
+            metadata: { ...prev.metadata, updatedAt },
+          }));
+          setDirty(false);
+        }
+        report(100, 'Cópia de recuperação interna atualizada');
+        return { path: activePath, document: d, autoSavedFolderName: undefined };
+      }
+
       const suggestedPsdName = buildSuggestedSaveFileName(d);
       const cleanBase = suggestedPsdName.replace(/\.psd$/i, '');
+      const suggestedSkName = `${cleanBase}.skcartaz`;
 
       // Web Preview / Demo fallback so debounced async save and progress UI work seamlessly without freezing
       if (!isTauri()) {
@@ -1097,17 +1151,25 @@ export function useCartaz(options?: UseCartazOptions) {
                 suggestedFileName: suggestedPsdName,
               })
             : null;
-        const selected = as
+        const selected = plan.writePsd
+          ? as
+            ? `${webRoot}\\${cleanBase} (copia).psd`
+            : autoRoute?.shouldRouteToFolder
+            ? autoRoute.targetPsdPath
+            : !activePath
+            ? `${webRoot}\\${cleanBase}.psd`
+            : deriveCompanionPaths(activePath).psdPath
+          : as
           ? `${webRoot}\\${cleanBase} (copia).skcartaz`
           : autoRoute?.shouldRouteToFolder
           ? autoRoute.targetSkPath
           : !activePath
           ? `${webRoot}\\${cleanBase}.skcartaz`
-          : activePath;
+          : deriveCompanionPaths(activePath).skPath;
 
         report(55, 'Serializando alterações…');
         await yieldToMain();
-        await new Promise(resolve => setTimeout(resolve, isAutoSave ? 90 : 120));
+        await new Promise(resolve => setTimeout(resolve, 120));
         report(90, 'Atualizando biblioteca local…');
         await yieldToMain();
 
@@ -1136,7 +1198,7 @@ export function useCartaz(options?: UseCartazOptions) {
           }
         }
         try {
-          await recordSaveVersion(d, selected, as ? 'save-as' : isAutoSave ? 'autosave' : 'manual');
+          await recordSaveVersion(d, selected, as ? 'save-as' : 'manual');
         } catch {
           // Histórico de salvamento nunca bloqueia a gravação
         }
@@ -1166,6 +1228,10 @@ export function useCartaz(options?: UseCartazOptions) {
             })
           : null;
 
+      // O destino é resolvido para O ARTEFATO do fluxo: Salvar/Salvar Como miram
+      // o PSD; "Salvar projeto" (e documentos clássicos) miram o .skcartaz.
+      // Nenhum fluxo manual grava os dois.
+      const writingPsd = plan.writePsd;
       let selected: string | null = null;
       let autoSavedFolderName: string | undefined;
       if (autoRoute?.shouldRouteToFolder && effectiveLibraryRoot) {
@@ -1174,22 +1240,24 @@ export function useCartaz(options?: UseCartazOptions) {
         } catch {
           // Pasta já existe no disco — segue normalmente
         }
-        selected = autoRoute.targetSkPath;
+        selected = writingPsd ? autoRoute.targetPsdPath : autoRoute.targetSkPath;
         autoSavedFolderName = autoRoute.folderName;
+      } else if (as || !activePath) {
+        const chosen = await storage.chooseSave(writingPsd ? suggestedPsdName : suggestedSkName);
+        selected = chosen ? forcePathExtension(chosen, writingPsd ? 'psd' : 'skcartaz') : null;
       } else {
-        selected = as || !activePath ? await storage.chooseSave(suggestedPsdName) : activePath;
+        const companions = deriveCompanionPaths(activePath);
+        selected = writingPsd ? companions.psdPath : companions.skPath;
       }
       if (!selected) return null;
 
-      const isPsd = selected.toLowerCase().endsWith('.psd');
       let resolvedSelected = selected;
-      let destPsdPath = isPsd ? selected : selected.replace(/\.skcartaz$/i, '') + '.psd';
-      let destSkPath = isPsd ? selected.replace(/\.psd$/i, '') + '.skcartaz' : selected;
+      let { psdPath: destPsdPath, skPath: destSkPath } = deriveCompanionPaths(selected);
       let allowSamePathExport = false;
 
       const srcPath = d.layout.template === 'imported-psd' ? d.layout.artwork?.source?.sourcePath : null;
       const targetsSameStorePsd = Boolean(
-        !isAutoSave &&
+        writingPsd &&
           d.layout.template === 'imported-psd' &&
           srcPath &&
           !isOfficialStarterPsdName(srcPath) &&
@@ -1208,42 +1276,63 @@ export function useCartaz(options?: UseCartazOptions) {
           allowSamePathExport = true;
         } else if (resolution.action === 'rename') {
           destPsdPath = replacePathFileName(destPsdPath, resolution.newFileName);
-          destSkPath = destPsdPath.replace(/\.psd$/i, '') + '.skcartaz';
-          resolvedSelected = isPsd ? destPsdPath : destSkPath;
+          destSkPath = deriveCompanionPaths(destPsdPath).skPath;
+          resolvedSelected = destPsdPath;
           allowSamePathExport = false;
         }
-      } else if (as && resolvedSelected === activePath) {
-        throw new Error('Salvar como exige outro nome para preservar o original.');
+      } else if (as && activePath) {
+        const activeCompanions = deriveCompanionPaths(activePath);
+        const activeArtifactPath = writingPsd ? activeCompanions.psdPath : activeCompanions.skPath;
+        if (resolvedSelected === activeArtifactPath) {
+          throw new Error('Salvar como exige outro nome para preservar o original.');
+        }
       }
 
-      const isOverwritingActiveFile = !as && resolvedSelected === activePath;
+      const activeArtifactPath = activePath
+        ? writingPsd
+          ? deriveCompanionPaths(activePath).psdPath
+          : deriveCompanionPaths(activePath).skPath
+        : null;
+      const isOverwritingActiveFile = !as && activeArtifactPath !== null && resolvedSelected === activeArtifactPath;
       if (!allowSamePathExport && isOverwritingActiveFile && targetsSameStorePsd) {
         allowSamePathExport = true;
       }
 
-      // Confirmação acessível (apenas no salvamento manual quando não houve modal de conflito PSD) e backup automático ao sobrescrever
+      // Confirmação acessível ao sobrescrever o artefato atual (apenas no
+      // salvamento manual quando não houve modal de conflito PSD). O backup
+      // .bak.skcartaz só existe no fluxo que sobrescreve o .skcartaz; no fluxo
+      // de PSD o documento .skcartaz NÃO é tocado, então não há o que copiar.
       if (isOverwritingActiveFile) {
-        const docName = (activePath ?? '').split(/[\\/]/).pop() || 'cartaz';
+        const docName = resolvedSelected.split(/[\\/]/).pop() || 'cartaz';
         const skipConfirm =
           Boolean(saveOpts?.skipOverwriteConfirm) ||
-          isAutoSave ||
           (targetsSameStorePsd && Boolean(options?.resolvePsdConflict));
         const confirmed = skipConfirm
           ? true
           : options?.confirmAction
-          ? await options.confirmAction({
-              title: 'Salvar alterações no cartaz existente?',
-              description: `As novas alterações serão gravadas em "${docName}".`,
-              note: 'Um backup de segurança (.bak.skcartaz) da versão anterior será criado automaticamente antes de sobrescrever.',
-              confirmLabel: 'Salvar e criar backup',
-              cancelLabel: 'Cancelar',
-              tone: 'primary',
-            })
+          ? await options.confirmAction(
+              writingPsd
+                ? {
+                    title: 'Salvar alterações no cartaz existente?',
+                    description: `O arquivo PSD "${docName}" será atualizado com os textos e camadas atuais.`,
+                    note: 'Somente o PSD é gravado neste salvamento; o documento .skcartaz não é criado nem alterado.',
+                    confirmLabel: 'Salvar PSD',
+                    cancelLabel: 'Cancelar',
+                    tone: 'primary',
+                  }
+                : {
+                    title: 'Salvar alterações no cartaz existente?',
+                    description: `As novas alterações serão gravadas em "${docName}".`,
+                    note: 'Um backup de segurança (.bak.skcartaz) da versão anterior será criado automaticamente antes de sobrescrever.',
+                    confirmLabel: 'Salvar e criar backup',
+                    cancelLabel: 'Cancelar',
+                    tone: 'primary',
+                  }
+            )
           : true;
         if (!confirmed) return null;
 
-        const needsBackup = !isAutoSave || backedUpPathRef.current !== destSkPath;
-        if (needsBackup) {
+        if (!writingPsd && backedUpPathRef.current !== destSkPath) {
           report(32, 'Criando cópia de segurança…');
           await yieldToMain();
           try {
@@ -1257,15 +1346,13 @@ export function useCartaz(options?: UseCartazOptions) {
         }
       }
 
-      // No salvamento automático (debounced), priorizamos gravação rápida do .skcartaz para zero travamento.
-      // No salvamento manual (Salvar / Salvar Como), sincronizamos também o arquivo .psd derivado.
-      // Com exportPsdOnly, o PSD é exportado mesmo no fluxo de auto-salvar, sem tocar no .skcartaz.
-      let psdExported = false;
-      if ((!isAutoSave || psdOnly) && d.layout.template === 'imported-psd') {
-        const normSrc = (srcPath || '').replace(/\\/g, '/').toLowerCase();
-        const normDst = destPsdPath.replace(/\\/g, '/').toLowerCase();
-
-        if (normSrc !== normDst || allowSamePathExport || isPsd) {
+      // Fluxo 'psd' (Salvar / Salvar Como): grava SOMENTE o PSD derivado.
+      // A exportação roda sempre neste fluxo — a trava de segurança de mesmo
+      // caminho mora dentro de exportDerivedPsdDirect (retorna ok:false) e o
+      // resultado é conferido com assertPsdExportOk logo abaixo: erro de
+      // gravação do PSD NUNCA é engolido; ele aborta o salvamento e aparece
+      // para o usuário.
+      if (writingPsd && d.layout.template === 'imported-psd') {
           report(48, 'Atualizando camadas do arquivo PSD…');
           await yieldToMain();
 
@@ -1297,8 +1384,7 @@ export function useCartaz(options?: UseCartazOptions) {
             }
           }
 
-          try {
-            const exp = await exportDerivedPsdDirect({
+          const exp = await exportDerivedPsdDirect({
               sourcePsdPath: sourcePathToUse || undefined,
               sourcePsdBuffer: sourceBuffer,
               outputPsdPath: destPsdPath,
@@ -1342,56 +1428,45 @@ export function useCartaz(options?: UseCartazOptions) {
                 boxDecimalLayerId: d.layout.artwork.boxParts?.find(p => p.role === 'boxDecimal' && !isVirtualBoxLayerId(p.layerId))?.layerId,
               },
             });
-            if (exp.ok) {
-              psdExported = true;
-              report(70, 'Verificando integridade do PSD…');
-              await yieldToMain();
-              const derived = await readPsdByPath(destPsdPath);
-              const analysis = await analyzePsd(derived.buffer, derived.name, derived.path);
-              d.layout.artwork.source = {
-                ...d.layout.artwork.source,
-                fileName: analysis.fileName,
-                sha256: analysis.hash,
-                sourcePath: destPsdPath,
-              };
-            }
-          } catch {
-            // Em caso de erro na gravação do PSD, o documento .skcartaz continua sendo salvo
-          }
-        }
+          // Sem try/catch silencioso: ok:false (inclusive a trava de mesmo
+          // caminho) e qualquer exceção da gravação/leitura abortam o
+          // salvamento com o erro visível para o usuário.
+          assertPsdExportOk(exp);
+          report(70, 'Verificando integridade do PSD…');
+          await yieldToMain();
+          const derived = await readPsdByPath(destPsdPath);
+          const analysis = await analyzePsd(derived.buffer, derived.name, derived.path);
+          d.layout.artwork.source = {
+            ...d.layout.artwork.source,
+            fileName: analysis.fileName,
+            sha256: analysis.hash,
+            sourcePath: destPsdPath,
+          };
       }
 
-      report(84, 'Gravando arquivo no disco…');
-      await yieldToMain();
-      const allowOverwriteAutoRouted = Boolean(autoSavedFolderName);
-      if (allowOverwriteAutoRouted) {
-        try {
-          const existingContent = await storage.files<string>({ action: 'read', path: destSkPath });
-          const backupPath = destSkPath.replace(/\.skcartaz$/i, '') + '.bak.skcartaz';
-          await storage.files<string>({ action: 'save', path: backupPath, content: existingContent, overwrite: true });
-        } catch {
-          // Arquivo ainda não existia na pasta de destino — segue sem backup
+      // O .skcartaz só é gravado quando o plano do fluxo manda: no comando
+      // explícito "Salvar projeto" (ou em documentos clássicos, cuja única
+      // forma de arquivo é o próprio documento). No fluxo de PSD este bloco
+      // inteiro é pulado — nenhum arquivo irmão é criado ou atualizado.
+      if (plan.writeSkcartaz) {
+        report(84, 'Gravando arquivo no disco…');
+        await yieldToMain();
+        const allowOverwriteAutoRouted = Boolean(autoSavedFolderName);
+        if (allowOverwriteAutoRouted) {
+          try {
+            const existingContent = await storage.files<string>({ action: 'read', path: destSkPath });
+            const backupPath = destSkPath.replace(/\.skcartaz$/i, '') + '.bak.skcartaz';
+            await storage.files<string>({ action: 'save', path: backupPath, content: existingContent, overwrite: true });
+          } catch {
+            // Arquivo ainda não existia na pasta de destino — segue sem backup
+          }
         }
-      }
-      // Exportar somente PSD: pula totalmente a gravação do .skcartaz.
-      if (psdOnly && psdExported) {
-        report(100, 'PSD exportado (sem salvar .skcartaz)');
-        return { path: destPsdPath, document: d, autoSavedFolderName };
-      }
-      try {
+        // Neste fluxo o .skcartaz É o artefato: erro de gravação propaga.
         await storage.saveDocument(
           destSkPath,
           d,
-          isOverwritingActiveFile || allowSamePathExport || allowOverwriteAutoRouted
+          isOverwritingActiveFile || allowOverwriteAutoRouted
         );
-      } catch (saveErr) {
-        // O PSD já foi exportado com sucesso: a falha do .skcartaz não pode
-        // invalidar a exportação nem travar o segundo salvamento em loop.
-        if (psdExported) {
-          report(100, 'PSD exportado; não foi possível atualizar o .skcartaz');
-          return { path: destPsdPath, document: d, autoSavedFolderName };
-        }
-        throw saveErr;
       }
 
       // Reconcilia estado sem sobrescrever edições digitadas enquanto o arquivo gravava
@@ -1425,7 +1500,7 @@ export function useCartaz(options?: UseCartazOptions) {
       }
 
       try {
-        await recordSaveVersion(d, resolvedSelected, as ? 'save-as' : isAutoSave ? 'autosave' : 'manual');
+        await recordSaveVersion(d, resolvedSelected, as ? 'save-as' : 'manual');
       } catch {
         // Histórico de salvamento nunca bloqueia a gravação
       }

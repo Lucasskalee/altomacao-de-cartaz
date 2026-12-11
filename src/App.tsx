@@ -435,9 +435,10 @@ export default function App() {
   });
   const [asyncSaveState, setAsyncSaveState] = useState<AsyncSaveState>(INITIAL_ASYNC_SAVE_STATE);
   const asyncSaverRef = useRef<DebouncedAsyncSaver | null>(null);
-  const saveRequestRef = useRef<{ as: boolean; skipOverwriteConfirm: boolean }>({
+  const saveRequestRef = useRef<{ as: boolean; skipOverwriteConfirm: boolean; saveProjectOnly: boolean }>({
     as: false,
     skipOverwriteConfirm: false,
+    saveProjectOnly: false,
   });
   const [confirmationModal, setConfirmationModal] = useState<{
     entryIds: string[];
@@ -1083,12 +1084,14 @@ export default function App() {
     skipOverwriteConfirm?: boolean;
     isAutoSave?: boolean;
     exportPsdOnly?: boolean;
+    saveProjectOnly?: boolean;
     onProgress?: (progress: AsyncSaveProgress) => void;
   }) => {
     const saved = await editor.save(Boolean(opts.as), {
       skipOverwriteConfirm: opts.skipOverwriteConfirm,
       isAutoSave: opts.isAutoSave,
       exportPsdOnly: opts.exportPsdOnly,
+      saveProjectOnly: opts.saveProjectOnly,
       libraryRoot: dataRef.current?.root ?? null,
       onProgress: opts.onProgress,
     });
@@ -1097,6 +1100,8 @@ export default function App() {
         setMessage(
           saved.autoSavedFolderName
             ? `Cartaz salvo na pasta "${saved.autoSavedFolderName}".`
+            : opts.saveProjectOnly
+            ? 'Projeto salvo no computador (.skcartaz).'
             : 'Cartaz salvo no computador.'
         );
       }
@@ -1119,6 +1124,7 @@ export default function App() {
           as: isAutoSave ? false : req.as,
           skipOverwriteConfirm: isAutoSave ? true : req.skipOverwriteConfirm,
           isAutoSave,
+          saveProjectOnly: isAutoSave ? false : req.saveProjectOnly,
           onProgress,
         });
       },
@@ -1250,7 +1256,7 @@ export default function App() {
         return false;
       }
     }
-    saveRequestRef.current = { as, skipOverwriteConfirm };
+    saveRequestRef.current = { as, skipOverwriteConfirm, saveProjectOnly: false };
     try {
       const ok = await saver.flush('manual');
       const finalState = saver.getState();
@@ -1259,7 +1265,33 @@ export default function App() {
       }
       return ok;
     } finally {
-      saveRequestRef.current = { as: false, skipOverwriteConfirm: false };
+      saveRequestRef.current = { as: false, skipOverwriteConfirm: false, saveProjectOnly: false };
+    }
+  };
+
+  // Comando explícito "Salvar projeto": grava SOMENTE o documento .skcartaz,
+  // sem gerar/atualizar o PSD. É o único caminho que cria o arquivo do projeto.
+  const saveProject = async () => {
+    setError('');
+    const saver = asyncSaverRef.current;
+    if (!saver) {
+      try {
+        return await performSaveInternal({ as: false, skipOverwriteConfirm: false, isAutoSave: false, saveProjectOnly: true });
+      } catch (ex) {
+        setError(String(ex));
+        return false;
+      }
+    }
+    saveRequestRef.current = { as: false, skipOverwriteConfirm: false, saveProjectOnly: true };
+    try {
+      const ok = await saver.flush('manual');
+      const finalState = saver.getState();
+      if (!ok && finalState.phase === 'error' && finalState.error) {
+        setError(finalState.error);
+      }
+      return ok;
+    } finally {
+      saveRequestRef.current = { as: false, skipOverwriteConfirm: false, saveProjectOnly: false };
     }
   };
 
@@ -2302,7 +2334,7 @@ export default function App() {
               type="button"
               className="editor-btn primary sk-has-shortcut-tip"
               onClick={() => { void save(false, false); }}
-              title="Salvar cartaz sem travar o editor (Ctrl+S)"
+              title="Salvar o cartaz como PSD, sem travar o editor (Ctrl+S). Não cria nem atualiza o .skcartaz."
               data-shortcut-tip="Atalho: Ctrl+S"
             >
               {asyncSaveState.phase === 'saving' ? 'Salvando…' : 'Salvar'}
@@ -2311,10 +2343,18 @@ export default function App() {
               type="button"
               className="editor-btn subtle sk-has-shortcut-tip"
               onClick={() => { void save(true, false); }}
-              title="Salvar uma cópia com outro nome (Ctrl+Shift+S)"
+              title="Salvar uma cópia do PSD com outro nome (Ctrl+Shift+S)"
               data-shortcut-tip="Atalho: Ctrl+Shift+S"
             >
               Salvar Como
+            </button>
+            <button
+              type="button"
+              className="editor-btn subtle"
+              onClick={() => { void saveProject(); }}
+              title="Salvar somente o documento do projeto (.skcartaz), sem gerar nem atualizar o PSD"
+            >
+              Salvar projeto
             </button>
             <button
               type="button"
@@ -2381,7 +2421,7 @@ export default function App() {
             ) : (
               <label
                 className="sk-autosave-toggle"
-                title="Salva alterações automaticamente após uma breve pausa na edição (somente para cartazes já salvos)"
+                title="Guarda uma cópia de recuperação interna das alterações após uma breve pausa na edição (somente para cartazes já salvos). Não grava arquivos na pasta: o PSD só é gravado ao Salvar e o .skcartaz ao Salvar projeto. A cópia interna fica no histórico (botão Versões)."
               >
                 <input
                   type="checkbox"

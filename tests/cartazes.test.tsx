@@ -12,6 +12,7 @@ import './visualFidelity.test';
 import './validityFooter.test';
 import './psdColorDepth.test';
 import './boxPrice.test';
+import './saveFlow.test';
 import assert from 'node:assert/strict';
 import { createDocument, duplicate, serialize, deserialize } from '../src/features/cartazes/serialization';
 import { priceToCents, fileName, MAX_DOCUMENT_CHARS } from '../src/features/cartazes/validation';
