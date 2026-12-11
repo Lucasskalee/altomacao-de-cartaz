@@ -1916,3 +1916,368 @@ test('P27. Guarda F-03: campos de caixa com hasBoxPrice=false são ignorados pel
     prev = snap;
   }
 });
+
+// ============================================================================
+// P28–P40 — Homologação V4 (2026-12-10): F-03 (defesa do motor contra campos
+// residuais de caixa) e F-04 (paridade individual × lote).
+//
+// Correspondência com a numeração do Lucas no protocolo V4:
+//   Lucas P27 (oferta c/ residuais)      → P27 desta suíte (já existia)
+//   Lucas P28 (destaque c/ residuais)    → P28
+//   Lucas P29 (vencimento c/ residuais)  → P29
+//   Lucas P30 (alternância caixa/oferta) → P30
+//   Lucas P31 (5 ciclos contraditórios)  → P31
+//   Lucas P32 (individual × lote c/ res.)→ P32
+//   Lucas P33 (caixa legítimo funciona)  → P33
+//   Lucas P34 (retorno à caixa preserva) → P34
+//   Lucas P35 (Red Bull ind × lote)      → P35
+//   Lucas P36 (rotação + skew)           → P36
+//   Lucas P37 (escala não uniforme)      → P37
+//   Lucas P38 (troca de preço rotac.)    → P38
+//   Lucas P39 (exportações repetidas)    → P39
+//   Lucas P40 (todos os PSDs reais)      → P40
+// ============================================================================
+
+const RED_BULL_473_PSD = join(FIXTURE_DIR, 'ENERG_TICO_RED_BULL_TRADICIONAL_-_SABORES_473ML.psd');
+const GUARANA_ZERO_PSD = join(FIXTURE_DIR, 'REFRIGERANTE_GUARAN__ANTARCTICA_ZERO_350ML.psd');
+const H2OH_PSD = join(FIXTURE_DIR, 'REFRIGERANTE_H2OH_500ML.psd');
+const SUKITA_PSD = join(FIXTURE_DIR, 'REFRIGERANTE_SUKITA_SABORES_2L.psd');
+
+async function artworkFromPsdFile(path: string, name: string) {
+  const { analyzePsd, buildArtwork } = await import('../src/features/psd/importer');
+  const raw = readFileSync(path);
+  const buffer = raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength) as ArrayBuffer;
+  const analysis = await analyzePsd(buffer, name);
+  const artwork = buildArtwork(analysis, analysis.suggested, analysis.templateSuggested, analysis.boxSuggested);
+  return { analysis, artwork, buffer, bytes: new Uint8Array(raw) };
+}
+
+function findTextDeepOrNull(psd: Psd, text: string): Layer | null {
+  let found: Layer | null = null;
+  const walk = (nodes: Layer[] | undefined): void => {
+    if (!nodes || found) return;
+    for (const node of nodes) {
+      if ((node.text?.text ?? '') === text) { found = node; return; }
+      if (node.children) walk(node.children);
+      if (found) return;
+    }
+  };
+  walk(psd.children);
+  return found;
+}
+
+/**
+ * Job de lote no formato REAL do ScantechCreator (ScantechCreator.tsx):
+ * inclui titleLayerId/complementLayerId e a geometria do artwork (L-01).
+ * É este formato — e não um job reduzido — que define a paridade de
+ * produção entre lote e individual (achado F-04 da V4).
+ */
+async function exportBatchReal(
+  artwork: ImportedArtwork,
+  sourceBytes: Uint8Array,
+  whole: string,
+  fraction: string
+): Promise<{ res: any; bytes: Uint8Array }> {
+  let captured: Uint8Array | null = null;
+  const io: ScantechDirectExportIo = {
+    readSourcePsd: async () => bytesToAb(sourceBytes),
+    writeOutputPsd: async (_out, _src, bytes) => { captured = bytes; return { fileSize: bytes.length }; },
+  };
+  const part = (role: string) => artwork.priceParts.find(p => p.role === role);
+  const tPart = (role: string) => artwork.templateParts?.find(p => p.role === role);
+  const job = {
+    itemId: 'v4', f7: '12345', description: 'HOMOLOGACAO V4',
+    sourcePsdPath: 'C:/fake/v4-fonte.psd', outputPsdPath: 'C:/fake/v4-lote.psd',
+    wholeLayerId: part('whole')!.layerId, fractionLayerId: part('fraction')!.layerId,
+    decimalLayerId: part('decimal')?.layerId, fractionRuleLayerId: part('fractionRule')?.layerId,
+    validityLayerId: part('validity')?.layerId ?? null,
+    titleLayerId: tPart('title')?.layerId ?? null,
+    complementLayerId: tPart('complement')?.layerId ?? null,
+    wholeValue: whole, fractionValue: fraction, validityText: null,
+    rotateDeltaDeg: 0, skewDeltaDeg: 0, horizontalScale: 1, normalizedTransform: null,
+    allowSamePath: true,
+    layerAdjustments: extractLayerAdjustmentsFromArtwork(artwork),
+    artworkBounds: extractArtworkPartBounds(artwork),
+    artworkTransforms: extractArtworkPartTransforms(artwork),
+    artworkOriginalTexts: extractArtworkOriginalTexts(artwork),
+  } as unknown as ScantechExportJob;
+  const res = await executeScantechDirectExportJob(job, io);
+  assert.equal(res.ok, true, res.error ?? '');
+  assert.ok(captured, 'lote deve gravar os bytes do PSD');
+  return { res, bytes: captured! };
+}
+
+function withWholeAdjustment(artwork: ImportedArtwork, adjustment: Record<string, unknown>): ImportedArtwork {
+  return {
+    ...artwork,
+    priceParts: artwork.priceParts.map(p =>
+      p.role === 'whole' ? { ...p, adjustments: { ...(p.adjustments ?? {}), ...adjustment } as any } : p
+    ),
+  } as ImportedArtwork;
+}
+
+const RESIDUOS_CAIXA = { boxQuantity: 12, boxWhole: '107', boxFraction: '40' } as const;
+
+// ---- F-03: campos residuais de caixa com hasBoxPrice=false ------------------
+
+test('P28. Destaque com campos residuais de caixa = destaque limpo (F-03)', { skip: !HAS_FIXTURE }, async () => {
+  const { artwork, source } = fixtureArtworkAndSource();
+  const clean: AppPayloadOpts = { posterModel: 'destaque', whole: '8', fraction: '95', hasBoxPrice: false };
+  const dirty: AppPayloadOpts = { ...clean, ...RESIDUOS_CAIXA };
+  const ref = await exportFromArtwork(artwork, new Uint8Array(source), 'C:/fake/p28-limpo.psd', clean);
+  const got = await exportFromArtwork(artwork, new Uint8Array(source), 'C:/fake/p28-sujo.psd', dirty);
+  // Antes da guarda, boxWhole presente DESLIGAVA o layout de destaque
+  // (condição !boxWhole && !boxFraction) e ligava o bloco de caixa.
+  assertChainStable('P28 destaque limpo×sujo', readExported(ref), readExported(got), ['8', '95', ', ', '350G'], { '350G': 12 });
+});
+
+test('P29. Vencimento (rodapé) com campos residuais de caixa = vencimento limpo (F-03)', { skip: !HAS_GUARANA }, async () => {
+  const { artwork, buffer } = await artworkFromPsdFile(GUARANA_PSD, 'REFRIGERANTE_GUARAN__ANTARCTICA_LATA_350ML.psd');
+  const validityPart = artwork.priceParts.find(p => p.role === 'validity');
+  const base = appPayloadFromArtwork(artwork, buffer, 'C:/fake/p29.psd', {
+    posterModel: 'oferta', whole: '2', fraction: '99', hasBoxPrice: false,
+  }) as any;
+  base.validityText = 'OFERTA VÁLIDA ATÉ 13 / 12';
+  base.roles = { ...base.roles, validityLayerId: validityPart?.layerId };
+  const cleanRes = await exportDerivedPsdDirect({ ...base, outputPsdPath: 'C:/fake/p29-limpo.psd' });
+  assert.equal(cleanRes.ok, true, cleanRes.ok ? '' : cleanRes.error);
+  const dirtyRes = await exportDerivedPsdDirect({
+    ...base, outputPsdPath: 'C:/fake/p29-sujo.psd',
+    boxQuantity: RESIDUOS_CAIXA.boxQuantity, boxWhole: RESIDUOS_CAIXA.boxWhole, boxFraction: RESIDUOS_CAIXA.boxFraction,
+  });
+  assert.equal(dirtyRes.ok, true, dirtyRes.ok ? '' : dirtyRes.error);
+  const cleanPsd = readExported(cleanRes.bytes!);
+  const dirtyPsd = readExported(dirtyRes.bytes!);
+  // O rodapé de vencimento existe e é idêntico nos dois (o resíduo não pode
+  // suprimir nem deslocar o rodapé).
+  const footerClean = findTextDeepOrNull(cleanPsd, 'VENCIMENTO 13/12');
+  const footerDirty = findTextDeepOrNull(dirtyPsd, 'VENCIMENTO 13/12');
+  assert.ok(footerClean && footerDirty, 'P29: rodapé VENCIMENTO 13/12 presente nas duas exportações');
+  assertChainStable('P29 preço limpo×sujo', cleanPsd, dirtyPsd, ['2', '99']);
+});
+
+test('P30. Alternância repetida caixa → oferta (sujo) → caixa: geometria preservada (F-03)', { skip: !HAS_FIXTURE }, async () => {
+  const { artwork, source } = fixtureArtworkAndSource();
+  const e1 = await exportFixtureCaixa(source, artwork, 'C:/fake/p30-e1.psd');
+  const ofertaLimpa: AppPayloadOpts = { posterModel: 'oferta', whole: '8', fraction: '95', hasBoxPrice: false };
+  const ofertaSuja: AppPayloadOpts = { ...ofertaLimpa, ...RESIDUOS_CAIXA };
+  for (let round = 1; round <= 2; round++) {
+    const fonteAtual = round === 1 ? e1 : await exportFixtureCaixa(source, artwork, 'C:/fake/p30-base.psd');
+    const { artwork: artCaixa } = await reimportArtwork(fonteAtual, `p30-r${round}.psd`);
+    const refOferta = await exportFromArtwork(artCaixa, fonteAtual, `C:/fake/p30-r${round}-oferta-limpa.psd`, ofertaLimpa);
+    const gotOferta = await exportFromArtwork(artCaixa, fonteAtual, `C:/fake/p30-r${round}-oferta-suja.psd`, ofertaSuja);
+    assertChainStable(`P30 rodada ${round} oferta limpa×suja`, readExported(refOferta), readExported(gotOferta), ['8', '95', ', ', '350G'], { '350G': 12 });
+    // Volta à caixa a partir da oferta suja: a faixa renasce idêntica à E1.
+    const { artwork: artOferta } = await reimportArtwork(gotOferta, `p30-r${round}-oferta.psd`);
+    const volta = await exportFromArtwork(artOferta, gotOferta, `C:/fake/p30-r${round}-volta.psd`, {
+      posterModel: 'caixa', whole: '8', fraction: '95', hasBoxPrice: true, ...RESIDUOS_CAIXA,
+    });
+    assertChainStable(`P30 rodada ${round} volta à caixa × E1`, readExported(e1), readExported(volta), CHAIN_TEXT_LAYERS);
+  }
+});
+
+test('P31. Cinco ciclos alternando oferta/destaque com payload contraditório = cadeia limpa (F-03)', { skip: !HAS_FIXTURE }, async () => {
+  const { artwork, source } = fixtureArtworkAndSource();
+  const modes: Array<'oferta' | 'destaque'> = ['destaque', 'oferta', 'destaque', 'oferta', 'destaque'];
+  let cleanBytes: Uint8Array | null = null;
+  let dirtyBytes: Uint8Array | null = null;
+  let cleanArt = artwork;
+  let dirtyArt = artwork;
+  let cleanSrc = new Uint8Array(source);
+  let dirtySrc = new Uint8Array(source);
+  for (let i = 0; i < modes.length; i++) {
+    const mode = modes[i];
+    const cleanOpts: AppPayloadOpts = { posterModel: mode, whole: '8', fraction: '95', hasBoxPrice: false };
+    const dirtyOpts: AppPayloadOpts = { ...cleanOpts, ...RESIDUOS_CAIXA };
+    cleanBytes = await exportFromArtwork(cleanArt, cleanSrc, `C:/fake/p31-limpo-${i}.psd`, cleanOpts);
+    dirtyBytes = await exportFromArtwork(dirtyArt, dirtySrc, `C:/fake/p31-sujo-${i}.psd`, dirtyOpts);
+    assertChainStable(`P31 ciclo ${i + 1} (${mode}) limpo×sujo`, readExported(cleanBytes), readExported(dirtyBytes), ['8', '95', ', ', '350G'], { '350G': 12 });
+    if (i < modes.length - 1) {
+      cleanArt = (await reimportArtwork(cleanBytes, `p31-limpo-${i}.psd`)).artwork;
+      dirtyArt = (await reimportArtwork(dirtyBytes, `p31-sujo-${i}.psd`)).artwork;
+      cleanSrc = cleanBytes;
+      dirtySrc = dirtyBytes;
+    }
+  }
+});
+
+test('P32. Individual sujo × individual limpo × lote após reimportação (F-03)', { skip: !HAS_FIXTURE }, async () => {
+  const { artwork, source } = fixtureArtworkAndSource();
+  const e1 = await exportFixtureCaixa(source, artwork, 'C:/fake/p32-e1.psd');
+  const { artwork: reArtwork } = await reimportArtwork(e1, 'p32-e1.psd');
+  const cleanOpts: AppPayloadOpts = { posterModel: 'oferta', whole: '8', fraction: '95', hasBoxPrice: false };
+  const dirtyOpts: AppPayloadOpts = { ...cleanOpts, ...RESIDUOS_CAIXA };
+  const cleanRes = await exportDerivedPsdDirect(appPayloadFromArtwork(reArtwork, bytesToAb(e1), 'C:/fake/p32-limpo.psd', cleanOpts) as any);
+  assert.equal(cleanRes.ok, true, cleanRes.ok ? '' : cleanRes.error);
+  const dirtyRes = await exportDerivedPsdDirect(appPayloadFromArtwork(reArtwork, bytesToAb(e1), 'C:/fake/p32-sujo.psd', dirtyOpts) as any);
+  assert.equal(dirtyRes.ok, true, dirtyRes.ok ? '' : dirtyRes.error);
+  assertChainStable('P32 individual limpo×sujo', readExported(cleanRes.bytes!), readExported(dirtyRes.bytes!), ['8', '95', ', ', '350G'], { '350G': 12 });
+  assert.deepEqual([...(dirtyRes.warnings ?? [])].sort(), [...(cleanRes.warnings ?? [])].sort(), 'P32: avisos do individual sujo = limpo');
+
+  const lote = await exportBatchReal(reArtwork, e1, '8', '95');
+  const cleanPsd = readExported(cleanRes.bytes!);
+  const lotePsd = readExported(lote.bytes);
+  for (const name of ['8', '95']) {
+    assertTransformClose(`P32 lote × individual "${name}"`, findLayerDeep(cleanPsd, name).text!.transform!, findLayerDeep(lotePsd, name).text!.transform!);
+  }
+  assert.deepEqual([...(lote.res.warnings ?? [])].sort(), [...(cleanRes.warnings ?? [])].sort(), 'P32: avisos do lote = individual');
+});
+
+test('P33. Modo caixa legítimo continua funcionando após a guarda (F-03)', { skip: !HAS_FIXTURE }, async () => {
+  const { artwork, source } = fixtureArtworkAndSource();
+  const caixa = await exportFixtureCaixa(source, artwork, 'C:/fake/p33-caixa.psd');
+  const caixaPsd = readExported(caixa);
+  for (const texto of ['107', '40', 'CAIXA COM ', '12 UND. ']) {
+    assert.ok(findTextDeepOrNull(caixaPsd, texto), `P33: faixa da caixa contém "${texto}"`);
+  }
+  const oferta = await exportFromArtwork(artwork, new Uint8Array(source), 'C:/fake/p33-oferta.psd', {
+    posterModel: 'oferta', whole: '8', fraction: '95', hasBoxPrice: false,
+  });
+  const ofertaPsd = readExported(oferta);
+  assert.equal(findTextDeepOrNull(ofertaPsd, 'CAIXA COM '), null, 'P33: oferta NÃO tem faixa de caixa');
+  assert.equal(findTextDeepOrNull(ofertaPsd, '12 UND. '), null, 'P33: oferta NÃO tem quantidade da caixa');
+});
+
+test('P34. Retorno ao modo caixa preserva as configurações do usuário (F-03)', { skip: !HAS_FIXTURE }, async () => {
+  const { switchPosterModel } = await import('../src/features/psd/templateService');
+  const { resolveEffectiveBoxPriceCents } = await import('../src/features/cartazes/boxPrice');
+  const docOriginal = deserialize(readFileSync(FIXTURE_SKCARTAZ, 'utf8'));
+  const prod0: any = docOriginal.product;
+  assert.equal(prod0.hasBoxPrice, true, 'P34: fixture começa em caixa');
+  const docOferta: any = await switchPosterModel(docOriginal, 'oferta');
+  assert.equal(docOferta.product.hasBoxPrice, false, 'P34: oferta desliga a caixa');
+  assert.equal(docOferta.product.boxPriceCents, prod0.boxPriceCents, 'P34: boxPriceCents NÃO é destruído ao sair da caixa');
+  assert.equal(docOferta.product.boxQuantity, prod0.boxQuantity, 'P34: boxQuantity preservada');
+  const reaberto: any = deserialize(serialize(docOferta));
+  const docVolta: any = await switchPosterModel(reaberto, 'caixa');
+  assert.equal(docVolta.product.hasBoxPrice, true, 'P34: retorno reativa a caixa');
+  assert.equal(docVolta.product.boxQuantity, prod0.boxQuantity, 'P34: quantidade restaurada');
+  assert.equal(
+    resolveEffectiveBoxPriceCents(docVolta.product),
+    resolveEffectiveBoxPriceCents(prod0),
+    'P34: preço efetivo da caixa idêntico ao original após ida e volta'
+  );
+  // E a exportação da volta reproduz a faixa original.
+  const { artwork, source } = fixtureArtworkAndSource();
+  const volta = await exportFromArtwork(docVolta.layout.artwork as ImportedArtwork, new Uint8Array(source), 'C:/fake/p34-volta.psd', {
+    posterModel: 'caixa', whole: '8', fraction: '95', hasBoxPrice: true,
+    boxQuantity: docVolta.product.boxQuantity,
+    boxWhole: String(Math.floor(resolveEffectiveBoxPriceCents(docVolta.product)! / 100)),
+    boxFraction: String(resolveEffectiveBoxPriceCents(docVolta.product)! % 100).padStart(2, '0'),
+  });
+  const original = await exportFixtureCaixa(source, artwork, 'C:/fake/p34-original.psd');
+  assertChainStable('P34 volta à caixa × exportação original', readExported(original), readExported(volta), CHAIN_TEXT_LAYERS);
+});
+
+// ---- F-04: paridade individual × lote (job no formato real) -----------------
+
+test('P35. Red Bull 250: individual × lote idênticos com o job real (F-04)', { skip: !HAS_RED_BULL }, async () => {
+  const { artwork, bytes } = await artworkFromPsdFile(RED_BULL_250_PSD, 'ENERG_TICO_RED_BULL_TRADICIONAL_-_SABORES_250ML.psd');
+  // Fonte original da loja.
+  const indRes = await exportDerivedPsdDirect(appPayloadFromArtwork(artwork, bytesToAb(bytes), 'C:/fake/p35-ind.psd', {
+    posterModel: 'oferta', whole: '11', fraction: '99', hasBoxPrice: false,
+  }) as any);
+  assert.equal(indRes.ok, true, indRes.ok ? '' : indRes.error);
+  const lote = await exportBatchReal(artwork, bytes, '11', '99');
+  assertChainStable('P35 fonte original', readExported(indRes.bytes!), readExported(lote.bytes), ['11', '99']);
+  assert.deepEqual([...(lote.res.warnings ?? [])].sort(), [...(indRes.warnings ?? [])].sort(), 'P35: avisos iguais (fonte original)');
+  // Fonte = E1 (PSD já exportado uma vez — o cenário exato da medição da V3).
+  const { artwork: artE1 } = await reimportArtwork(indRes.bytes!, 'p35-e1.psd');
+  const ind2Res = await exportDerivedPsdDirect(appPayloadFromArtwork(artE1, bytesToAb(indRes.bytes!), 'C:/fake/p35-ind2.psd', {
+    posterModel: 'oferta', whole: '11', fraction: '99', hasBoxPrice: false,
+  }) as any);
+  assert.equal(ind2Res.ok, true, ind2Res.ok ? '' : ind2Res.error);
+  const lote2 = await exportBatchReal(artE1, indRes.bytes!, '11', '99');
+  assertChainStable('P35 fonte E1', readExported(ind2Res.bytes!), readExported(lote2.bytes), ['11', '99']);
+  assert.deepEqual([...(lote2.res.warnings ?? [])].sort(), [...(ind2Res.warnings ?? [])].sort(), 'P35: avisos iguais (fonte E1)');
+});
+
+test('P36. Inteiro com rotação manual sobre rotação/skew nativos: paridade ind × lote (F-04)', { skip: !HAS_RED_BULL }, async () => {
+  const { artwork, bytes } = await artworkFromPsdFile(RED_BULL_250_PSD, 'ENERG_TICO_RED_BULL_TRADICIONAL_-_SABORES_250ML.psd');
+  const ajustado = withWholeAdjustment(artwork, { rotation: 20 });
+  const indRes = await exportDerivedPsdDirect(appPayloadFromArtwork(ajustado, bytesToAb(bytes), 'C:/fake/p36-ind.psd', {
+    posterModel: 'oferta', whole: '11', fraction: '99', hasBoxPrice: false,
+  }) as any);
+  assert.equal(indRes.ok, true, indRes.ok ? '' : indRes.error);
+  const lote = await exportBatchReal(ajustado, bytes, '11', '99');
+  assertChainStable('P36 rotação+skew', readExported(indRes.bytes!), readExported(lote.bytes), ['11', '99']);
+});
+
+test('P37. Inteiro com escala não uniforme (scaleX 1,25 / scaleY 0,8): paridade ind × lote (F-04)', { skip: !HAS_RED_BULL }, async () => {
+  const { artwork, bytes } = await artworkFromPsdFile(RED_BULL_250_PSD, 'ENERG_TICO_RED_BULL_TRADICIONAL_-_SABORES_250ML.psd');
+  const ajustado = withWholeAdjustment(artwork, { scaleX: 1.25, scaleY: 0.8 });
+  const indRes = await exportDerivedPsdDirect(appPayloadFromArtwork(ajustado, bytesToAb(bytes), 'C:/fake/p37-ind.psd', {
+    posterModel: 'oferta', whole: '11', fraction: '99', hasBoxPrice: false,
+  }) as any);
+  assert.equal(indRes.ok, true, indRes.ok ? '' : indRes.error);
+  const lote = await exportBatchReal(ajustado, bytes, '11', '99');
+  assertChainStable('P37 escala não uniforme', readExported(indRes.bytes!), readExported(lote.bytes), ['11', '99']);
+});
+
+test('P38. Troca de preço em template rotacionado (11,99 → 9,90): paridade ind × lote (F-04)', { skip: !HAS_RED_BULL }, async () => {
+  const { artwork, bytes } = await artworkFromPsdFile(RED_BULL_250_PSD, 'ENERG_TICO_RED_BULL_TRADICIONAL_-_SABORES_250ML.psd');
+  const indRes = await exportDerivedPsdDirect(appPayloadFromArtwork(artwork, bytesToAb(bytes), 'C:/fake/p38-ind.psd', {
+    posterModel: 'oferta', whole: '9', fraction: '90', hasBoxPrice: false,
+  }) as any);
+  assert.equal(indRes.ok, true, indRes.ok ? '' : indRes.error);
+  const lote = await exportBatchReal(artwork, bytes, '9', '90');
+  // Os NOMES das camadas não mudam com o texto ('11'/'99' exibem '9'/'90').
+  assertChainStable('P38 troca de preço', readExported(indRes.bytes!), readExported(lote.bytes), ['11', '99']);
+  assert.equal((findLayerDeep(readExported(lote.bytes), '11').text?.text ?? '').trim(), '9', 'P38: lote aplicou o novo inteiro');
+});
+
+test('P39. Exportações repetidas do mesmo PSD: determinismo nos dois fluxos (F-04)', { skip: !HAS_RED_BULL }, async () => {
+  const { artwork, bytes } = await artworkFromPsdFile(RED_BULL_250_PSD, 'ENERG_TICO_RED_BULL_TRADICIONAL_-_SABORES_250ML.psd');
+  const inds: Psd[] = [];
+  for (let i = 0; i < 3; i++) {
+    const r = await exportDerivedPsdDirect(appPayloadFromArtwork(artwork, bytesToAb(bytes), `C:/fake/p39-ind-${i}.psd`, {
+      posterModel: 'oferta', whole: '11', fraction: '99', hasBoxPrice: false,
+    }) as any);
+    assert.equal(r.ok, true, r.ok ? '' : r.error);
+    inds.push(readExported(r.bytes!));
+  }
+  const lotes: Psd[] = [];
+  for (let i = 0; i < 3; i++) {
+    const l = await exportBatchReal(artwork, bytes, '11', '99');
+    lotes.push(readExported(l.bytes));
+  }
+  assertChainStable('P39 individual 1×2', inds[0], inds[1], ['11', '99']);
+  assertChainStable('P39 individual 1×3', inds[0], inds[2], ['11', '99']);
+  assertChainStable('P39 lote 1×2', lotes[0], lotes[1], ['11', '99']);
+  assertChainStable('P39 lote 1×3', lotes[0], lotes[2], ['11', '99']);
+  assertChainStable('P39 individual × lote', inds[0], lotes[0], ['11', '99']);
+});
+
+test('P40. Todos os PSDs reais da loja: tinta e transforms ind × lote (F-04)', async () => {
+  const arquivos: Array<{ nome: string; caminho: string }> = [
+    { nome: 'achocolatado_em_p__3_cora__es_LATA_350g.psd', caminho: FIXTURE_PSD },
+    { nome: 'ENERG_TICO_RED_BULL_TRADICIONAL_-_SABORES_250ML.psd', caminho: RED_BULL_250_PSD },
+    { nome: 'ENERG_TICO_RED_BULL_TRADICIONAL_-_SABORES_473ML.psd', caminho: RED_BULL_473_PSD },
+    { nome: 'REFRIGERANTE_GUARAN__ANTARCTICA_LATA_350ML.psd', caminho: GUARANA_PSD },
+    { nome: 'REFRIGERANTE_GUARAN__ANTARCTICA_ZERO_350ML.psd', caminho: GUARANA_ZERO_PSD },
+    { nome: 'REFRIGERANTE_H2OH_500ML.psd', caminho: H2OH_PSD },
+    { nome: 'REFRIGERANTE_SUKITA_SABORES_2L.psd', caminho: SUKITA_PSD },
+  ];
+  let aplicados = 0;
+  for (const arq of arquivos) {
+    if (!existsSync(arq.caminho)) { console.log(`[P40] ausente: ${arq.nome}`); continue; }
+    const { analysis, artwork, bytes } = await artworkFromPsdFile(arq.caminho, arq.nome);
+    const wholePart = artwork.priceParts.find(p => p.role === 'whole');
+    const fractionPart = artwork.priceParts.find(p => p.role === 'fraction');
+    if (!wholePart || !fractionPart) { console.log(`[P40] sem partes de preço mapeadas: ${arq.nome}`); continue; }
+    const wholeText = String(wholePart.originalText ?? '').replace(/\D/g, '');
+    const fractionText = String(fractionPart.originalText ?? '').replace(/\D/g, '');
+    const wholeName = analysis.runtime.get(analysis.suggested.whole!)?.name ?? wholeText;
+    const fractionName = analysis.runtime.get(analysis.suggested.fraction!)?.name ?? fractionText;
+    const indRes = await exportDerivedPsdDirect(appPayloadFromArtwork(artwork, bytesToAb(bytes), `C:/fake/p40-ind.psd`, {
+      posterModel: 'oferta', whole: wholeText, fraction: fractionText, hasBoxPrice: false,
+    }) as any);
+    assert.equal(indRes.ok, true, `${arq.nome}: ${indRes.ok ? '' : indRes.error}`);
+    const lote = await exportBatchReal(artwork, bytes, wholeText, fractionText);
+    assertChainStable(`P40 ${arq.nome}`, readExported(indRes.bytes!), readExported(lote.bytes), [wholeName, fractionName]);
+    assert.deepEqual([...(lote.res.warnings ?? [])].sort(), [...(indRes.warnings ?? [])].sort(), `P40 ${arq.nome}: avisos iguais`);
+    console.log(`[P40] OK: ${arq.nome} (inteiro "${wholeText}", fração "${fractionText}")`);
+    aplicados++;
+  }
+  assert.ok(aplicados >= 5, `P40: ao menos 5 PSDs reais exercitados (obtidos ${aplicados})`);
+});
