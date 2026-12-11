@@ -12,22 +12,27 @@ import { readPsdByPath } from '../psd/service';
 import { colorHex } from '../psd/importer';
 import { computeTextLayoutAdjustment } from '../psd/textAdjustment';
 import {
+  buildDynamicBoxParts,
   isVirtualBoxLayerId,
   isVirtualLayerId,
   normalizeValidityTransform,
   resolveFontFamily,
   resolveFontWeight,
   VIRTUAL_BOX_LAYER_IDS,
+  type EditablePartsBoxContext,
 } from '../../components/editor/importedRenderer';
 import { OFFICIAL_BOX_LAYERS, BOX_TEMPLATE_CANVAS, OFFICIAL_UN_LAYER_META, OFFICIAL_UN_LAYER_DEFLATED_BASE64 } from './boxModelTemplate';
 import {
   boxWholeHorizontalCompression,
   computeBoxWholeFit,
+  computeCaixaGroupLayout,
+  computeDestaqueGroupLayout,
   computeSafePriceFactor,
   computeUpperObstacleBottom,
   computeWholePriceLimits,
   computeWholeWidthFit,
   estimateZulliaWidth,
+  type GroupPriceLayout,
   type WholePriceObstacle,
 } from './priceLayout';
 import {
@@ -60,6 +65,40 @@ export function ensureCanvasInitialized(): void {
     makeImageData as any
   );
   canvasReady = true;
+}
+
+/**
+ * Contexto de medição para a geometria dinâmica da faixa da caixa
+ * (buildDynamicBoxParts): usa o canvas real quando disponível — a MESMA
+ * medição da prévia. No canvas simulado dos testes (measureText devolve
+ * len×10), devolve um contexto determinístico por razão de caractere,
+ * igual ao fallback interno de measureBoxTextWidth, para a geometria não
+ * depender de larguras fictícias.
+ */
+function resolveBoxMeasureContext(): any {
+  const scratch = createLayerCanvas(10, 10);
+  const ctx = scratch?.getContext?.('2d');
+  if (!ctx || typeof ctx.measureText !== 'function') return null;
+  try {
+    ctx.font = '50px "Zullia", sans-serif';
+    const probe = ctx.measureText('0000').width;
+    if (probe === 4 * 10) {
+      const fake: any = {
+        font: '',
+        measureText: (t: string) => {
+          const m = /(\d+(?:\.\d+)?)px/.exec(String(fake.font ?? ''));
+          const fs = m ? parseFloat(m[1]) : 50;
+          return { width: Math.max(fs * 0.5, t.length * fs * 0.54) };
+        },
+        save: () => undefined,
+        restore: () => undefined,
+      };
+      return fake;
+    }
+  } catch {
+    // medição indisponível: usa o contexto real abaixo
+  }
+  return ctx;
 }
 
 export function resolveLayerByPath(
@@ -178,7 +217,21 @@ export function computeAdjustedWholeTransform(
   canvasWidth = 1179,
   extraObstacleLayers?: Array<Layer | null | undefined>,
   safeFactor = 1,
-  originalTextOverride?: string
+  originalTextOverride?: string,
+  // Geometria do ARTWORK (.skcartaz): quando informada, o fit nasce do
+  // transform ORIGINAL do inteiro e os limites vêm dos bounds/transforms
+  // originais — nunca do estado assado do PSD-fonte. Sem isto, salvar a
+  // partir de um PSD já exportado recalculava o fit sobre o resultado do
+  // fit anterior e o ajuste manual era reaplicado por cima (rotação de
+  // 180° desfeita, inteiro 1,66× mais largo, 71% do glifo fora da página
+  // no Achocolatado real — diagnóstico 2026-12-09).
+  geometryOverride?: {
+    baseTransform?: readonly number[] | null;
+    wholeLeft?: number;
+    wholeRight?: number;
+    /** Transforms originais dos obstáculos, na ordem [fração, ...extras]. */
+    obstacleTransforms?: ReadonlyArray<readonly number[] | null | undefined>;
+  } | null
 ): {
   transform: [number, number, number, number, number, number];
   horizontalScale: number;
@@ -186,13 +239,30 @@ export function computeAdjustedWholeTransform(
   if (!wholeLayer.text?.transform || wholeLayer.text.transform.length !== 6) {
     return null;
   }
-  const [a, bm, c, d, e, f] = wholeLayer.text.transform;
+  const baseTransform =
+    geometryOverride?.baseTransform && geometryOverride.baseTransform.length === 6
+      ? geometryOverride.baseTransform
+      : wholeLayer.text.transform;
+  const [a, bm, c, d, e, f] = baseTransform;
   // O lote troca o texto da camada ANTES de chamar esta função; sem o
   // override, o "texto original" lido seria o texto NOVO e o deltaU de
   // recentralização sairia de outra âncora (prévia/individual usam o texto
   // original do PSD). Quem já chamou com o texto original não muda nada.
   const origText = (originalTextOverride ?? wholeLayer.text.text ?? '0').trim() || '0';
   const value = newWhole.trim();
+
+  // Espelho da prévia (drawPart, ramo do inteiro): texto INALTERADO é
+  // desenhado com o transform original puro, SEM fit de largura — o fit
+  // só existe para acomodar dígitos novos. Sem esta guarda, a exportação
+  // comprimia e recentralizava preços que não mudaram (no Achocolatado
+  // real: hScale 0,948 aplicado pela exportação × 1,0 na prévia para o
+  // mesmo "8", quebrando o espelho prévia×PSD em ~40px).
+  if (value === origText) {
+    return {
+      transform: [a, bm, c, d, e, f] as [number, number, number, number, number, number],
+      horizontalScale: 1,
+    };
+  }
   const fontSize = typeof wholeLayer.text.style?.fontSize === 'number' && wholeLayer.text.style.fontSize > 0
     ? wholeLayer.text.style.fontSize
     : 50;
@@ -224,8 +294,14 @@ export function computeAdjustedWholeTransform(
   // matriz transform, nunca do layer.left inflado por padding de bitmap.
   // Antes a exportação usava max(34% do canvas, vão), o que deixava passar
   // texto largo sem comprimir — a prévia comprimia.
-  const toObstacle = (layer?: Layer | null): WholePriceObstacle | null => {
+  const obstacleLayers: Array<Layer | null | undefined> = [
+    fractionLayer,
+    ...(extraObstacleLayers ?? []),
+  ];
+  const toObstacle = (layer?: Layer | null, obstacleIndex = -1): WholePriceObstacle | null => {
     if (!layer?.text) return null;
+    const overrideTransform =
+      obstacleIndex >= 0 ? geometryOverride?.obstacleTransforms?.[obstacleIndex] : undefined;
     return {
       text: (layer.text.text || '99').trim() || '99',
       fontSize:
@@ -233,18 +309,30 @@ export function computeAdjustedWholeTransform(
           ? layer.text.style.fontSize
           : 50,
       transform:
-        layer.text.transform && layer.text.transform.length === 6
-          ? (layer.text.transform as [number, number, number, number, number, number])
-          : null,
+        overrideTransform && overrideTransform.length === 6
+          ? (overrideTransform as [number, number, number, number, number, number])
+          : layer.text.transform && layer.text.transform.length === 6
+            ? (layer.text.transform as [number, number, number, number, number, number])
+            : null,
       boundsLeft: typeof layer.left === 'number' ? layer.left : canvasWidth * 0.52,
     };
   };
   const { availableWidth } = computeWholePriceLimits({
-    wholeLeft: typeof wholeLayer.left === 'number' ? wholeLayer.left : 0,
-    wholeRight: typeof wholeLayer.right === 'number' ? wholeLayer.right : canvasWidth,
-    obstacles: [toObstacle(fractionLayer), ...(extraObstacleLayers ?? []).map(toObstacle)].filter(
-      (o): o is WholePriceObstacle => o !== null
-    ),
+    wholeLeft:
+      typeof geometryOverride?.wholeLeft === 'number'
+        ? geometryOverride.wholeLeft
+        : typeof wholeLayer.left === 'number'
+          ? wholeLayer.left
+          : 0,
+    wholeRight:
+      typeof geometryOverride?.wholeRight === 'number'
+        ? geometryOverride.wholeRight
+        : typeof wholeLayer.right === 'number'
+          ? wholeLayer.right
+          : canvasWidth,
+    obstacles: obstacleLayers
+      .map((layer, idx) => toObstacle(layer, idx))
+      .filter((o): o is WholePriceObstacle => o !== null),
   });
 
   // Composição ÚNICA com a prévia (priceLayout.computeWholeWidthFit):
@@ -1352,6 +1440,10 @@ export async function executeScantechDirectExportJob(
   // Mesmos argumentos da exportação individual: obstáculos laterais
   // (centavos + vírgula + traço), fator da trava na medição do fit e texto
   // original do PSD como âncora do deltaU.
+  // Fit a partir da geometria ORIGINAL do artwork (specs do job), como na
+  // exportação individual — sem isto o lote recalculava sobre o estado
+  // assado do PSD-fonte e divergia a cada salvamento (Etapa 1, 2026-12-09).
+  const batchWholeSpec = job.wholeLayerId ? job.layerAdjustments?.[job.wholeLayerId] : undefined;
   const adjJob = computeAdjustedWholeTransform(
     wholeLayer,
     job.wholeValue,
@@ -1359,7 +1451,21 @@ export async function executeScantechDirectExportJob(
     psd.width,
     [batchDecimalLayer, batchFractionRuleLayer],
     batchWholeSafeFactor,
-    batchOriginalWholeText
+    batchOriginalWholeText,
+    batchWholeSpec?.origTransform
+      ? {
+          baseTransform: batchWholeSpec.origTransform,
+          wholeLeft: batchWholeSpec.origBounds?.left,
+          wholeRight: batchWholeSpec.origBounds?.right,
+          obstacleTransforms: [
+            job.fractionLayerId ? job.layerAdjustments?.[job.fractionLayerId]?.origTransform : undefined,
+            job.decimalLayerId ? job.layerAdjustments?.[job.decimalLayerId]?.origTransform : undefined,
+            job.fractionRuleLayerId
+              ? job.layerAdjustments?.[job.fractionRuleLayerId]?.origTransform
+              : undefined,
+          ],
+        }
+      : null
   );
   if (adjJob) {
     wholeLayer.text.transform = adjJob.transform;
@@ -1413,7 +1519,14 @@ export async function executeScantechDirectExportJob(
             origTransform: [...layer.text.transform] as [number, number, number, number, number, number],
           }
         : spec;
-    return applyPartAdjustmentToPsdLayer(layer, effectiveSpec, isAutoAdjustedWhole);
+    // Mesma reposição da exportação individual (exceto a camada de
+    // validade, cuja harmonização de rodapé não muda nesta correção).
+    return applyPartAdjustmentToPsdLayer(
+      layer,
+      effectiveSpec,
+      isAutoAdjustedWhole,
+      !rebaseToCurrent && layerId !== job.validityLayerId
+    );
   };
   // O inteiro segue a regra do individual: se houve auto-ajuste (transform
   // normalizado ou fit), o manual é rebaseado para o transform corrente.
@@ -1470,7 +1583,7 @@ export async function executeScantechDirectExportJob(
     const layer = resolveLayerByPath(psd, layerId);
     if (!layer) continue;
     appliedBatchAdjustmentIds.add(layerId);
-    const changed = applyPartAdjustmentToPsdLayer(layer, spec, false);
+    const changed = applyPartAdjustmentToPsdLayer(layer, spec, false, true);
     if (changed && layer.text) {
       renderTextLayerToBitmap(layer, layer.text.text || '', psd.width, psd.height);
     }
@@ -1490,6 +1603,17 @@ export async function executeScantechDirectExportJob(
   } else {
     delete psd.canvas;
     delete psd.imageData;
+  }
+
+  // Rede de segurança (Etapa 5): mede o AABB final das camadas de preço e
+  // AVISA se algum glifo sair da página — sem bloquear e sem mover nada.
+  const exportWarnings = collectOffPagePriceWarnings(psd, [
+    { layer: wholeLayer, label: 'inteiro do preço' },
+    { layer: fractionLayer, label: 'centavos do preço' },
+    { layer: batchDecimalLayer, label: 'vírgula do preço' },
+  ]);
+  for (const warning of exportWarnings) {
+    console.warn(`[Skalee Cartaz] ${warning}`);
   }
 
   let outBytes: ArrayBuffer;
@@ -1545,7 +1669,7 @@ export async function executeScantechDirectExportJob(
     ok: true,
     outputPsdPath: job.outputPsdPath,
     error: null,
-    warnings: [],
+    warnings: exportWarnings,
     wholeApplied: job.wholeValue.trim(),
     fractionApplied: job.fractionValue.trim(),
     validityApplied: validityApplied || null,
@@ -1689,6 +1813,70 @@ export function extractLayerAdjustmentsFromArtwork(
           ? ([...part.transform] as [number, number, number, number, number, number])
           : undefined,
     };
+  }
+  return result;
+}
+
+export type ArtworkPartBounds = { left: number; top: number; right: number; bottom: number };
+
+/**
+ * Transforms ORIGINAIS (TySh) das partes no artwork, por layerId — a base
+ * do fit do inteiro e dos obstáculos na exportação (ver
+ * extractArtworkPartBounds). Separado dos specs de ajuste porque o fit
+ * precisa da geometria mesmo quando a parte NÃO tem ajuste manual.
+ */
+export function extractArtworkPartTransforms(
+  artwork?: ImportedArtwork | null
+): Record<string, [number, number, number, number, number, number]> {
+  const result: Record<string, [number, number, number, number, number, number]> = {};
+  if (!artwork) return result;
+  const allParts = [
+    ...(artwork.priceParts ?? []),
+    ...(artwork.templateParts ?? []),
+    ...(artwork.boxParts ?? []),
+    ...(artwork.extraParts ?? []),
+  ];
+  for (const part of allParts) {
+    if (!part?.layerId) continue;
+    if (Array.isArray(part.transform) && part.transform.length === 6) {
+      result[part.layerId] = [...part.transform] as [number, number, number, number, number, number];
+    }
+  }
+  return result;
+}
+
+/**
+ * Bounds de TODAS as partes no ARTWORK (.skcartaz), indexados por layerId —
+ * a geometria de referência dos layouts de grupo (caixa/destaque) na
+ * exportação. Sem isto, a exportação recalculava o layout a partir dos
+ * bounds pós-render do PSD-fonte, que mudam a cada salvamento (o app
+ * reaponta a fonte para o PSD já exportado): o espelho prévia×PSD quebrava
+ * e salvar duas vezes deslocava o preço de novo (correção 2026-12-09).
+ */
+export function extractArtworkPartBounds(
+  artwork?: ImportedArtwork | null
+): Record<string, ArtworkPartBounds> {
+  const result: Record<string, ArtworkPartBounds> = {};
+  if (!artwork) return result;
+  const allParts = [
+    ...(artwork.priceParts ?? []),
+    ...(artwork.templateParts ?? []),
+    ...(artwork.boxParts ?? []),
+    ...(artwork.extraParts ?? []),
+  ];
+  for (const part of allParts) {
+    if (!part?.layerId || !part.bounds) continue;
+    const { left, top, right, bottom } = part.bounds;
+    if (
+      typeof left === 'number' &&
+      typeof top === 'number' &&
+      typeof right === 'number' &&
+      typeof bottom === 'number' &&
+      right > left &&
+      bottom > top
+    ) {
+      result[part.layerId] = { left, top, right, bottom };
+    }
   }
   return result;
 }
@@ -2019,11 +2207,72 @@ export function applyTemplateTextLayoutToPsdLayer(
  * and property overrides (customText, customColor, hidden) to a Photoshop layer
  * (text transform, fontSize fallback, fill color, bounds, and vectorMask knots) idempotently.
  */
+/**
+ * Sincroniza os bounds gravados da camada com os nós da máscara vetorial
+ * (a geometria real das camadas de forma). Promovida a nível de módulo em
+ * 2026-12-09: applyPartAdjustmentToPsdLayer também precisa dela (P9).
+ */
+function updateBoundsFromVectorMask(layer: Layer): void {
+  const paths = layer.vectorMask?.paths;
+  if (!paths || paths.length === 0) return;
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const path of paths) {
+    for (const knot of path.knots ?? []) {
+      const pts = knot.points;
+      if (!Array.isArray(pts)) continue;
+      for (let i = 0; i < pts.length; i += 2) {
+        const px = pts[i];
+        const py = pts[i + 1];
+        if (Number.isFinite(px) && Number.isFinite(py)) {
+          if (px < minX) minX = px;
+          if (px > maxX) maxX = px;
+          if (py < minY) minY = py;
+          if (py > maxY) maxY = py;
+        }
+      }
+    }
+  }
+  if (Number.isFinite(minX) && maxX > minX && maxY > minY) {
+    layer.left = Math.round(minX);
+    layer.right = Math.round(maxX);
+    layer.top = Math.round(minY);
+    layer.bottom = Math.round(maxY);
+    if (layer.mask) {
+      layer.mask.left = layer.left;
+      layer.mask.right = layer.right;
+      layer.mask.top = layer.top;
+      layer.mask.bottom = layer.bottom;
+    }
+  }
+}
+
 export function applyPartAdjustmentToPsdLayer(
   layer: Layer,
   adj: PsdLayerAdjustmentSpec,
-  isAutoAdjustedWhole = false
+  isAutoAdjustedWhole = false,
+  // Quando true e o spec traz o transform de referência (origTransform), a
+  // camada é REPOSTA nesse transform antes de compor o ajuste manual.
+  // É o que torna a composição idempotente e idêntica à prévia numa
+  // re-exportação: sem a reposição, o ajuste compunha sobre o resultado
+  // assado da exportação anterior e a geometria derivava a cada
+  // salvamento (fração do Achocolatado subia ~4px por exportação).
+  // Correção 2026-12-09 (Etapas 1/2, P9/P10).
+  resetToOrigTransform = false
 ): boolean {
+  // Camadas de forma (régua do preço, divisória): os bounds gravados podem
+  // estar defasados (o ag-psd os deriva do canvas/bitmap), enquanto a
+  // geometria real vive nos nós da máscara vetorial. Sincronizar ANTES de
+  // qualquer medição de largura/altura — sem isto, uma re-exportação media
+  // a largura velha e reaplicava o scaleX sobre nós já escalados, e a
+  // forma derivava a cada salvamento (régua do Achocolatado: ~25px por
+  // exportação). Correção 2026-12-09 (P9).
+  if (layer.vectorMask?.paths?.length) {
+    updateBoundsFromVectorMask(layer);
+  }
+
   let propertyChanged = false;
 
   if (adj.hidden === true) {
@@ -2115,9 +2364,60 @@ export function applyPartAdjustmentToPsdLayer(
   let pivotX = origCx;
   let pivotY = origCy;
 
+  if (
+    resetToOrigTransform &&
+    layer.text?.transform &&
+    layer.text.transform.length === 6 &&
+    adj.origTransform &&
+    adj.origTransform.length === 6
+  ) {
+    layer.text.transform = [...adj.origTransform] as [number, number, number, number, number, number];
+  }
+
   if (layer.text?.transform && layer.text.transform.length === 6) {
     const [a, b, c, d, tx, ty] = layer.text.transform;
-    if (rotation !== 0 && adj.origTransform && adj.origTransform.length === 6 && !isAutoAdjustedWhole) {
+    // Base pristina: o transform atual da camada É o transform de
+    // referência do ajuste (primeira exportação a partir do PSD original,
+    // ou o inteiro logo após o fit, cujo resultado o chamador passa como
+    // origTransform de referência). Nesse caso a composição é a EXATA da
+    // prévia (drawPart: translate(cx+dx, cy+dy) · rotate · scale ·
+    // translate(−cx, −cy) aplicado SOBRE o transform da parte): escala e
+    // rotação atuam no quadro do documento (linhas da matriz). O ramo
+    // relativo abaixo escala as COLUNAS (quadro local do glifo) — com o
+    // shear da Zullia (c ≈ 3,25), um scaleX de 1,66 no quadro errado
+    // deslocava o "8" do Achocolatado em ~40px entre prévia e PSD
+    // (correção 2026-12-09, P10).
+    const pristineBase =
+      adj.origTransform &&
+      adj.origTransform.length === 6 &&
+      adj.origBounds &&
+      Math.abs(a - adj.origTransform[0]) < 0.01 &&
+      Math.abs(b - adj.origTransform[1]) < 0.01 &&
+      Math.abs(c - adj.origTransform[2]) < 0.01 &&
+      Math.abs(d - adj.origTransform[3]) < 0.01 &&
+      Math.abs(tx - adj.origTransform[4]) < 0.5 &&
+      Math.abs(ty - adj.origTransform[5]) < 0.5
+        ? adj.origTransform
+        : null;
+    if (pristineBase) {
+      const [a0, b0, c0, d0, tx0, ty0] = pristineBase;
+      const ux = (tx0 - origCx) * totalScaleX;
+      const uy = (ty0 - origCy) * totalScaleY;
+      layer.text.transform = [
+        cos * totalScaleX * a0 - sin * totalScaleY * b0,
+        sin * totalScaleX * a0 + cos * totalScaleY * b0,
+        cos * totalScaleX * c0 - sin * totalScaleY * d0,
+        sin * totalScaleX * c0 + cos * totalScaleY * d0,
+        origCx + dx + ux * cos - uy * sin,
+        origCy + dy + ux * sin + uy * cos,
+      ];
+      effectiveScaleX = totalScaleX;
+      effectiveScaleY = totalScaleY;
+      deltaDx = dx;
+      deltaDy = dy;
+      pivotX = origCx;
+      pivotY = origCy;
+    } else if (rotation !== 0 && adj.origTransform && adj.origTransform.length === 6 && !isAutoAdjustedWhole) {
       const [a0, b0, c0, d0, tx0, ty0] = adj.origTransform;
       const nextA = cos * totalScaleX * a0 - sin * totalScaleY * b0;
       const nextB = sin * totalScaleX * a0 + cos * totalScaleY * b0;
@@ -2148,8 +2448,23 @@ export function applyPartAdjustmentToPsdLayer(
           pivotX = tx;
           pivotY = ty;
         } else {
-          const curCx = hasBounds ? (layer.left! + layer.right!) / 2 : tx;
-          const curCy = hasBounds ? (layer.top! + layer.bottom!) / 2 : ty;
+          // Pivô no centro dos bounds ORIGINAIS (artwork) quando eles
+          // existem: os bounds correntes da camada podem ser a caixa de
+          // bitmap assada de uma exportação anterior (no Achocolatado,
+          // 0,0→568,1253), e girar 180° em torno dela lançava a âncora
+          // para fora da página (y ≈ −450). Com o pivô original, a
+          // composição é exatamente a da prévia: escala/rotação em torno
+          // do centro da parte + deslocamento.
+          const curCx = origBounds
+            ? origCx
+            : hasBounds
+              ? (layer.left! + layer.right!) / 2
+              : tx;
+          const curCy = origBounds
+            ? origCy
+            : hasBounds
+              ? (layer.top! + layer.bottom!) / 2
+              : ty;
           pivotX = curCx;
           pivotY = curCy;
           const expectedTy = origCy + (adj.origTransform[5] - origCy) * totalScaleY + dy;
@@ -2160,25 +2475,41 @@ export function applyPartAdjustmentToPsdLayer(
         pivotY = (layer.top! + layer.bottom!) / 2;
       }
 
+      // Guarda de rotação, análoga à razão de escala acima: se a matriz
+      // atual já carrega parte da rotação do ajuste em relação ao transform
+      // original (PSD-fonte já exportado uma vez), aplica só o RESTANTE —
+      // sem ela, salvar duas vezes recompunha a rotação cheia sobre o
+      // resultado anterior (diagnóstico 2026-12-09).
+      let remainingRotation = rotation;
+      if (rotation !== 0 && adj.origTransform && adj.origTransform.length === 6) {
+        const origAngleDeg = (Math.atan2(adj.origTransform[1], adj.origTransform[0]) * 180) / Math.PI;
+        const curAngleDeg = (Math.atan2(b, a) * 180) / Math.PI;
+        const appliedDeg = ((curAngleDeg - origAngleDeg + 540) % 360) - 180;
+        remainingRotation = ((rotation - appliedDeg + 540) % 360) - 180;
+      }
+      const remRad = (remainingRotation * Math.PI) / 180;
+      const remCos = Math.cos(remRad);
+      const remSin = Math.sin(remRad);
+
       const scaledA = a * effectiveScaleX;
       const scaledB = b * effectiveScaleX;
       const scaledC = c * effectiveScaleY;
       const scaledD = d * effectiveScaleY;
-      const nextA = rotation !== 0 ? cos * scaledA - sin * scaledB : scaledA;
-      const nextB = rotation !== 0 ? sin * scaledA + cos * scaledB : scaledB;
-      const nextC = rotation !== 0 ? cos * scaledC - sin * scaledD : scaledC;
-      const nextD = rotation !== 0 ? sin * scaledC + cos * scaledD : scaledD;
+      const nextA = remainingRotation !== 0 ? remCos * scaledA - remSin * scaledB : scaledA;
+      const nextB = remainingRotation !== 0 ? remSin * scaledA + remCos * scaledB : scaledB;
+      const nextC = remainingRotation !== 0 ? remCos * scaledC - remSin * scaledD : scaledC;
+      const nextD = remainingRotation !== 0 ? remSin * scaledC + remCos * scaledD : scaledD;
       const baseNextTx = isAutoAdjustedWhole
         ? pivotX + (tx - pivotX) * effectiveScaleX + deltaDx
         : tx + deltaDx;
       const baseNextTy = ty + deltaDy;
       let nextTx = baseNextTx;
       let nextTy = baseNextTy;
-      if (rotation !== 0) {
+      if (remainingRotation !== 0) {
         const rx = baseNextTx - (pivotX + deltaDx);
         const ry = baseNextTy - (pivotY + deltaDy);
-        nextTx = pivotX + deltaDx + rx * cos - ry * sin;
-        nextTy = pivotY + deltaDy + rx * sin + ry * cos;
+        nextTx = pivotX + deltaDx + rx * remCos - ry * remSin;
+        nextTy = pivotY + deltaDy + rx * remSin + ry * remCos;
       }
       layer.text.transform = [nextA, nextB, nextC, nextD, nextTx, nextTy];
     }
@@ -2252,6 +2583,136 @@ export function applyPartAdjustmentToPsdLayer(
   return true;
 }
 
+/**
+ * AABB final do glifo de uma camada de texto, calculado com a MESMA
+ * fórmula dos bitmaps (computeTransformedTextBitmapBounds) e as métricas
+ * estimadas partilhadas (estimateZulliaWidth, como no fallback de
+ * renderTextLayerToBitmap), SEM recorte da página — é o "para onde a
+ * tinta vai" de verdade, incluindo rotações e escalas manuais.
+ */
+export function measureTextLayerGlyphBounds(
+  layer: Layer
+): { left: number; top: number; right: number; bottom: number } | null {
+  const transform = layer.text?.transform;
+  if (!layer.text || !Array.isArray(transform) || transform.length !== 6) return null;
+  const style = layer.text.style ?? layer.text.styleRuns?.[0]?.style;
+  const fontSize =
+    typeof style?.fontSize === 'number' && style.fontSize > 0 ? style.fontSize : 50;
+  const hScale =
+    typeof style?.horizontalScale === 'number' && Number.isFinite(style.horizontalScale) && style.horizontalScale > 0
+      ? style.horizontalScale
+      : 1;
+  const vScale =
+    typeof style?.verticalScale === 'number' && Number.isFinite(style.verticalScale) && style.verticalScale > 0
+      ? style.verticalScale
+      : 1;
+  const justification =
+    layer.text.paragraphStyle?.justification ?? layer.text.paragraphStyleRuns?.[0]?.style?.justification;
+  const align = justification === 'left' || justification === 'justify-left'
+    ? 'left'
+    : justification === 'right' || justification === 'justify-right'
+      ? 'right'
+      : 'center';
+  const rawLines = (layer.text.text ?? '')
+    .split(/\r?\n/)
+    .map(l => l.trim())
+    .filter((l, idx, arr) => l.length > 0 || arr.length === 1);
+  // Métricas reais de canvas quando disponíveis (mesma medição de
+  // renderTextLayerToBitmap); no canvas simulado (largura = len×10) ou
+  // sem medição, cai para o estimador Zullia partilhado.
+  const fontName = style?.font?.name ?? 'Zullia';
+  const fontFamily = resolveFontFamily(fontName, '"Brush Hand New", Arial, Impact, sans-serif');
+  const fontWeight = style?.fauxBold ? '700' : resolveFontWeight(fontName, '400');
+  const fontStylePrefix = style?.fauxItalic ? 'italic ' : '';
+  const fontString = `${fontStylePrefix}${fontWeight} ${fontSize}px ${fontFamily}`;
+  const scratch = createLayerCanvas(10, 10);
+  const mctx = scratch?.getContext?.('2d');
+  const lines: TextLineMetrics[] = rawLines.map(line => {
+    let inkLeft: number | null = null;
+    let inkRight: number | null = null;
+    let ascent = fontSize * 1.05;
+    let descent = fontSize * 0.35;
+    if (mctx && typeof mctx.measureText === 'function') {
+      try {
+        mctx.font = fontString;
+        mctx.textAlign = align;
+        const m = mctx.measureText(line);
+        if (m && typeof m.width === 'number' && m.width > 0 && m.width !== line.length * 10) {
+          if (typeof m.actualBoundingBoxLeft === 'number' && typeof m.actualBoundingBoxRight === 'number') {
+            inkLeft = -m.actualBoundingBoxLeft;
+            inkRight = m.actualBoundingBoxRight;
+          } else {
+            inkLeft = align === 'left' ? 0 : align === 'right' ? -m.width : -m.width / 2;
+            inkRight = inkLeft + m.width;
+          }
+          if (typeof m.actualBoundingBoxAscent === 'number' && m.actualBoundingBoxAscent > 0) {
+            ascent = m.actualBoundingBoxAscent;
+          }
+          if (typeof m.actualBoundingBoxDescent === 'number' && m.actualBoundingBoxDescent >= 0) {
+            descent = m.actualBoundingBoxDescent;
+          }
+        }
+      } catch {
+        // medição indisponível: estimador abaixo
+      }
+    }
+    if (inkLeft === null || inkRight === null) {
+      const w = estimateZulliaWidth(line, fontSize);
+      inkLeft = align === 'left' ? 0 : align === 'right' ? -w : -w / 2;
+      inkRight = inkLeft + w;
+    }
+    return { left: inkLeft, right: inkRight, ascent, descent };
+  });
+  const leading =
+    style?.autoLeading === false && typeof style.leading === 'number' && style.leading > 0
+      ? style.leading
+      : fontSize * 1.1;
+  return computeTransformedTextBitmapBounds({
+    transform: transform as [number, number, number, number, number, number],
+    hScale,
+    vScale,
+    lines,
+    leading,
+    pad: 2,
+  });
+}
+
+/**
+ * Rede de segurança da exportação (Etapa 5 da correção 2026-12-09): mede
+ * o AABB final das camadas de preço e devolve avisos estruturados para
+ * qualquer glifo que ultrapasse a página. NUNCA bloqueia a exportação e
+ * NUNCA move conteúdo — transformações manuais são intencionais; o aviso
+ * só torna o eventual corte visível para o usuário.
+ */
+export function collectOffPagePriceWarnings(
+  psd: Psd,
+  candidates: Array<{ layer: Layer | null | undefined; label: string }>
+): string[] {
+  const warnings: string[] = [];
+  const pageW = typeof psd.width === 'number' ? psd.width : 0;
+  const pageH = typeof psd.height === 'number' ? psd.height : 0;
+  if (!(pageW > 0 && pageH > 0)) return warnings;
+  const seen = new Set<Layer>();
+  for (const { layer, label } of candidates) {
+    if (!layer || layer.hidden || seen.has(layer)) continue;
+    seen.add(layer);
+    const box = measureTextLayerGlyphBounds(layer);
+    if (!box) continue;
+    const overflowLeft = Math.max(0, -box.left);
+    const overflowTop = Math.max(0, -box.top);
+    const overflowRight = Math.max(0, box.right - pageW);
+    const overflowBottom = Math.max(0, box.bottom - pageH);
+    if (overflowLeft > 2 || overflowTop > 2 || overflowRight > 2 || overflowBottom > 2) {
+      warnings.push(
+        `Camada de preço "${layer.name ?? label}" (${label}) ultrapassa a página ${pageW}×${pageH}: ` +
+          `glifo em ${box.left},${box.top}→${box.right},${box.bottom} ` +
+          `(excesso: esquerda ${overflowLeft}px, topo ${overflowTop}px, direita ${overflowRight}px, base ${overflowBottom}px).`
+      );
+    }
+  }
+  return warnings;
+}
+
 export type DerivedPsdPayload = {
   sourcePsdPath?: string | null;
   sourcePsdBuffer?: ArrayBuffer;
@@ -2275,6 +2736,15 @@ export type DerivedPsdPayload = {
   productImage?: { dataUrl: string; fileName?: string };
   posterModel?: PosterTemplateModel;
   layerAdjustments?: Record<string, PsdLayerAdjustmentSpec>;
+  /**
+   * Bounds das partes no artwork (.skcartaz) por layerId — geometria de
+   * referência dos layouts de grupo caixa/destaque (ver
+   * extractArtworkPartBounds). Quando ausente, a exportação cai para os
+   * bounds correntes do PSD (comportamento legado).
+   */
+  artworkBounds?: Record<string, ArtworkPartBounds>;
+  /** Transforms originais (TySh) das partes no artwork, por layerId. */
+  artworkTransforms?: Record<string, [number, number, number, number, number, number]>;
   roles: {
     categoryLayerId?: string;
     titleLayerId?: string;
@@ -2298,7 +2768,7 @@ export type DerivedPsdPayload = {
 export async function exportDerivedPsdDirect(
   payload: DerivedPsdPayload,
   io: ScantechDirectExportIo = defaultDirectExportIo
-): Promise<{ ok: boolean; error?: string; outputPsdPath: string; bytes?: Uint8Array }> {
+): Promise<{ ok: boolean; error?: string; outputPsdPath: string; bytes?: Uint8Array; warnings?: string[] }> {
   if (!payload.sourcePsdBuffer && (!payload.sourcePsdPath || !payload.sourcePsdPath.trim())) {
     return { ok: false, error: 'Arquivo PSD de referência não informado.', outputPsdPath: payload.outputPsdPath };
   }
@@ -2370,7 +2840,16 @@ export async function exportDerivedPsdDirect(
         : rebaseOrigTransform
           ? { ...spec, origTransform: rebaseOrigTransform }
           : spec;
-    return applyPartAdjustmentToPsdLayer(layer, effectiveSpec, isAutoAdjustedWhole);
+    // A camada de validade fica fora da reposição: a harmonização com o
+    // modelo Vencimento (harmonizeValidityLayerWithVencimento) pode ter
+    // acabado de normalizar o transform dela, e o rodapé de vencimento
+    // não muda de comportamento nesta correção.
+    return applyPartAdjustmentToPsdLayer(
+      layer,
+      effectiveSpec,
+      isAutoAdjustedWhole,
+      layerId !== payload.roles.validityLayerId
+    );
   };
 
   // Espelho da trava de segurança da prévia (computeSafePriceFontSize):
@@ -2384,6 +2863,49 @@ export async function exportDerivedPsdDirect(
   // PSDs de loja, que termina colada no topo do preço. Antes esta função só
   // olhava título/complemento e, num PSD como o da Amstel 269ml (2,79), a
   // prévia encolhia o inteiro por 0,79 e a exportação não encolhia nada.
+  // Geometria do ARTWORK para os layouts de grupo (caixa/destaque) e para
+  // a trava de segurança: bounds salvos no .skcartaz por papel —
+  // payload.artworkBounds primeiro, depois o origBounds do spec de
+  // ajuste — com fallback para os bounds correntes da camada quando o
+  // payload não traz a geometria (payloads legados). Os bounds pós-render
+  // do PSD NÃO são fonte estável: mudam a cada salvamento e quebravam o
+  // espelho prévia×PSD (correção 2026-12-09).
+  const artworkBoundsFor = (
+    roleId: string | undefined,
+    layer: Layer | null
+  ): ArtworkPartBounds | null => {
+    if (roleId) {
+      const fromPayload = payload.artworkBounds?.[roleId];
+      if (fromPayload) return fromPayload;
+      const specBounds = layerAdjustments[roleId]?.origBounds;
+      if (specBounds) return specBounds;
+    }
+    if (
+      layer &&
+      typeof layer.left === 'number' &&
+      typeof layer.right === 'number' &&
+      typeof layer.top === 'number' &&
+      typeof layer.bottom === 'number' &&
+      layer.right > layer.left &&
+      layer.bottom > layer.top
+    ) {
+      return { left: layer.left, top: layer.top, right: layer.right, bottom: layer.bottom };
+    }
+    return null;
+  };
+
+  // Variante ESTRITA (sem fallback para os bounds correntes): usada pela
+  // trava de segurança, cuja referência na prévia são os bounds ORIGINAIS
+  // das partes no artwork. Com os bounds correntes, o fator era calculado
+  // sobre a geometria já ajustada/renderizada — no destaque sintético, o
+  // scale manual de 1,1× do inteiro baixava o topo de 815 para 771 e a
+  // exportação encolhia o preço por 0,9876 enquanto a prévia não encolhia
+  // nada (correção 2026-12-09, P10b).
+  const artworkBoundsStrict = (roleId?: string): ArtworkPartBounds | null => {
+    if (!roleId) return null;
+    return payload.artworkBounds?.[roleId] ?? layerAdjustments[roleId]?.origBounds ?? null;
+  };
+
   let safeObstacleCache: { priceBlockTop: number; obstacleBottom: number } | null = null;
   const getSafePriceObstacle = (layer: Layer): { priceBlockTop: number; obstacleBottom: number } => {
     if (safeObstacleCache) return safeObstacleCache;
@@ -2393,12 +2915,25 @@ export async function exportDerivedPsdDirect(
     const compLayer = payload.roles.complementLayerId
       ? resolveLayerByPath(psd, payload.roles.complementLayerId)
       : null;
+    const titleArt = artworkBoundsStrict(payload.roles.titleLayerId);
+    const compArt = artworkBoundsStrict(payload.roles.complementLayerId);
 
-    // Topo do bloco de preço (inteiro/centavos), igual ao da prévia.
-    const priceTops = [resolvedWholeLayer, resolvedFractionLayer, layer]
-      .map(l => (l && typeof l.top === 'number' ? l.top : null))
-      .filter((v): v is number => v !== null);
-    const priceBlockTop = priceTops.length > 0 ? Math.min(...priceTops) : 0;
+    // Topo do bloco de preço (inteiro/centavos), igual ao da prévia: os
+    // bounds ORIGINAIS das partes no artwork, quando o payload os traz —
+    // os bounds correntes das camadas já podem estar ajustados/renderizados.
+    const strictTops = [
+      artworkBoundsStrict(payload.roles.wholeLayerId)?.top,
+      artworkBoundsStrict(payload.roles.fractionLayerId)?.top,
+    ].filter((v): v is number => typeof v === 'number');
+    const priceBlockTop =
+      strictTops.length > 0
+        ? Math.min(...strictTops)
+        : (() => {
+            const priceTops = [resolvedWholeLayer, resolvedFractionLayer, layer]
+              .map(l => (l && typeof l.top === 'number' ? l.top : null))
+              .filter((v): v is number => v !== null);
+            return priceTops.length > 0 ? Math.min(...priceTops) : 0;
+          })();
 
     // Camadas do próprio preço não são obstáculo (mesma exclusão da prévia:
     // priceParts + embalagem).
@@ -2416,25 +2951,38 @@ export async function exportDerivedPsdDirect(
     if (resolvedWholeLayer) excludedLayers.add(resolvedWholeLayer);
     if (resolvedFractionLayer) excludedLayers.add(resolvedFractionLayer);
     excludedLayers.add(layer);
+    // Título/complemento contam pelos bounds do ARTWORK (termos próprios
+    // abaixo); quando eles existem, as camadas saem da varredura genérica
+    // para os bounds crus do PSD (caixa de bitmap assada de salvamentos
+    // anteriores) não contarem em dobro nem acima da prévia.
+    if (titleArt && titleLayer) excludedLayers.add(titleLayer);
+    if (compArt && compLayer) excludedLayers.add(compLayer);
 
     // Coleta partilhada com o lote (collectObstacleScanLayers): visibilidade
     // efetiva propagada dos grupos, igual à prévia.
     const obstacleScanLayers = collectObstacleScanLayers(psd, excludedLayers);
 
     // Título/complemento entram com a condição própria da prévia
-    // (só contam se começam acima da faixa de preço).
-    const titleBottom =
-      titleLayer &&
-      typeof titleLayer.bottom === 'number' &&
-      typeof titleLayer.top === 'number' &&
-      titleLayer.top < priceBlockTop - 10
+    // (só contam se começam acima da faixa de preço), medidos nos bounds
+    // do artwork quando disponíveis.
+    const titleBottom = titleArt
+      ? titleArt.top < priceBlockTop - 10
+        ? titleArt.bottom
+        : 0
+      : titleLayer &&
+          typeof titleLayer.bottom === 'number' &&
+          typeof titleLayer.top === 'number' &&
+          titleLayer.top < priceBlockTop - 10
         ? titleLayer.bottom
         : 0;
-    const compBottom =
-      compLayer &&
-      typeof compLayer.bottom === 'number' &&
-      typeof compLayer.top === 'number' &&
-      compLayer.top < priceBlockTop - 10
+    const compBottom = compArt
+      ? compArt.top < priceBlockTop - 10
+        ? compArt.bottom
+        : 0
+      : compLayer &&
+          typeof compLayer.bottom === 'number' &&
+          typeof compLayer.top === 'number' &&
+          compLayer.top < priceBlockTop - 10
         ? compLayer.bottom
         : 0;
     const obstacleBottom = Math.max(
@@ -2457,9 +3005,19 @@ export async function exportDerivedPsdDirect(
   const getSafePriceFactor = (layer: Layer | null): number => {
     if (!layer) return 1;
     const { obstacleBottom } = getSafePriceObstacle(layer);
+    // Bounds da camada na trava = bounds ORIGINAIS da parte no artwork
+    // (prévia: computeSafePriceFontSize sobre part.bounds), nunca os
+    // bounds correntes — que a esta altura já carregam ajuste manual,
+    // fit e/ou bitmap renderizado.
+    const strict =
+      layer === resolvedWholeLayer
+        ? artworkBoundsStrict(payload.roles.wholeLayerId)
+        : layer === resolvedFractionLayer
+          ? artworkBoundsStrict(payload.roles.fractionLayerId)
+          : null;
     return computeSafePriceFactor({
-      boundsTop: typeof layer.top === 'number' ? layer.top : 0,
-      boundsBottom: typeof layer.bottom === 'number' ? layer.bottom : 0,
+      boundsTop: strict ? strict.top : typeof layer.top === 'number' ? layer.top : 0,
+      boundsBottom: strict ? strict.bottom : typeof layer.bottom === 'number' ? layer.bottom : 0,
       obstacleBottom,
     });
   };
@@ -2489,13 +3047,40 @@ export async function exportDerivedPsdDirect(
       const fractionRuleLayer = payload.roles.fractionRuleLayerId
         ? resolveLayerByPath(psd, payload.roles.fractionRuleLayerId)
         : null;
+      // Fit calculado da geometria do ARTWORK (transform/bounds originais),
+      // nunca do estado assado do PSD-fonte: é o que torna salvar/exportar
+      // idempotente (correção 2026-12-09, Etapa 1).
+      const wholeIdForFit = payload.roles.wholeLayerId;
+      const wholeSpecForFit = wholeIdForFit ? layerAdjustments[wholeIdForFit] : undefined;
+      const wholeBaseTransform =
+        (wholeIdForFit ? payload.artworkTransforms?.[wholeIdForFit] : undefined) ??
+        wholeSpecForFit?.origTransform;
+      const wholeArtBounds =
+        (wholeIdForFit ? payload.artworkBounds?.[wholeIdForFit] : undefined) ??
+        wholeSpecForFit?.origBounds;
+      const obstacleOrigTransform = (roleId?: string) =>
+        (roleId ? payload.artworkTransforms?.[roleId] : undefined) ??
+        (roleId ? layerAdjustments[roleId]?.origTransform : undefined);
       const adj = computeAdjustedWholeTransform(
         resolvedWholeLayer,
         payload.whole,
         fractionLayer,
         psd.width,
         [decimalLayer, fractionRuleLayer],
-        getSafePriceFactor(resolvedWholeLayer)
+        getSafePriceFactor(resolvedWholeLayer),
+        undefined,
+        wholeBaseTransform
+          ? {
+              baseTransform: wholeBaseTransform,
+              wholeLeft: wholeArtBounds?.left,
+              wholeRight: wholeArtBounds?.right,
+              obstacleTransforms: [
+                obstacleOrigTransform(payload.roles.fractionLayerId),
+                obstacleOrigTransform(payload.roles.decimalLayerId),
+                obstacleOrigTransform(payload.roles.fractionRuleLayerId),
+              ],
+            }
+          : null
       );
       if (adj) {
         // adj.transform já aplica adj.horizontalScale em [a, bm]; NÃO duplicar em style.horizontalScale (evita hScale²)!
@@ -2668,7 +3253,7 @@ export async function exportDerivedPsdDirect(
     if (isVirtualLayerId(layerId) || deferredNativeBoxLayerIds.has(layerId)) continue;
     const layer = resolveLayerByPath(psd, layerId);
     if (!layer) continue;
-    const changed = applyPartAdjustmentToPsdLayer(layer, spec, false);
+    const changed = applyPartAdjustmentToPsdLayer(layer, spec, false, true);
     if (changed) {
       if (layer.text) {
         renderTextLayerToBitmap(layer, layer.text.text || '', psd.width, psd.height);
@@ -2711,42 +3296,6 @@ function resolveRgbFillColorFromLayer(
   return { ...fallback };
 }
 
-function updateBoundsFromVectorMask(layer: Layer): void {
-  const paths = layer.vectorMask?.paths;
-  if (!paths || paths.length === 0) return;
-  let minX = Infinity;
-  let maxX = -Infinity;
-  let minY = Infinity;
-  let maxY = -Infinity;
-  for (const path of paths) {
-    for (const knot of path.knots ?? []) {
-      const pts = knot.points;
-      if (!Array.isArray(pts)) continue;
-      for (let i = 0; i < pts.length; i += 2) {
-        const px = pts[i];
-        const py = pts[i + 1];
-        if (Number.isFinite(px) && Number.isFinite(py)) {
-          if (px < minX) minX = px;
-          if (px > maxX) maxX = px;
-          if (py < minY) minY = py;
-          if (py > maxY) maxY = py;
-        }
-      }
-    }
-  }
-  if (Number.isFinite(minX) && maxX > minX && maxY > minY) {
-    layer.left = Math.round(minX);
-    layer.right = Math.round(maxX);
-    layer.top = Math.round(minY);
-    layer.bottom = Math.round(maxY);
-    if (layer.mask) {
-      layer.mask.left = layer.left;
-      layer.mask.right = layer.right;
-      layer.mask.top = layer.top;
-      layer.mask.bottom = layer.bottom;
-    }
-  }
-}
 
 function scaleAndCenterPriceLayer(
   layer: Layer,
@@ -2823,6 +3372,8 @@ function scaleAndCenterPriceLayer(
   }
 }
 
+
+
   // Modo Destaque: oculta cabeçalhos/fundos estáticos para economizar tinta (fundo branco limpo),
   // sobe os textos do produto para o topo e amplia o bloco de preço no espaço liberado.
   if (payload.posterModel === 'destaque') {
@@ -2864,12 +3415,28 @@ function scaleAndCenterPriceLayer(
     hideNonDestaqueLayers(psd);
 
     const topLayers = [catLayer, titleLayer, compLayer].filter((l): l is Layer => Boolean(l));
-    const topYs = topLayers
-      .map(l => (typeof l.top === 'number' ? l.top : l.text?.transform?.[5]))
-      .filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
     const targetTopY = Math.round(canvasH * 0.065);
-    const minTopY = topYs.length > 0 ? Math.min(...topYs) : Math.round(canvasH * 0.28);
-    const topShiftY = minTopY > targetTopY ? targetTopY - minTopY : 0;
+    // Deslocamento dos textos do topo calculado dos bounds do ARTWORK
+    // (mesma entrada da prévia), não dos bounds pós-render do PSD.
+    const topArtBounds = [
+      artworkBoundsFor(payload.roles.categoryLayerId, catLayer),
+      artworkBoundsFor(payload.roles.titleLayerId, titleLayer),
+      artworkBoundsFor(payload.roles.complementLayerId, compLayer),
+    ].filter((b): b is ArtworkPartBounds => b !== null);
+    let topShiftY = 0;
+    let shiftedTextsBottom: number | null = null;
+    if (topArtBounds.length > 0) {
+      const topMinY = Math.min(...topArtBounds.map(b => b.top));
+      const topMaxY = Math.max(...topArtBounds.map(b => b.bottom));
+      topShiftY = topMinY > targetTopY ? targetTopY - topMinY : 0;
+      shiftedTextsBottom = topMaxY + topShiftY;
+    } else {
+      const topYs = topLayers
+        .map(l => (typeof l.top === 'number' ? l.top : l.text?.transform?.[5]))
+        .filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
+      const minTopY = topYs.length > 0 ? Math.min(...topYs) : Math.round(canvasH * 0.28);
+      topShiftY = minTopY > targetTopY ? targetTopY - minTopY : 0;
+    }
 
     if (topShiftY !== 0) {
       for (const l of topLayers) {
@@ -2884,43 +3451,43 @@ function scaleAndCenterPriceLayer(
       }
     }
 
-    // No preço unitário (sem Caixa Fechada), amplia e centraliza o preço no espaço livre abaixo dos textos
+    // No preço unitário (sem Caixa Fechada), amplia e centraliza o preço no espaço livre abaixo dos textos.
+    // Layout de grupo ÚNICO (priceLayout.computeDestaqueGroupLayout) a
+    // partir dos bounds do artwork — a mesma fórmula e as mesmas entradas
+    // da prévia; antes a exportação recalculava dos bounds pós-render com
+    // piso de escala 0,75 (prévia: 0,72) e o inteiro saía 430–810px acima
+    // da prévia, com pixels fora da página (diagnóstico 2026-12-09).
     if (!payload.hasBoxPrice && !payload.boxWhole && !payload.boxFraction) {
       const priceGroup = [wholeLayer, fracLayer, packLayer, ruleLayer, commaLayer].filter(
         (l): l is Layer => Boolean(l)
       );
-      const validTops = priceGroup.map(l => l.top).filter((v): v is number => typeof v === 'number');
-      const validBottoms = priceGroup.map(l => l.bottom).filter((v): v is number => typeof v === 'number');
-      const validLefts = priceGroup.map(l => l.left).filter((v): v is number => typeof v === 'number');
-      const validRights = priceGroup.map(l => l.right).filter((v): v is number => typeof v === 'number');
+      const groupBounds = [
+        artworkBoundsFor(payload.roles.wholeLayerId, wholeLayer),
+        artworkBoundsFor(payload.roles.fractionLayerId, fracLayer),
+        artworkBoundsFor(payload.roles.decimalLayerId, commaLayer),
+        artworkBoundsFor(payload.roles.fractionRuleLayerId, ruleLayer),
+        artworkBoundsFor(payload.roles.packagingLayerId, packLayer),
+      ].filter((b): b is ArtworkPartBounds => b !== null);
 
-      if (validTops.length > 0 && validBottoms.length > 0) {
-        const pMinY = Math.min(...validTops);
-        const pMaxY = Math.max(...validBottoms);
-        const pMinX = validLefts.length > 0 ? Math.min(...validLefts) : canvasW * 0.14;
-        const pMaxX = validRights.length > 0 ? Math.max(...validRights) : canvasW * 0.86;
-        const origPriceCenterY = (pMinY + pMaxY) / 2;
-        const origPriceH = Math.max(1, pMaxY - pMinY);
-        const maxTopBottom = Math.max(
-          0,
-          ...topLayers.map(l => (typeof l.bottom === 'number' ? l.bottom : 0))
-        );
-        const availTop = maxTopBottom > 0 ? maxTopBottom + Math.round(canvasH * 0.032) : Math.round(canvasH * 0.14);
+      if (groupBounds.length > 0 && priceGroup.length > 0) {
         const availBottom = Math.round(canvasH * 0.945);
-        const availH = Math.max(canvasH * 0.25, availBottom - availTop);
-        const centerX = canvasW / 2;
-        const maxDistX = Math.max(Math.abs(pMinX - centerX), Math.abs(pMaxX - centerX), (pMaxX - pMinX) / 2);
-        const maxScaleX = (canvasW * 0.455) / Math.max(1, maxDistX);
-        const maxScaleY = (availH * 0.92) / origPriceH;
-        const scale = Number(Math.max(0.75, Math.min(1.28, maxScaleX, maxScaleY)).toFixed(3));
-        const scaledHalfH = (origPriceH * scale) / 2;
-        const targetCenterY = Math.min(
-          availBottom - scaledHalfH,
-          Math.max(availTop + scaledHalfH, (availTop + availBottom) / 2)
-        );
+        const layout = computeDestaqueGroupLayout({
+          canvasW,
+          canvasH,
+          priceMinX: Math.min(...groupBounds.map(b => b.left)),
+          priceMaxX: Math.max(...groupBounds.map(b => b.right)),
+          priceMinY: Math.min(...groupBounds.map(b => b.top)),
+          priceMaxY: Math.max(...groupBounds.map(b => b.bottom)),
+          availTop:
+            shiftedTextsBottom !== null
+              ? shiftedTextsBottom + Math.round(canvasH * 0.032)
+              : Math.round(canvasH * 0.12),
+          availBottom,
+          caixaActive: false,
+        });
 
         for (const l of priceGroup) {
-          scaleAndCenterPriceLayer(l, canvasW, canvasH, origPriceCenterY, targetCenterY, scale, availBottom);
+          scaleAndCenterPriceLayer(l, canvasW, canvasH, layout.origCenterY, layout.effectiveCenterY, layout.scale, availBottom);
           if (l.text?.text) {
             renderTextLayerToBitmap(l, l.text.text, canvasW, canvasH);
           }
@@ -2936,9 +3503,17 @@ function scaleAndCenterPriceLayer(
     const mainWholeId = payload.roles.wholeLayerId;
     const mainFractionId = payload.roles.fractionLayerId;
 
+    // Estrutura de caixa NATIVA só existe quando o papel do inteiro da
+    // caixa resolve para uma camada real do PSD. A busca por texto
+    // ("CAIXA COM") foi removida da detecção: ela enxergava a faixa que a
+    // PRÓPRIA exportação injetou no salvamento anterior e desviava a
+    // reexportação para o caminho nativo, que reaplicava os ajustes
+    // virtuais sobre os clones já assados (a faixa encolhia a cada
+    // salvamento — diagnóstico 2026-12-09). Cartaz de caixa virtual cai
+    // sempre no caminho injetado, que remove a faixa anterior e a recria
+    // da geometria do artwork.
     const hasNativeBoxStructure = Boolean(
-      (payload.roles.boxWholeLayerId && resolveLayerByPath(psd, payload.roles.boxWholeLayerId)) ||
-      findFirstTextLayerMatching(psd, /caixa\s+com|fardo\s+com/i)
+      payload.roles.boxWholeLayerId && resolveLayerByPath(psd, payload.roles.boxWholeLayerId)
     );
 
     const boxDivider = psd.children?.find(l => /rectangle\s*2\s*c[oó]pia/i.test(l.name || ''));
@@ -3013,40 +3588,84 @@ function scaleAndCenterPriceLayer(
       const mainFrac = resolvedFractionLayer || resolveLayerByPath(psd, mainFractionId);
       removeBoxLayersRecursively(psd, BOX_LAYER_NAMES);
 
-      // 2. Reduz e centraliza a camada de preço unitário (vermelho) no espaço entre o título e a caixa
-      let origPriceCenterY = canvasH * 0.65;
-      let origPriceH = canvasH * 0.35;
-      if (mainWhole && typeof mainWhole.top === 'number' && typeof mainWhole.bottom === 'number') {
-        origPriceCenterY = (mainWhole.top + mainWhole.bottom) / 2;
-        origPriceH = mainWhole.bottom - mainWhole.top;
-      } else if (mainWhole?.text?.transform && mainWhole.text.transform[5]) {
-        origPriceCenterY = mainWhole.text.transform[5] - canvasH * 0.12;
-      }
-
+      // 2. Reduz e centraliza a camada de preço unitário (vermelho) no espaço entre o título e a caixa.
+      // Layout de grupo ÚNICO (priceLayout) calculado dos bounds do
+      // ARTWORK — as mesmas entradas da prévia. Antes a exportação usava
+      // os bounds pós-render do inteiro (que mudam a cada salvamento),
+      // obstáculo dos bounds assados do título/complemento, altura só do
+      // inteiro e margem de −18px na divisória (prévia: vão
+      // inteiro+fração e −12px): a base do preço saía +61px no PSD e
+      // salvar de novo deslocava tudo outra vez (diagnóstico 2026-12-09).
       const compLayer = resolveLayerByPath(psd, payload.roles.complementLayerId);
       const titleLayer = resolveLayerByPath(psd, payload.roles.titleLayerId);
-      const maxObstacleBottom = Math.max(
-        (compLayer && typeof compLayer.bottom === 'number') ? compLayer.bottom : 0,
-        (titleLayer && typeof titleLayer.bottom === 'number') ? titleLayer.bottom : 0
-      );
-
-      // Linha divisória da caixa calibrada fielmente ao modelo (Rectangle 2 cópia)
-      const boxDividerY = Math.round(1018 * (canvasH / BOX_TEMPLATE_CANVAS.height));
+      const catLayerForBox = resolveLayerByPath(psd, payload.roles.categoryLayerId);
+      const wholeArt = artworkBoundsFor(mainWholeId, mainWhole);
+      const fracArt = artworkBoundsFor(mainFractionId, mainFrac);
+      const titleArt = artworkBoundsFor(payload.roles.titleLayerId, titleLayer);
+      const compArt = artworkBoundsFor(payload.roles.complementLayerId, compLayer);
       const isDestaqueBox = payload.posterModel === 'destaque';
-      const availTopForBox = maxObstacleBottom > 0 ? maxObstacleBottom + Math.round(canvasH * 0.03) : Math.round(canvasH * 0.35);
-      const availBottomForBox = boxDividerY - Math.round(canvasH * 0.022);
-      const availHForBox = Math.max(canvasH * 0.24, availBottomForBox - availTopForBox);
-      const scale = isDestaqueBox
-        ? Number(Math.max(0.72, Math.min(1.08, (availHForBox * 0.9) / Math.max(1, origPriceH))).toFixed(3))
-        : 0.64;
-      const targetCenterY = isDestaqueBox
-        ? Math.round((availTopForBox + availBottomForBox) / 2)
-        : Math.round(canvasH * 0.63);
-      const scaledHalfH = (origPriceH * scale) / 2;
-      const safeMinCenterY = maxObstacleBottom > 0 ? maxObstacleBottom + scaledHalfH + 15 : Math.round(canvasH * 0.58);
-      // Trava de segurança absoluta: o centro NUNCA pode empurrar a base do preço sobre ou abaixo da linha divisória
-      const maxAllowedCenterY = boxDividerY - scaledHalfH - 18;
-      const effectiveCenterY = Math.min(maxAllowedCenterY, Math.max(targetCenterY, safeMinCenterY));
+      const boxDividerY = Math.round(canvasH * 0.821);
+      let groupLayout: GroupPriceLayout;
+      if (isDestaqueBox) {
+        const groupBounds = [
+          wholeArt,
+          fracArt,
+          artworkBoundsFor(payload.roles.decimalLayerId, resolveLayerByPath(psd, payload.roles.decimalLayerId)),
+          artworkBoundsFor(payload.roles.fractionRuleLayerId, resolveLayerByPath(psd, payload.roles.fractionRuleLayerId)),
+          artworkBoundsFor(payload.roles.packagingLayerId, resolveLayerByPath(psd, payload.roles.packagingLayerId)),
+        ].filter((b): b is ArtworkPartBounds => b !== null);
+        const topArtBounds = [
+          artworkBoundsFor(payload.roles.categoryLayerId, catLayerForBox),
+          titleArt,
+          compArt,
+        ].filter((b): b is ArtworkPartBounds => b !== null);
+        let shiftedTextsBottom: number | null = null;
+        if (topArtBounds.length > 0) {
+          const topMinY = Math.min(...topArtBounds.map(b => b.top));
+          const topMaxY = Math.max(...topArtBounds.map(b => b.bottom));
+          const targetTopY = Math.round(canvasH * 0.065);
+          const topShiftY = topMinY > targetTopY ? targetTopY - topMinY : 0;
+          shiftedTextsBottom = topMaxY + topShiftY;
+        }
+        groupLayout =
+          groupBounds.length > 0
+            ? computeDestaqueGroupLayout({
+                canvasW,
+                canvasH,
+                priceMinX: Math.min(...groupBounds.map(b => b.left)),
+                priceMaxX: Math.max(...groupBounds.map(b => b.right)),
+                priceMinY: Math.min(...groupBounds.map(b => b.top)),
+                priceMaxY: Math.max(...groupBounds.map(b => b.bottom)),
+                availTop:
+                  shiftedTextsBottom !== null
+                    ? shiftedTextsBottom + Math.round(canvasH * 0.032)
+                    : Math.round(canvasH * 0.12),
+                availBottom: boxDividerY - Math.round(canvasH * 0.022),
+                caixaActive: true,
+              })
+            : computeCaixaGroupLayout({
+                canvasW,
+                canvasH,
+                priceTop: canvasH * 0.5,
+                priceBottom: canvasH * 0.8,
+                obstacleBottom: 0,
+              });
+      } else {
+        groupLayout = computeCaixaGroupLayout({
+          canvasW,
+          canvasH,
+          priceTop: wholeArt
+            ? Math.min(wholeArt.top, fracArt?.top ?? wholeArt.top)
+            : canvasH * 0.5,
+          priceBottom: wholeArt
+            ? Math.max(wholeArt.bottom, fracArt?.bottom ?? wholeArt.bottom)
+            : canvasH * 0.8,
+          obstacleBottom: Math.max(compArt?.bottom ?? 0, titleArt?.bottom ?? 0),
+        });
+      }
+      const origPriceCenterY = groupLayout.origCenterY;
+      const effectiveCenterY = groupLayout.effectiveCenterY;
+      const scale = groupLayout.scale;
       const maxBottomLimit = boxDividerY - 12;
 
       if (mainWhole && mainWhole.text) {
@@ -3095,7 +3714,12 @@ function scaleAndCenterPriceLayer(
           scaleAndCenterPriceLayer(fallbackRule, canvasW, canvasH, origPriceCenterY, effectiveCenterY, scale, maxBottomLimit);
         }
       }
-      const commaUnitLayer = findFirstTextLayerMatching(psd, /^,\s*(?:c[oó]pia)?$/i);
+      // Vírgula unitária: resolve pelo PAPEL primeiro — a busca por texto
+      // pode casar a vírgula da caixa de uma exportação anterior e o
+      // ajuste manual (scaleX) não chegava à camada certa (Etapa 4).
+      const commaUnitLayer =
+        resolveLayerByPath(psd, payload.roles.decimalLayerId) ||
+        findFirstTextLayerMatching(psd, /^,\s*(?:c[oó]pia)?$/i);
       if (commaUnitLayer && commaUnitLayer.text && commaUnitLayer !== mainWhole && commaUnitLayer !== mainFrac) {
         scaleAndCenterPriceLayer(commaUnitLayer, canvasW, canvasH, origPriceCenterY, effectiveCenterY, scale, maxBottomLimit);
         renderTextLayerToBitmap(commaUnitLayer, commaUnitLayer.text.text, psd.width, psd.height);
@@ -3105,12 +3729,51 @@ function scaleAndCenterPriceLayer(
       const scaleX = canvasW / BOX_TEMPLATE_CANVAS.width;
       const scaleY = canvasH / BOX_TEMPLATE_CANVAS.height;
       const uniformTextScale = Math.min(scaleX, scaleY);
-      // Garante margem inferior confortável (~2.2% da altura) sem colar o preço da caixa na borda da folha
-      const safeBottomShiftY = Math.round(canvasH * 0.015);
+      // Deslocamento inferior de −1,5% REMOVIDO (correção 2026-12-09,
+      // Etapa 3): a prévia desenha a faixa exatamente na geometria de
+      // buildDynamicBoxParts, sem deslocamento — o shift deixava a faixa
+      // exportada ~27px acima da prévia num canvas de 1770px.
+      const safeBottomShiftY = 0;
 
       const bWhole = payload.boxWhole ?? '0';
       const bFrac = payload.boxFraction ?? '00';
       const qtyStr = `${payload.boxQuantity ?? 12} ${(payload.boxUnitLabel ?? 'UND.').toUpperCase()} `;
+
+      // Geometria MEDIDA da faixa — a mesma que a prévia desenha
+      // (buildDynamicBoxParts). Os clones do template fixo 886×1240 eram
+      // anisotrópicos (sy/sx ≈ 1,395 no inteiro da caixa): o "107" saía
+      // com ~269px no PSD contra ~377px da prévia. Os transforms dos
+      // clones são reconstruídos sobre esta geometria (Etapa 3).
+      const dynamicBoxContext: EditablePartsBoxContext = {
+        hasBoxPrice: true,
+        boxPrice: `${bWhole},${bFrac}`,
+        boxQuantity: payload.boxQuantity ?? 12,
+        boxUnitLabel: payload.boxUnitLabel ?? 'UND.',
+        boxPackageType: payload.boxPackageType,
+        boxPackageLabel: payload.boxPackageLabel,
+      };
+      const dynamicBoxParts = buildDynamicBoxParts(
+        {
+          canvas: { width: canvasW, height: canvasH },
+          priceParts: [],
+          templateParts: [],
+          boxParts: [],
+          layers: [],
+        } as unknown as ImportedArtwork,
+        dynamicBoxContext,
+        resolveBoxMeasureContext()
+      );
+      const dynamicPartByVirtualId = new Map<string, (typeof dynamicBoxParts)[number]>();
+      for (const part of dynamicBoxParts) {
+        dynamicPartByVirtualId.set(part.layerId, part);
+      }
+      const boxBaselineOffsetByRole: Record<string, number> = {
+        boxWhole: 0.08,
+        boxFraction: 0.08,
+        boxLabel: 0.12,
+        boxQuantity: 0.12,
+        boxDecimal: 0.16,
+      };
 
       const newBoxLayers: Layer[] = [];
       // Herda a cor EXATA do preço unitário do próprio cartaz (CMYK nativo ou RGB terracota #c84724)
@@ -3297,14 +3960,99 @@ function scaleAndCenterPriceLayer(
           }
         }
 
+        // Reconstrução sobre a geometria medida da prévia (Etapa 3): o
+        // transform do clone passa a ser isotrópico na fonte dinâmica da
+        // parte (sx = sy = fontPx/50, com a compressão horizontal oficial
+        // no inteiro da caixa), âncora no centro/baseline dos bounds
+        // dinâmicos; as formas (divisória/régua) têm os knots remapeados
+        // afim do retângulo do template para o retângulo dinâmico. Os
+        // bounds da camada viram os bounds dinâmicos — é sobre eles que o
+        // ajuste manual pivota, como na prévia.
+        const dynPart = virtualBoxId ? dynamicPartByVirtualId.get(virtualBoxId) : undefined;
+        if (dynPart && cloned.text && cloned.text.transform) {
+          const role = (Object.keys(VIRTUAL_BOX_LAYER_IDS) as Array<keyof typeof VIRTUAL_BOX_LAYER_IDS>)
+            .find(key => VIRTUAL_BOX_LAYER_IDS[key] === virtualBoxId);
+          const fontPx = dynPart.fontSize ?? 50;
+          const baseFontSize =
+            typeof cloned.text.style?.fontSize === 'number' && cloned.text.style.fontSize > 0
+              ? cloned.text.style.fontSize
+              : 50;
+          const isoScale = fontPx / baseFontSize;
+          const hComp =
+            role === 'boxWhole'
+              ? boxWholeHorizontalCompression((cloned.text.text ?? '').trim().length)
+              : 1;
+          const baselineOffset = (role ? boxBaselineOffsetByRole[role] : undefined) ?? 0.08;
+          cloned.text.transform = [
+            isoScale * hComp,
+            0,
+            0,
+            isoScale,
+            (dynPart.bounds.left + dynPart.bounds.right) / 2,
+            dynPart.bounds.bottom - fontPx * baselineOffset,
+          ];
+          if (cloned.text.style) cloned.text.style.horizontalScale = 1;
+          if (Array.isArray(cloned.text.styleRuns)) {
+            for (const run of cloned.text.styleRuns) {
+              if (run.style) run.style.horizontalScale = 1;
+            }
+          }
+          cloned.left = dynPart.bounds.left;
+          cloned.right = dynPart.bounds.right;
+          cloned.top = dynPart.bounds.top;
+          cloned.bottom = dynPart.bounds.bottom;
+        } else if (dynPart && cloned.vectorMask?.paths) {
+          const curLeft = typeof cloned.left === 'number' ? cloned.left : dynPart.bounds.left;
+          const curTop = typeof cloned.top === 'number' ? cloned.top : dynPart.bounds.top;
+          const curW = Math.max(1, (typeof cloned.right === 'number' ? cloned.right : curLeft + 1) - curLeft);
+          const curH = Math.max(1, (typeof cloned.bottom === 'number' ? cloned.bottom : curTop + 1) - curTop);
+          const dynW = Math.max(1, dynPart.bounds.right - dynPart.bounds.left);
+          const dynH = Math.max(1, dynPart.bounds.bottom - dynPart.bounds.top);
+          for (const path of cloned.vectorMask.paths) {
+            if (!path.knots) continue;
+            for (const knot of path.knots) {
+              if (!Array.isArray(knot.points)) continue;
+              for (let i = 0; i < knot.points.length; i += 2) {
+                knot.points[i] = dynPart.bounds.left + ((knot.points[i] - curLeft) / curW) * dynW;
+                knot.points[i + 1] = dynPart.bounds.top + ((knot.points[i + 1] - curTop) / curH) * dynH;
+              }
+            }
+          }
+          updateBoundsFromVectorMask(cloned);
+        }
+
         if (virtualBoxId && layerAdjustments[virtualBoxId]) {
           appliedAdjustmentLayerIds.add(virtualBoxId);
           applyPartAdjustmentToPsdLayer(
             cloned,
             {
               ...layerAdjustments[virtualBoxId],
-              origBounds: undefined,
-              origTransform: undefined,
+              // Base pristina sobre a geometria DINÂMICA recém-construída:
+              // o ajuste manual compõe exatamente como na prévia
+              // (applyPartAdjustmentTransform sobre a parte dinâmica —
+              // escala/rotação em torno do centro dos bounds dinâmicos).
+              // Com os bounds virtuais salvos e sem origTransform, a
+              // composição escalava a partir da ÂNCORA do clone: na
+              // vírgula da caixa (scale 2,5× salvo), o glifo saía
+              // ~45px acima da prévia (correção 2026-12-09, P10a).
+              origBounds:
+                typeof cloned.left === 'number' &&
+                typeof cloned.right === 'number' &&
+                typeof cloned.top === 'number' &&
+                typeof cloned.bottom === 'number' &&
+                cloned.right > cloned.left &&
+                cloned.bottom > cloned.top
+                  ? {
+                      left: cloned.left,
+                      top: cloned.top,
+                      right: cloned.right,
+                      bottom: cloned.bottom,
+                    }
+                  : layerAdjustments[virtualBoxId].origBounds,
+              origTransform:
+                cloned.text?.transform && cloned.text.transform.length === 6
+                  ? ([...cloned.text.transform] as [number, number, number, number, number, number])
+                  : undefined,
             },
             false
           );
@@ -3822,6 +4570,47 @@ function scaleAndCenterPriceLayer(
     }
   }
 
+  // Rede de segurança (Etapa 5): mede o AABB final das camadas de preço e
+  // AVISA se algum glifo sair da página — sem bloquear e sem mover nada.
+  const injectedBoxPriceLayers: Layer[] = [];
+  const collectInjectedBoxLayers = (container: { children?: Layer[] }) => {
+    if (!container?.children) return;
+    for (const child of container.children) {
+      if (
+        child.text &&
+        !child.hidden &&
+        (child.name === '46' ||
+          child.name === '68' ||
+          child.name === '32' ||
+          child.name === '28' ||
+          child.name === '20' ||
+          child.name === ',  cópia 3' ||
+          child.name === ', cópia 3')
+      ) {
+        injectedBoxPriceLayers.push(child);
+      }
+      if (child.children) collectInjectedBoxLayers(child);
+    }
+  };
+  collectInjectedBoxLayers(psd);
+  const exportWarnings = collectOffPagePriceWarnings(psd, [
+    { layer: resolvedWholeLayer, label: 'inteiro do preço' },
+    { layer: resolvedFractionLayer, label: 'centavos do preço' },
+    { layer: resolveLayerByPath(psd, payload.roles.decimalLayerId), label: 'vírgula do preço' },
+    {
+      layer: resolveLayerByPath(psd, payload.roles.boxWholeLayerId),
+      label: 'inteiro da caixa',
+    },
+    {
+      layer: resolveLayerByPath(psd, payload.roles.boxFractionLayerId),
+      label: 'centavos da caixa',
+    },
+    ...injectedBoxPriceLayers.map(layer => ({ layer, label: 'preço da caixa' })),
+  ]);
+  for (const warning of exportWarnings) {
+    console.warn(`[Skalee Cartaz] ${warning}`);
+  }
+
   let outBytes: ArrayBuffer;
   try {
     preparePsdForWriting(psd);
@@ -3848,5 +4637,10 @@ function scaleAndCenterPriceLayer(
     return { ok: false, error: `Falha ao gravar PSD derivado: ${e instanceof Error ? e.message : String(e)}`, outputPsdPath: payload.outputPsdPath };
   }
 
-  return { ok: true, outputPsdPath: payload.outputPsdPath, bytes: new Uint8Array(outBytes) };
+  return {
+    ok: true,
+    outputPsdPath: payload.outputPsdPath,
+    bytes: new Uint8Array(outBytes),
+    ...(exportWarnings.length > 0 ? { warnings: exportWarnings } : {}),
+  };
 }

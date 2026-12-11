@@ -252,3 +252,110 @@ export function computeWholePriceLimits(args: {
   const availableWidth = Math.max(120, safeRightLimit - safeLeftLimit);
   return { safeLeftLimit, safeRightLimit, availableWidth };
 }
+
+// ---------------------------------------------------------------------------
+// Geometria de GRUPO do preço nos modos caixa e destaque (correção 2026-12-09).
+//
+// A prévia (importedRenderer) sempre calculou o layout do grupo a partir dos
+// bounds do ARTWORK (a geometria salva no .skcartaz), enquanto a exportação
+// recalculava a partir dos bounds PÓS-RENDER do PSD — que mudam a cada
+// salvamento, porque o app reaponta a fonte para o PSD já exportado. O
+// resultado era um espelho quebrado e não idempotente: no caixa, a base do
+// preço saía +61px no PSD e a faixa 87px mais estreita; no destaque, o
+// inteiro saía 430–810px acima da prévia. Estas duas funções são a ÚNICA
+// fórmula dos dois modos: recebem bounds do artwork e devolvem o layout do
+// grupo (centro, escala). Prévia e exportação as consomem sem divergir.
+// ---------------------------------------------------------------------------
+
+/** Layout de grupo do preço: mapear cada camada por (centroX, origCenterY) → (centroX, effectiveCenterY) com `scale`. */
+export interface GroupPriceLayout {
+  centerX: number;
+  origCenterY: number;
+  effectiveCenterY: number;
+  scale: number;
+  /** Linha divisória da faixa da caixa (0,821 × altura), usada como teto no caixa. */
+  boxDividerY: number;
+}
+
+/**
+ * Modo caixa: o grupo do preço (inteiro + fração, com vírgula, régua e
+ * embalagem mapeados em volta do mesmo pivô) é reduzido para 0,64 e
+ * recentrado em 63% da altura, sem invadir o obstáculo superior (título/
+ * complemento) nem a faixa da caixa. Fórmula idêntica à que a prévia usa em
+ * `getCaixaAdaptedPriceTransform` — os bounds de entrada são os do artwork.
+ */
+export function computeCaixaGroupLayout(args: {
+  canvasW: number;
+  canvasH: number;
+  /** Topo do vão inteiro+fração nos bounds do artwork. */
+  priceTop: number;
+  /** Base do vão inteiro+fração nos bounds do artwork. */
+  priceBottom: number;
+  /** Maior `bounds.bottom` entre título e complemento (bounds do artwork); 0 quando ausentes. */
+  obstacleBottom: number;
+}): GroupPriceLayout {
+  const centerX = args.canvasW / 2;
+  const origCenterY = (args.priceTop + args.priceBottom) / 2;
+  const boxDividerY = Math.round(args.canvasH * 0.821);
+  const targetCenterY = args.canvasH * 0.63;
+  const scale = 0.64;
+  const scaledHalfH = ((args.priceBottom - args.priceTop) * scale) / 2;
+  const safeMinCenterY =
+    args.obstacleBottom > 0 ? args.obstacleBottom + scaledHalfH + 15 : args.canvasH * 0.58;
+  const maxAllowedCenterY = boxDividerY - scaledHalfH - 12;
+  const effectiveCenterY = Math.min(maxAllowedCenterY, Math.max(targetCenterY, safeMinCenterY));
+  return { centerX, origCenterY, effectiveCenterY, scale, boxDividerY };
+}
+
+/**
+ * Modo destaque: o grupo do preço (inteiro, fração, vírgula, régua e
+ * embalagem) é escalado para preencher a faixa vertical livre entre os
+ * textos do topo (já deslocados) e a base útil da página (ou a faixa da
+ * caixa, quando ativa). Fórmula idêntica à que a prévia usa em
+ * `getDestaqueLayoutTransform` — piso de escala 0,72, tetos 1,28 (destaque
+ * puro) e 1,12 (destaque com caixa), altura útil mínima de 24% do canvas.
+ * `availTop`/`availBottom` são calculados por quem chama (a prévia usa os
+ * textos deslocados; a exportação usa os bounds do artwork deslocados pelo
+ * mesmo `topShiftY`).
+ */
+export function computeDestaqueGroupLayout(args: {
+  canvasW: number;
+  canvasH: number;
+  priceMinX: number;
+  priceMaxX: number;
+  priceMinY: number;
+  priceMaxY: number;
+  availTop: number;
+  availBottom: number;
+  caixaActive: boolean;
+}): GroupPriceLayout {
+  const centerX = args.canvasW / 2;
+  const origCenterY = (args.priceMinY + args.priceMaxY) / 2;
+  const priceSpanW = Math.max(1, args.priceMaxX - args.priceMinX);
+  const priceSpanH = Math.max(1, args.priceMaxY - args.priceMinY);
+  const availH = Math.max(args.canvasH * 0.24, args.availBottom - args.availTop);
+  const maxDistFromCenterX = Math.max(
+    Math.abs(args.priceMinX - centerX),
+    Math.abs(args.priceMaxX - centerX),
+    priceSpanW / 2
+  );
+  const maxScaleByWidth = (args.canvasW * 0.455) / Math.max(1, maxDistFromCenterX);
+  const maxScaleByHeight = (availH * 0.92) / priceSpanH;
+  const maxAllowedScale = args.caixaActive ? 1.12 : 1.28;
+  const scale = Number(
+    Math.max(0.72, Math.min(maxAllowedScale, maxScaleByWidth, maxScaleByHeight)).toFixed(3)
+  );
+  const scaledHalfH = (priceSpanH * scale) / 2;
+  const idealCenterY = (args.availTop + args.availBottom) / 2;
+  const effectiveCenterY = Math.min(
+    args.availBottom - scaledHalfH,
+    Math.max(args.availTop + scaledHalfH, idealCenterY)
+  );
+  return {
+    centerX,
+    origCenterY,
+    effectiveCenterY,
+    scale,
+    boxDividerY: Math.round(args.canvasH * 0.821),
+  };
+}

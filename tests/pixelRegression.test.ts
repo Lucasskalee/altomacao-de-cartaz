@@ -10,6 +10,8 @@ import {
   exportDerivedPsdDirect,
   executeScantechDirectExportJob,
   extractLayerAdjustmentsFromArtwork,
+  extractArtworkPartBounds,
+  extractArtworkPartTransforms,
   type ScantechDirectExportIo,
 } from '../src/features/scantech/directExport';
 import { resolveFontFamily, resolveFontWeight } from '../src/components/editor/importedRenderer';
@@ -731,4 +733,552 @@ test('P8. Guaraná real: rodapé de vencimento renderizado, texto solto ausente,
     if (imageDescriptor) Object.defineProperty(globalThis, 'Image', imageDescriptor);
     else delete (globalThis as any).Image;
   }
+});
+
+// ============================================================================
+// P9/P10/P11 — Correção do corte em caixa/destaque (2026-12-09)
+// Diagnóstico: ~/workspace/diagnostico-corte-caixa-destaque.md. A causa raiz
+// não era o bitmap (0,00% de perda) e sim a reaplicação NÃO idempotente dos
+// ajustes + layouts de grupo calculados de bounds pós-render: salvar duas
+// vezes desfazia a rotação de 180° do inteiro, alargava-o 1,66× e jogava
+// 71,45% do glifo para fora da página; o espelho prévia×PSD quebrava no
+// caixa (base +61px, faixa 87px mais estreita) e no destaque (inteiro
+// 430–810px acima da prévia). P9 prova a idempotência, P10 o espelho e
+// P11 o scaleX da vírgula no caixa.
+// ============================================================================
+
+function findLayerDeep(psd: Psd, name: string): Layer {
+  const walk = (layers?: Layer[]): Layer | undefined => {
+    for (const l of layers ?? []) {
+      if (l.name === name) return l;
+      const found = walk(l.children);
+      if (found) return found;
+    }
+    return undefined;
+  };
+  const layer = walk(psd.children);
+  assert.ok(layer, `camada "${name}" deve existir no PSD`);
+  return layer!;
+}
+
+/** Caixa de tinta do bitmap gravado da camada (canvas + posição no documento). */
+function layerInkBox(layer: Layer): (Box & { count: number }) | null {
+  if (!layer.canvas) return null;
+  const local = alphaBBox(alphaMask(layer.canvas), 32);
+  if (!local) return null;
+  return {
+    left: (layer.left ?? 0) + local.left,
+    top: (layer.top ?? 0) + local.top,
+    right: (layer.left ?? 0) + local.right,
+    bottom: (layer.top ?? 0) + local.bottom,
+    count: local.count,
+  };
+}
+
+/** Caixa do glifo a partir da geometria TySh final (rasterização independente). */
+function layerGlyphBox(psd: Psd, layer: Layer): (Box & { count: number }) | null {
+  const text = (layer.text?.text ?? '').trim();
+  if (!text) return null;
+  return alphaBBox(renderReference(psd.width, psd.height, layer, text), 32);
+}
+
+function knotExtremes(layer: Layer): Box | null {
+  const paths = layer.vectorMask?.paths;
+  if (!paths?.length) return null;
+  let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+  for (const path of paths) {
+    for (const knot of path.knots ?? []) {
+      const pts = knot.points ?? [];
+      for (let i = 0; i < pts.length; i += 2) {
+        if (Number.isFinite(pts[i]) && Number.isFinite(pts[i + 1])) {
+          left = Math.min(left, pts[i]);
+          right = Math.max(right, pts[i]);
+          top = Math.min(top, pts[i + 1]);
+          bottom = Math.max(bottom, pts[i + 1]);
+        }
+      }
+    }
+  }
+  return Number.isFinite(left) ? { left, top, right, bottom } : null;
+}
+
+function assertBoxClose(label: string, a: Box, b: Box, tol: number): void {
+  for (const edge of ['left', 'top', 'right', 'bottom'] as const) {
+    assert.ok(
+      Math.abs(a[edge] - b[edge]) <= tol,
+      `${label}: borda ${edge} difere ${(a[edge] - b[edge]).toFixed(1)}px (a=${JSON.stringify(a)} b=${JSON.stringify(b)} tol=${tol})`
+    );
+  }
+}
+
+function fixtureArtworkAndSource(): { artwork: ImportedArtwork; source: ArrayBuffer } {
+  const doc = deserialize(readFileSync(FIXTURE_SKCARTAZ, 'utf8'));
+  if (doc.layout.template !== 'imported-psd') throw new Error('template PSD esperado');
+  const raw = readFileSync(FIXTURE_PSD);
+  return {
+    artwork: doc.layout.artwork as ImportedArtwork,
+    source: raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength) as ArrayBuffer,
+  };
+}
+
+function fixtureCaixaPayload(sourcePsdBuffer: ArrayBuffer, artwork: ImportedArtwork, outputPsdPath: string) {
+  return {
+    sourcePsdBuffer,
+    outputPsdPath,
+    title: '3 CORAÇÕES',
+    complement: 'LATA',
+    category: 'ACHOCOLATADO EM PÓ',
+    packaging: '350G',
+    whole: '8',
+    fraction: '95',
+    hasBoxPrice: true,
+    boxQuantity: 12,
+    boxUnitLabel: 'UND.',
+    boxWhole: '107',
+    boxFraction: '40',
+    boxPackageType: 'caixa' as const,
+    posterModel: 'caixa',
+    layerAdjustments: extractLayerAdjustmentsFromArtwork(artwork),
+    artworkBounds: extractArtworkPartBounds(artwork),
+    artworkTransforms: extractArtworkPartTransforms(artwork),
+    roles: {
+      wholeLayerId: '11',
+      fractionLayerId: '9',
+      decimalLayerId: '8',
+      fractionRuleLayerId: '7',
+      categoryLayerId: '2',
+      titleLayerId: '12',
+      complementLayerId: '4',
+      packagingLayerId: '5',
+    },
+  };
+}
+
+async function exportFixtureCaixa(source: ArrayBuffer, artwork: ImportedArtwork, out: string) {
+  const res = await exportDerivedPsdDirect(fixtureCaixaPayload(source.slice(0), artwork, out) as any);
+  assert.equal(res.ok, true, res.ok ? '' : res.error);
+  return res.bytes!;
+}
+
+test('P9. Idempotência: exportar 2× seguidas (caixa, fixture real) = mesma geometria e mesmos pixels', { skip: !HAS_FIXTURE }, async () => {
+  const { artwork, source } = fixtureArtworkAndSource();
+  const e1 = await exportFixtureCaixa(source, artwork, 'C:/fake/p9-e1.psd');
+  const e2 = await exportFixtureCaixa(toArrayBuffer(Buffer.from(e1)), artwork, 'C:/fake/p9-e2.psd');
+  const e3 = await exportFixtureCaixa(toArrayBuffer(Buffer.from(e2)), artwork, 'C:/fake/p9-e3.psd');
+  const psd1 = readPsd(toArrayBuffer(Buffer.from(e1)), { throwForMissingFeatures: false });
+  const psd2 = readPsd(toArrayBuffer(Buffer.from(e2)), { throwForMissingFeatures: false });
+  const psd3 = readPsd(toArrayBuffer(Buffer.from(e3)), { throwForMissingFeatures: false });
+
+  const textLayers = ['8', '95', ', ', '350G', '46', '68', ',  cópia 3', 'CAIXA COM ', '12 UND. '];
+  for (const name of textLayers) {
+    const l1 = findLayerDeep(psd1, name);
+    const l2 = findLayerDeep(psd2, name);
+    const l3 = findLayerDeep(psd3, name);
+    const t1 = l1.text!.transform!;
+    const t2 = l2.text!.transform!;
+    const t3 = l3.text!.transform!;
+    for (let i = 0; i < 6; i++) {
+      const tol = i < 4 ? 0.6 : 2;
+      assert.ok(
+        Math.abs(t1[i] - t2[i]) <= tol && Math.abs(t2[i] - t3[i]) <= tol,
+        `P9 "${name}": transform deve ser idêntico entre exportações (componente ${i}: E1=${t1[i].toFixed(2)} E2=${t2[i].toFixed(2)} E3=${t3[i].toFixed(2)})`
+      );
+    }
+    const ink1 = layerInkBox(l1);
+    const ink2 = layerInkBox(l2);
+    assert.ok(ink1 && ink2, `P9 "${name}": bitmaps devem existir`);
+    assertBoxClose(`P9 "${name}" tinta E1×E2`, ink1!, ink2!, 2);
+  }
+
+  // Rotação de 180° do inteiro preservada em TODAS as exportações.
+  const wholeT = findLayerDeep(psd2, '8').text!.transform!;
+  assert.ok(wholeT[0] < 0 && wholeT[3] < 0, `P9: rotação de 180° preservada em E2 (a=${wholeT[0].toFixed(2)}, d=${wholeT[3].toFixed(2)})`);
+
+  // Régua dos centavos (forma vetorial): os knots — a geometria real da
+  // forma — ficam estáveis (os bounds gravados de formas são derivados do
+  // canvas herdado pelo ag-psd, comportamento pré-existente).
+  const rule1 = knotExtremes(findLayerDeep(psd1, 'Rectangle 3'));
+  const rule2 = knotExtremes(findLayerDeep(psd2, 'Rectangle 3'));
+  assert.ok(rule1 && rule2, 'P9: régua deve ter knots');
+  assertBoxClose('P9 régua knots E1×E2', rule1!, rule2!, 4);
+
+  // Pixels finais: composites de E1 e E2 praticamente idênticos.
+  const comp1 = buildCompositeCanvasFromLayers(psd1) as any;
+  const comp2 = buildCompositeCanvasFromLayers(psd2) as any;
+  assert.ok(comp1 && comp2, 'P9: composites devem ser reconstruídos');
+  const m1 = alphaMask(comp1);
+  const m2 = alphaMask(comp2);
+  let diff = 0;
+  const totalPx = m1.width * m1.height;
+  for (let i = 0; i < m1.data.length; i += 4) {
+    if (
+      Math.abs(m1.data[i] - m2.data[i]) > 24 ||
+      Math.abs(m1.data[i + 1] - m2.data[i + 1]) > 24 ||
+      Math.abs(m1.data[i + 2] - m2.data[i + 2]) > 24
+    ) {
+      diff++;
+    }
+  }
+  const diffPct = (diff / totalPx) * 100;
+  console.log(`[P9] composite E1×E2: pixels diferentes=${diff}/${totalPx} (${diffPct.toFixed(3)}%)`);
+  assert.ok(diffPct <= 1, `P9: composite E1×E2 deve ser quase idêntico (${diffPct.toFixed(3)}% diferentes)`);
+
+  // E o inteiro rotacionado continua ÍNTEGRO em E1 (bitmap cobre o glifo
+  // dentro da página; o que passa da borda é o ajuste manual do usuário).
+  const whole1 = findLayerDeep(psd1, '8');
+  const refMask = renderReference(psd1.width, psd1.height, whole1, '8');
+  const res = assertBitmapCoversGlyph('P9 inteiro 180° em E1', refMask, whole1, 'p9-e1-8');
+  console.log(`[P9] "8" E1: perdidos=${res.lost}/${res.total}`);
+});
+
+// ---- P10: espelho prévia × PSD ---------------------------------------------
+
+/** Componentes conexos de pixels "magenta" (cor sentinela das partes de preço). */
+function magentaComponents(canvas: any): Array<Box & { count: number; cx: number; cy: number }> {
+  const ctx = canvas.getContext('2d');
+  const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  const W = canvas.width;
+  const H = canvas.height;
+  const mask = new Uint8Array(W * H);
+  for (let i = 0; i < W * H; i++) {
+    const r = img.data[i * 4];
+    const g = img.data[i * 4 + 1];
+    const b = img.data[i * 4 + 2];
+    if (r > 200 && b > 200 && g < 150) mask[i] = 1;
+  }
+  const visited = new Uint8Array(W * H);
+  const comps: Array<Box & { count: number; cx: number; cy: number }> = [];
+  const stack: number[] = [];
+  for (let start = 0; start < W * H; start++) {
+    if (!mask[start] || visited[start]) continue;
+    let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity, count = 0;
+    stack.length = 0;
+    stack.push(start);
+    visited[start] = 1;
+    while (stack.length > 0) {
+      const p = stack.pop()!;
+      const x = p % W;
+      const y = (p / W) | 0;
+      count++;
+      if (x < left) left = x;
+      if (x > right) right = x;
+      if (y < top) top = y;
+      if (y > bottom) bottom = y;
+      if (x > 0 && mask[p - 1] && !visited[p - 1]) { visited[p - 1] = 1; stack.push(p - 1); }
+      if (x < W - 1 && mask[p + 1] && !visited[p + 1]) { visited[p + 1] = 1; stack.push(p + 1); }
+      if (y > 0 && mask[p - W] && !visited[p - W]) { visited[p - W] = 1; stack.push(p - W); }
+      if (y < H - 1 && mask[p + W] && !visited[p + W]) { visited[p + W] = 1; stack.push(p + W); }
+    }
+    if (count >= 8) {
+      comps.push({
+        left, top, right: right + 1, bottom: bottom + 1, count,
+        cx: (left + right + 1) / 2, cy: (top + bottom + 1) / 2,
+      });
+    }
+  }
+  return comps;
+}
+
+function magentaArtwork(artwork: ImportedArtwork): ImportedArtwork {
+  const clone = JSON.parse(JSON.stringify(artwork)) as ImportedArtwork;
+  for (const part of [...(clone.priceParts ?? []), ...(clone.templateParts ?? []), ...(clone.boxParts ?? [])]) {
+    (part as any).color = '#ff00ff';
+  }
+  return clone;
+}
+
+/** Caixa de TODOS os pixels magenta do canvas (prévia isolada de uma parte). */
+function magentaBBoxAll(canvas: any, yMin = 0): { left: number; top: number; right: number; bottom: number } | null {
+  const ctx = canvas.getContext('2d');
+  const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity, count = 0;
+  for (let y = yMin; y < canvas.height; y++) {
+    for (let x = 0; x < canvas.width; x++) {
+      const i = (y * canvas.width + x) * 4;
+      if (img.data[i] > 200 && img.data[i + 2] > 200 && img.data[i + 1] < 150) {
+        count++;
+        if (x < left) left = x;
+        if (x > right) right = x;
+        if (y < top) top = y;
+        if (y > bottom) bottom = y;
+      }
+    }
+  }
+  return count >= 8 ? { left, top, right: right + 1, bottom: bottom + 1 } : null;
+}
+
+/**
+ * Espelho de UMA parte usando uma prévia ISOLADA (só ela visível): no
+ * destaque ampliado as partes se encostam (a vírgula toca o "8") e a
+ * segmentação por componentes da prévia completa funde vizinhos — o
+ * isolamento mede a mesma geometria sem contaminação, pois o layout de
+ * grupo não depende da visibilidade das partes.
+ */
+function assertMirrorIsolated(
+  label: string,
+  exported: Psd,
+  previewCanvas: any,
+  part: { layerName: string; text: string },
+  tol = 8,
+  yMin = 0
+): void {
+  const layer = findLayerDeep(exported, part.layerName);
+  const glyph = layerGlyphBox(exported, layer);
+  assert.ok(glyph, `${label} "${part.text}": glifo exportado deve existir`);
+  const box = magentaBBoxAll(previewCanvas, yMin);
+  assert.ok(box, `${label} "${part.text}": prévia isolada deve ter pixels magenta`);
+  const delta = {
+    left: Math.abs(box!.left - glyph!.left),
+    top: Math.abs(box!.top - glyph!.top),
+    right: Math.abs(box!.right - glyph!.right),
+    bottom: Math.abs(box!.bottom - glyph!.bottom),
+  };
+  console.log(
+    `[P10] ${label} "${part.text}": Δ esq=${delta.left} topo=${delta.top} dir=${delta.right} base=${delta.bottom} (prévia ${box!.left},${box!.top}→${box!.right},${box!.bottom} × PSD ${glyph!.left},${glyph!.top}→${glyph!.right},${glyph!.bottom})`
+  );
+  assert.ok(
+    delta.left <= tol && delta.top <= tol && delta.right <= tol && delta.bottom <= tol,
+    `${label} "${part.text}": espelho prévia×PSD deve ficar dentro de ~${tol}px (${JSON.stringify(delta)})`
+  );
+}
+
+function assertMirrorBoxes(
+  label: string,
+  exported: Psd,
+  previewCanvas: any,
+  parts: Array<{ layerName: string; text: string; tol?: number }>
+): void {
+  const comps = magentaComponents(previewCanvas);
+  assert.ok(comps.length >= 1, `${label}: prévia deve ter componentes magenta`);
+  for (const part of parts) {
+    const layer = findLayerDeep(exported, part.layerName);
+    const glyph = layerGlyphBox(exported, layer);
+    assert.ok(glyph, `${label} "${part.text}": glifo exportado deve existir`);
+    // Uma parte pode ter VÁRIOS glifos ("95", "350G", "107"): o espelho é
+    // a UNIÃO dos componentes da prévia que sobrepõem a caixa do glifo
+    // exportado (sobreposição ≥ 20% da área do próprio componente, para
+    // vizinhos que só encostam na caixa não contaminarem a união).
+    const overlapping = comps.filter(comp => {
+      const ix = Math.max(0, Math.min(comp.right, glyph!.right) - Math.max(comp.left, glyph!.left));
+      const iy = Math.max(0, Math.min(comp.bottom, glyph!.bottom) - Math.max(comp.top, glyph!.top));
+      const inter = ix * iy;
+      const area = (comp.right - comp.left) * (comp.bottom - comp.top);
+      return area > 0 && inter / area >= 0.2;
+    });
+    assert.ok(
+      overlapping.length > 0,
+      `${label} "${part.text}": nenhum componente da prévia sobrepõe o glifo do PSD (${glyph!.left},${glyph!.top}→${glyph!.right},${glyph!.bottom})`
+    );
+    const union = {
+      left: Math.min(...overlapping.map(c => c.left)),
+      top: Math.min(...overlapping.map(c => c.top)),
+      right: Math.max(...overlapping.map(c => c.right)),
+      bottom: Math.max(...overlapping.map(c => c.bottom)),
+    };
+    const delta = {
+      left: Math.abs(union.left - glyph!.left),
+      top: Math.abs(union.top - glyph!.top),
+      right: Math.abs(union.right - glyph!.right),
+      bottom: Math.abs(union.bottom - glyph!.bottom),
+    };
+    console.log(
+      `[P10] ${label} "${part.text}": Δ esq=${delta.left} topo=${delta.top} dir=${delta.right} base=${delta.bottom} (prévia ${union.left},${union.top}→${union.right},${union.bottom} × PSD ${glyph!.left},${glyph!.top}→${glyph!.right},${glyph!.bottom})`
+    );
+    const tol = part.tol ?? 8;
+    assert.ok(
+      delta.left <= tol && delta.top <= tol && delta.right <= tol && delta.bottom <= tol,
+      `${label} "${part.text}": espelho prévia×PSD deve ficar dentro de ~${tol}px (${JSON.stringify(delta)})`
+    );
+  }
+}
+
+test('P10a. Espelho prévia×PSD no CAIXA (fixture real): posições do grupo do preço e da faixa', { skip: !HAS_FIXTURE }, async () => {
+  const { drawImported } = await import('../src/components/editor/importedRenderer');
+  const { Image: NapiImage } = await import('@napi-rs/canvas');
+  const imageDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'Image');
+  Object.defineProperty(globalThis, 'Image', { configurable: true, value: NapiImage });
+  try {
+    const { artwork, source } = fixtureArtworkAndSource();
+    const preview = createCanvas(1179, 1770) as any;
+    await drawImported(preview, magentaArtwork(artwork), '8,95', 1179, 1770, undefined, {
+      hasBoxPrice: true,
+      boxPrice: '107,40',
+      boxQuantity: 12,
+      boxUnitLabel: 'UND.',
+      boxPackageType: 'caixa',
+    });
+    saveEvidence('p10a-previa-caixa', preview);
+    const e1 = await exportFixtureCaixa(source, artwork, 'C:/fake/p10a.psd');
+    const exported = readPsd(toArrayBuffer(Buffer.from(e1)), { throwForMissingFeatures: false });
+    assertMirrorBoxes('caixa', exported, preview, [
+      { layerName: '8', text: '8 (inteiro)' },
+      { layerName: '95', text: '95 (centavos)' },
+      { layerName: ', ', text: ', (vírgula)' },
+      // Embalagem: tolerância de 12px. A prévia desenha textos de template
+      // centrando a TINTA na caixa de tinta original (drawTextLayer), e a
+      // rasterização de referência centra a tinta na ÂNCORA do transform;
+      // na Brush Hand, os bearings assimétricos do "350G" deslocam a tinta
+      // em ~9px entre os dois critérios — a geometria do transform (âncora,
+      // escalas, layout de grupo) é idêntica dos dois lados.
+      { layerName: '350G', text: '350G (embalagem)', tol: 12 },
+    ]);
+    // Faixa da caixa em prévias ISOLADAS por parte: na prévia completa a
+    // faixa é desenhada duas vezes (seção da caixa + overlay das partes
+    // editáveis) e a união de componentes mistura as duas renderizações.
+    const bandPreview = async (keepRole: string) => {
+      const clone = magentaArtwork(artwork);
+      for (const part of clone.boxParts ?? []) {
+        if (part.role !== keepRole) (part as any).hidden = true;
+      }
+      const canvas = createCanvas(1179, 1770) as any;
+      await drawImported(canvas, clone, '8,95', 1179, 1770, undefined, {
+        hasBoxPrice: true,
+        boxPrice: '107,40',
+        boxQuantity: 12,
+        boxUnitLabel: 'UND.',
+        boxPackageType: 'caixa',
+      });
+      return canvas;
+    };
+    assertMirrorIsolated('caixa', exported, await bandPreview('boxWhole'), { layerName: '46', text: '107 (inteiro da caixa)' }, 8, 1440);
+    assertMirrorIsolated('caixa', exported, await bandPreview('boxFraction'), { layerName: '68', text: '40 (centavos da caixa)' }, 8, 1440);
+    assertMirrorIsolated('caixa', exported, await bandPreview('boxDecimal'), { layerName: ',  cópia 3', text: ', (vírgula da caixa)' }, 8, 1440);
+  } finally {
+    if (imageDescriptor) Object.defineProperty(globalThis, 'Image', imageDescriptor);
+    else delete (globalThis as any).Image;
+  }
+});
+
+function destaqueArtwork(): ImportedArtwork {
+  const pixel = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  return {
+    kind: 'imported-psd',
+    compatibility: 'ready',
+    source: { fileName: 'destaque-sintetico.psd', sha256: 'c'.repeat(64), sourcePath: null },
+    canvas: { width: 1179, height: 1770, resolutionPpi: 300, fit: 'contain' },
+    staticBackground: pixel,
+    originalPreview: pixel,
+    posterModel: 'destaque',
+    priceParts: [
+      { role: 'whole', layerId: '3', bounds: { left: 128, top: 815, right: 525, bottom: 1695 }, fontSize: 50, fontFamily: 'Zullia', originalText: '8', color: '#e97858', transform: [14.7974, 0.0205, 3.2519, 21.9053, 388.3, 1693.28], adjustments: { dx: 10, scale: 1.1 } },
+      { role: 'fraction', layerId: '4', bounds: { left: 544, top: 815, right: 1027, bottom: 1349 }, fontSize: 50, fontFamily: 'Zullia', originalText: '95', color: '#e97858', transform: [7.8557, 0.0125, 1.5918, 13.306, 824.03, 1351.93], adjustments: { dx: 10 } },
+      { role: 'decimal', layerId: '5', bounds: { left: 562, top: 1443, right: 639, bottom: 1572 }, fontSize: 50, fontFamily: 'Zullia', originalText: ',', color: '#e97858', transform: [10.8996, 0, 0, 12.4026, 605.47, 1530.2], adjustments: { scaleX: 1.5 } },
+      { role: 'fractionRule', layerId: '6', bounds: { left: 559, top: 1385, right: 972, bottom: 1417 }, fontSize: 50, fontFamily: 'Zullia', originalText: '-', color: '#e97858', transform: [8, 0, 0, 2, 765.5, 1410] },
+    ],
+    templateParts: [
+      { role: 'category', layerId: '0', bounds: { left: 112, top: 388, right: 1058, bottom: 588 }, fontSize: 50, fontFamily: 'ArialMT', originalText: 'ACHOCOLATADO EM PÓ', color: '#000000', transform: [1.2, 0, 0, 2.2, 585, 560] },
+      { role: 'title', layerId: '1', bounds: { left: 156, top: 591, right: 726, bottom: 767 }, fontSize: 50, fontFamily: 'Zullia', originalText: '3 CORAÇÕES', color: '#000000', transform: [2.33, 0, 0, 2.52, 441, 750] },
+      { role: 'complement', layerId: '2', bounds: { left: 766, top: 633, right: 1033, bottom: 724 }, fontSize: 50, fontFamily: 'Zullia', originalText: 'LATA', color: '#000000', transform: [2.33, 0, 0, 2.52, 895.55, 724.02] },
+      { role: 'packaging', layerId: '7', bounds: { left: 737, top: 1448, right: 978, bottom: 1603 }, fontSize: 50, fontFamily: 'BrushHandNew', originalText: '350G', color: '#e97858', transform: [2.4557, 0, 0.5699, 4.5757, 865.83, 1601.34], adjustments: { dx: 10 } },
+    ],
+    layers: [],
+    warnings: [],
+  } as unknown as ImportedArtwork;
+}
+
+function buildDestaquePsdBuffer(artwork: ImportedArtwork): ArrayBuffer {
+  const blank = (w: number, h: number) => createCanvas(Math.max(1, w), Math.max(1, h));
+  const all = [...(artwork.templateParts ?? []), ...(artwork.priceParts ?? [])]
+    .slice()
+    .sort((a, b) => Number(a.layerId) - Number(b.layerId));
+  const psd: any = {
+    width: 1179, height: 1770, channels: 3, bitsPerChannel: 8, colorMode: 3,
+    children: all.map(part => ({
+      name: part.originalText,
+      left: part.bounds.left, top: part.bounds.top, right: part.bounds.right, bottom: part.bounds.bottom,
+      canvas: blank(part.bounds.right - part.bounds.left, part.bounds.bottom - part.bounds.top),
+      text: {
+        text: part.originalText,
+        transform: [...(part.transform as number[])],
+        style: { font: { name: part.fontFamily ?? 'Zullia' }, fontSize: 50, fillColor: cmykRed },
+        // PSDs reais de loja (fixture do Achocolatado) têm as camadas de
+        // texto com justificação CENTRALIZADA; sem isto o ag-psd assume
+        // "left" ao gravar/ler e a renderização do PSD ancora o glifo na
+        // esquerda da âncora, divergindo da prévia (que ancora no centro).
+        paragraphStyle: { justification: 'center' },
+      },
+    })),
+  };
+  const out: any = writePsd(psd);
+  return toArrayBuffer(Buffer.isBuffer(out) ? out : Buffer.from(out as ArrayBuffer));
+}
+
+test('P10b. Espelho prévia×PSD no DESTAQUE (sintético): posições do grupo do preço', async () => {
+  const { drawImported } = await import('../src/components/editor/importedRenderer');
+  const { Image: NapiImage } = await import('@napi-rs/canvas');
+  const imageDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'Image');
+  Object.defineProperty(globalThis, 'Image', { configurable: true, value: NapiImage });
+  try {
+    const artwork = destaqueArtwork();
+    const preview = createCanvas(1179, 1770) as any;
+    await drawImported(preview, magentaArtwork(artwork), '8,95', 1179, 1770, undefined, undefined);
+    saveEvidence('p10b-previa-destaque', preview);
+
+    const res = await exportDerivedPsdDirect({
+      sourcePsdBuffer: buildDestaquePsdBuffer(artwork),
+      outputPsdPath: 'C:/fake/p10b.psd',
+      title: '3 CORAÇÕES',
+      complement: 'LATA',
+      category: 'ACHOCOLATADO EM PÓ',
+      packaging: '350G',
+      whole: '8',
+      fraction: '95',
+      posterModel: 'destaque',
+      layerAdjustments: extractLayerAdjustmentsFromArtwork(artwork),
+      artworkBounds: extractArtworkPartBounds(artwork),
+      artworkTransforms: extractArtworkPartTransforms(artwork),
+      roles: {
+        wholeLayerId: '3',
+        fractionLayerId: '4',
+        decimalLayerId: '5',
+        fractionRuleLayerId: '6',
+        categoryLayerId: '0',
+        titleLayerId: '1',
+        complementLayerId: '2',
+        packagingLayerId: '7',
+      },
+    } as any);
+    assert.equal(res.ok, true, res.ok ? '' : res.error);
+    const exported = readPsd(toArrayBuffer(Buffer.from(res.bytes!)), { throwForMissingFeatures: false });
+    // Prévias ISOLADAS por parte: no destaque ampliado, a vírgula encosta
+    // no "8" e a segmentação por componentes fundiria os dois.
+    const isolatedPreview = async (keepRole: string) => {
+      const clone = magentaArtwork(artwork);
+      for (const part of [...(clone.priceParts ?? []), ...(clone.templateParts ?? [])]) {
+        if (part.role !== keepRole) (part as any).hidden = true;
+      }
+      const canvas = createCanvas(1179, 1770) as any;
+      await drawImported(canvas, clone, '8,95', 1179, 1770, undefined, undefined);
+      return canvas;
+    };
+    assertMirrorIsolated('destaque', exported, await isolatedPreview('whole'), { layerName: '8', text: '8 (inteiro)' });
+    assertMirrorIsolated('destaque', exported, await isolatedPreview('fraction'), { layerName: '95', text: '95 (centavos)' });
+    assertMirrorIsolated('destaque', exported, await isolatedPreview('decimal'), { layerName: ',', text: ', (vírgula)' });
+    assertMirrorIsolated('destaque', exported, await isolatedPreview('packaging'), { layerName: '350G', text: '350G (embalagem)' }, 12);
+  } finally {
+    if (imageDescriptor) Object.defineProperty(globalThis, 'Image', imageDescriptor);
+    else delete (globalThis as any).Image;
+  }
+});
+
+test('P11. Caixa: vírgula unitária preserva o scaleX manual (1,66×) na exportação', { skip: !HAS_FIXTURE }, async () => {
+  const { artwork, source } = fixtureArtworkAndSource();
+  const e1 = await exportFixtureCaixa(source, artwork, 'C:/fake/p11.psd');
+  const exported = readPsd(toArrayBuffer(Buffer.from(e1)), { throwForMissingFeatures: false });
+  const comma = findLayerDeep(exported, ', ');
+  const t = comma.text!.transform!;
+  // Matriz esperada: a = 10,8996 (original) × 1,66 (scaleX manual) × 0,64
+  // (layout do caixa) = 11,58; d = 12,4026 × 0,64 = 7,94 (scaleY = 1).
+  // Antes da correção a vírgula recebia só o deslocamento: a ficava 10,9×0,64.
+  const expectedA = 10.8996 * 1.66 * 0.64;
+  const expectedD = 12.4026 * 0.64;
+  console.log(`[P11] vírgula: a=${t[0].toFixed(2)} (esperado ≈${expectedA.toFixed(2)}) d=${t[3].toFixed(2)} (esperado ≈${expectedD.toFixed(2)})`);
+  assert.ok(Math.abs(t[0] - expectedA) <= 0.35, `P11: scaleX da vírgula deve estar na matriz (a=${t[0].toFixed(2)}, esperado ≈${expectedA.toFixed(2)})`);
+  assert.ok(Math.abs(t[3] - expectedD) <= 0.35, `P11: d da vírgula deve ser o layout puro (d=${t[3].toFixed(2)}, esperado ≈${expectedD.toFixed(2)})`);
+  const ratio = t[0] / (10.8996 * 0.64);
+  assert.ok(Math.abs(ratio - 1.66) <= 0.05, `P11: razão a/(original×layout) deve ser o scaleX 1,66 (obtido ${ratio.toFixed(3)})`);
+  // E o bitmap da vírgula cobre o glifo da geometria final.
+  const refMask = renderReference(exported.width, exported.height, comma, ',');
+  const res = assertBitmapCoversGlyph('P11 vírgula do caixa', refMask, comma, 'p11-virgula');
+  console.log(`[P11] vírgula: perdidos=${res.lost}/${res.total}`);
 });

@@ -35,7 +35,7 @@ import {
 import { readPsdByPath, selectPsd } from '../features/psd/service';
 import { analyzePsd, buildArtwork } from '../features/psd/importer';
 import { hasUnmappedTextLayersInArtwork, prepareLinkedArtworkAutomatically } from '../features/psd/editLinkedArtwork';
-import { exportDerivedPsdDirect, extractLayerAdjustmentsFromArtwork } from '../features/scantech/directExport';
+import { exportDerivedPsdDirect, extractLayerAdjustmentsFromArtwork, extractArtworkPartBounds, extractArtworkPartTransforms } from '../features/scantech/directExport';
 import { createOfficialDocument, fetchTemplateBuffer, getPosterModel, switchPosterModel } from '../features/psd/templateService';
 import { renderCartazPreviewDataUrl } from '../components/library/PosterThumbnail';
 import { recordSaveVersion } from '../features/cartazes/saveHistory';
@@ -1320,6 +1320,8 @@ export function useCartaz(options?: UseCartazOptions) {
               unitBadgeMode: (d.product as any).unitBadgeMode,
               posterModel: getPosterModel(d),
               layerAdjustments: extractLayerAdjustmentsFromArtwork(d.layout.artwork),
+              artworkBounds: extractArtworkPartBounds(d.layout.artwork),
+              artworkTransforms: extractArtworkPartTransforms(d.layout.artwork),
               roles: {
                 wholeLayerId: wholePart?.layerId,
                 fractionLayerId: fractionPart?.layerId,

@@ -4,6 +4,8 @@ import type { PreparedPosterRenderPlan } from './posterRenderPlan';
 import {
   boxWholeHorizontalCompression,
   computeBoxWholeFit,
+  computeCaixaGroupLayout,
+  computeDestaqueGroupLayout,
   computeHorizontalScale,
   computeInjectedBoxWholeFontPx,
   computeSafePriceFactor,
@@ -1027,19 +1029,14 @@ export function getCaixaAdaptedPriceTransform(
 
   const canvasW = artwork.canvas.width;
   const canvasH = artwork.canvas.height;
-  const centerX = canvasW / 2;
   const wholePart = artwork.priceParts?.find(p => p.role === 'whole');
   const fracPart = artwork.priceParts?.find(p => p.role === 'fraction');
-  const origTop = wholePart
+  const priceTop = wholePart
     ? Math.min(wholePart.bounds.top, fracPart?.bounds.top ?? wholePart.bounds.top)
     : canvasH * 0.5;
-  const origBottom = wholePart
+  const priceBottom = wholePart
     ? Math.max(wholePart.bounds.bottom, fracPart?.bounds.bottom ?? wholePart.bounds.bottom)
     : canvasH * 0.8;
-  const origCenterY = (origTop + origBottom) / 2;
-  const boxDividerY = Math.round(canvasH * 0.821);
-  const targetCenterY = canvasH * 0.63;
-  const scale = 0.64;
 
   const compPart =
     artwork.templateParts?.find(p => p.role === 'complement') ||
@@ -1047,13 +1044,23 @@ export function getCaixaAdaptedPriceTransform(
   const titlePart =
     artwork.templateParts?.find(p => p.role === 'title') ||
     artwork.priceParts?.find(p => p.role === 'title');
-  const maxTopObstacle = Math.max(compPart?.bounds.bottom ?? 0, titlePart?.bounds.bottom ?? 0);
-  const scaledHalfH = ((origBottom - origTop) * scale) / 2;
-  const safeMinCenterY = maxTopObstacle > 0 ? maxTopObstacle + scaledHalfH + 15 : canvasH * 0.58;
-  const maxAllowedCenterY = boxDividerY - scaledHalfH - 12;
-  const effectiveCenterY = Math.min(maxAllowedCenterY, Math.max(targetCenterY, safeMinCenterY));
+  const obstacleBottom = Math.max(compPart?.bounds.bottom ?? 0, titlePart?.bounds.bottom ?? 0);
 
-  return { centerX, origCenterY, effectiveCenterY, scale };
+  // Fórmula ÚNICA do grupo (priceLayout) — a exportação PSD usa a mesma
+  // função com os mesmos bounds do artwork (correção 2026-12-09).
+  const layout = computeCaixaGroupLayout({
+    canvasW,
+    canvasH,
+    priceTop,
+    priceBottom,
+    obstacleBottom,
+  });
+  return {
+    centerX: layout.centerX,
+    origCenterY: layout.origCenterY,
+    effectiveCenterY: layout.effectiveCenterY,
+    scale: layout.scale,
+  };
 }
 
 /**
@@ -1112,10 +1119,6 @@ export function getDestaqueLayoutTransform(
   const priceMaxY =
     priceParts.length > 0 ? Math.max(...priceParts.map(p => p.bounds.bottom)) : canvasH * 0.85;
 
-  const priceOrigCenterY = (priceMinY + priceMaxY) / 2;
-  const priceSpanW = Math.max(1, priceMaxX - priceMinX);
-  const priceSpanH = Math.max(1, priceMaxY - priceMinY);
-
   const availTop =
     topParts.length > 0
       ? shiftedTextsBottom + Math.round(canvasH * 0.032)
@@ -1124,31 +1127,26 @@ export function getDestaqueLayoutTransform(
   const availBottom = isCaixaActive
     ? boxDividerY - Math.round(canvasH * 0.022)
     : Math.round(canvasH * 0.945);
-  const availH = Math.max(canvasH * 0.24, availBottom - availTop);
 
-  const maxDistFromCenterX = Math.max(
-    Math.abs(priceMinX - centerX),
-    Math.abs(priceMaxX - centerX),
-    priceSpanW / 2
-  );
-  const safeHalfW = canvasW * 0.455;
-  const maxScaleX = safeHalfW / Math.max(1, maxDistFromCenterX);
-  const maxScaleY = (availH * 0.92) / priceSpanH;
-  const maxAllowedScale = isCaixaActive ? 1.12 : 1.28;
-  const scale = Number(Math.max(0.72, Math.min(maxAllowedScale, maxScaleX, maxScaleY)).toFixed(3));
-
-  const scaledHalfH = (priceSpanH * scale) / 2;
-  const idealCenterY = (availTop + availBottom) / 2;
-  const effectiveCenterY = Math.min(
-    availBottom - scaledHalfH,
-    Math.max(availTop + scaledHalfH, idealCenterY)
-  );
+  // Fórmula ÚNICA do grupo (priceLayout) — a exportação PSD usa a mesma
+  // função com os mesmos bounds do artwork (correção 2026-12-09).
+  const layout = computeDestaqueGroupLayout({
+    canvasW,
+    canvasH,
+    priceMinX,
+    priceMaxX,
+    priceMinY,
+    priceMaxY,
+    availTop,
+    availBottom,
+    caixaActive: isCaixaActive,
+  });
 
   const priceTransform: PartLayoutTransform = {
-    centerX,
-    origCenterY: priceOrigCenterY,
-    effectiveCenterY,
-    scale,
+    centerX: layout.centerX,
+    origCenterY: layout.origCenterY,
+    effectiveCenterY: layout.effectiveCenterY,
+    scale: layout.scale,
   };
 
   return {
