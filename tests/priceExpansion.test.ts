@@ -9,10 +9,22 @@ import {
   type PriceExpansionPartInput,
 } from '../src/features/scantech/priceLayout';
 import {
+  attachSkaleeMetadataToPsd,
+  buildSkaleePsdMetadata,
   parseSkaleeMetadataJson,
+  readSkaleeMetadataFromPsd,
   SKALEE_PSD_METADATA_VERSION,
+  type SkaleeOriginalEntry,
 } from '../src/features/scantech/skaleePsdMetadata';
-import { computeArtworkExpansionPlan } from '../src/components/editor/importedRenderer';
+import type { Psd } from 'ag-psd';
+import {
+  computeArtworkExpansionPlan,
+  computeExpansionPlanForPrice,
+  getEffectivePartBoundsInArtwork,
+  getUnionPartBounds,
+  getUnrotatedPartBoxInArtwork,
+  isPointInPartBounds,
+} from '../src/components/editor/importedRenderer';
 import type { ImportedArtwork, ImportedPricePart } from '../src/features/cartazes/types';
 
 // ============================================================================
@@ -298,4 +310,128 @@ test('Metadados v2: registro de expansão válido é aceito; v1 continua legíve
     expansion: { ruleVersion: 1, main: 0.5, box: 1 },
   });
   assert.equal(invalid.status, 'incompatible');
+});
+
+// ---- Geometria única render × interação (correção 2026-12-11, Ponto 1) -----
+
+test('Geometria única: caixa de interação com plano = caixa mapeada por expandBoxAroundPivotX', () => {
+  const artwork = syntheticArtwork();
+  const plan = computeArtworkExpansionPlan(artwork, undefined, '21', '98');
+  assert.ok(plan);
+  assert.equal(plan!.main.factor, PRICE_EXPANSION_MAX_FACTOR);
+  for (const role of ['whole', 'fraction', 'decimal', 'fractionRule'] as const) {
+    const pricePart = artwork.priceParts.find(p => p.role === role)!;
+    const semPlano = getUnrotatedPartBoxInArtwork(pricePart, artwork);
+    const comPlano = getUnrotatedPartBoxInArtwork(pricePart, artwork, undefined, plan);
+    const esperado = expandBoxAroundPivotX(semPlano, plan!.main.factor, plan!.main.pivotX);
+    assert.ok(Math.abs(comPlano.left - esperado.left) < 0.001, `${role}: left`);
+    assert.ok(Math.abs(comPlano.right - esperado.right) < 0.001, `${role}: right`);
+    assert.equal(comPlano.top, semPlano.top, `${role}: top intacto`);
+    assert.equal(comPlano.bottom, semPlano.bottom, `${role}: bottom intacto`);
+    const effSem = getEffectivePartBoundsInArtwork(pricePart, artwork);
+    const effCom = getEffectivePartBoundsInArtwork(pricePart, artwork, undefined, plan);
+    const effEsperado = expandBoxAroundPivotX(effSem, plan!.main.factor, plan!.main.pivotX);
+    assert.ok(Math.abs(effCom.left - effEsperado.left) < 0.001, `${role}: AABB left`);
+    assert.ok(Math.abs(effCom.right - effEsperado.right) < 0.001, `${role}: AABB right`);
+  }
+  // 'packaging' (a unidade, ex.: "UN") é papel do conjunto principal:
+  // acompanha o plano como no desenho.
+  const packaging = artwork.templateParts.find(p => p.role === 'packaging')!;
+  const packSem = getUnrotatedPartBoxInArtwork(packaging, artwork);
+  const packCom = getUnrotatedPartBoxInArtwork(packaging, artwork, undefined, plan);
+  const packEsperado = expandBoxAroundPivotX(packSem, plan!.main.factor, plan!.main.pivotX);
+  assert.ok(Math.abs(packCom.left - packEsperado.left) < 0.001, 'packaging: left expandido');
+  assert.ok(Math.abs(packCom.right - packEsperado.right) < 0.001, 'packaging: right expandido');
+});
+
+test('Geometria única: com fator 1 (ou plano nulo) as caixas são idênticas às de antes', () => {
+  const artwork = syntheticArtwork();
+  const planFator1 = computeArtworkExpansionPlan(artwork, undefined, '4', '99');
+  assert.ok(planFator1);
+  assert.equal(planFator1!.main.factor, 1);
+  for (const pricePart of artwork.priceParts) {
+    const semPlano = getUnrotatedPartBoxInArtwork(pricePart, artwork);
+    assert.deepEqual(getUnrotatedPartBoxInArtwork(pricePart, artwork, undefined, planFator1), semPlano);
+    assert.deepEqual(getUnrotatedPartBoxInArtwork(pricePart, artwork, undefined, null), semPlano);
+    assert.deepEqual(
+      getEffectivePartBoundsInArtwork(pricePart, artwork, undefined, planFator1),
+      getEffectivePartBoundsInArtwork(pricePart, artwork)
+    );
+  }
+  // Vencimento: o helper devolve plano nulo — geometria congelada.
+  const vencimento = syntheticArtwork({ posterModel: 'vencimento' });
+  assert.equal(computeExpansionPlanForPrice(vencimento, '21,98', { forcePriceExpansion: true }), null);
+});
+
+test('Geometria única: hit-test acerta na borda expandida e união cobre o conjunto expandido', () => {
+  const artwork = syntheticArtwork();
+  const plan = computeArtworkExpansionPlan(artwork, undefined, '21', '98');
+  assert.ok(plan);
+  const fraction = artwork.priceParts.find(p => p.role === 'fraction')!;
+  const comPlano = getUnrotatedPartBoxInArtwork(fraction, artwork, undefined, plan);
+  // Fração sintética: 625..745; pivô do conjunto = 610; fator 1,45 →
+  // borda direita expandida = 610 + 135 × 1,45 = 805,75.
+  assert.ok(Math.abs(comPlano.right - 805.75) < 0.01, `right expandido=${comPlano.right}`);
+  const pt = { x: comPlano.right - 5, y: 870 };
+  assert.equal(isPointInPartBounds(pt, fraction, 0, artwork, undefined, plan), true);
+  assert.equal(isPointInPartBounds(pt, fraction, 0, artwork, undefined, null), false);
+  const union = getUnionPartBounds(artwork.priceParts, artwork, undefined, plan);
+  assert.ok(union);
+  // União sem plano vai até o packaging? Não: priceParts = 430..750
+  // (fractionRule) → expandida: 610 + 140 × 1,45 = 813.
+  assert.ok(Math.abs(union!.right - 813) < 0.01, `união right=${union!.right}`);
+  const unionSem = getUnionPartBounds(artwork.priceParts, artwork);
+  assert.equal(unionSem!.right, 750);
+});
+
+// ---- Cópia compatível v1 (correção 2026-12-11, Ponto 3) ---------------------
+
+test('Metadados: bloco v1 sai sem o registro de expansão e continua legível; padrão segue v2', () => {
+  const layer = {
+    name: '21',
+    left: 100,
+    top: 200,
+    right: 300,
+    bottom: 400,
+    text: { text: '21', transform: [2, 0, 0, 4, 100, 400] },
+  };
+  const makePsd = () =>
+    ({ width: 1179, height: 1770, children: [layer] }) as unknown as Psd;
+  const originals: SkaleeOriginalEntry[] = [
+    {
+      layerId: '0',
+      role: 'whole',
+      bounds: { left: 100, top: 200, right: 300, bottom: 400 },
+      transform: [2, 0, 0, 4, 100, 400],
+      adjustment: null,
+      originalText: '21',
+    },
+  ];
+  const expansion = { ruleVersion: 1, main: 1.3, box: 1 };
+
+  const v1 = buildSkaleePsdMetadata(makePsd(), {
+    mode: 'oferta',
+    originals,
+    expansion,
+    version: 1,
+  });
+  assert.equal(v1.version, 1, 'cópia compatível grava versão 1');
+  assert.equal(v1.expansion, undefined, 'cópia compatível NÃO carrega o registro de expansão');
+  assert.equal(v1.parts.length, 1, 'originais/finais presentes no bloco v1');
+  assert.deepEqual(v1.parts[0].originalTransform, [2, 0, 0, 4, 100, 400]);
+  assert.equal(parseSkaleeMetadataJson(JSON.parse(JSON.stringify(v1))).status, 'ok',
+    'o bloco v1 é aceito pelo parser (semântica que as builds 128/129 aplicam)');
+
+  const v2 = buildSkaleePsdMetadata(makePsd(), { mode: 'oferta', originals, expansion });
+  assert.equal(v2.version, SKALEE_PSD_METADATA_VERSION, 'exportação padrão segue na versão corrente');
+  assert.equal(v2.expansion?.main, 1.3, 'exportação padrão mantém o registro de expansão');
+
+  const psdV1 = makePsd();
+  attachSkaleeMetadataToPsd(psdV1, { mode: 'oferta', originals, expansion, version: 1 });
+  const read = readSkaleeMetadataFromPsd(psdV1);
+  assert.equal(read.status, 'ok');
+  if (read.status === 'ok') {
+    assert.equal(read.metadata.version, 1);
+    assert.equal(read.metadata.expansion, undefined);
+  }
 });

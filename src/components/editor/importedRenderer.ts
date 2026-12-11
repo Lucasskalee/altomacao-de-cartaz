@@ -23,6 +23,7 @@ import {
   computeUpperObstacleBottom,
   computeWholePriceLimits,
   computeWholeWidthFit,
+  expandBoxAroundPivotX,
   MIN_SAFE_HORIZONTAL_SCALE,
   transformDistortion,
   type PriceExpansionObstacle,
@@ -1332,10 +1333,27 @@ export function getEffectivePartBounds(
   };
 }
 
+/**
+ * Grupo de expansão de uma parte, com o MESMO mapeamento papel → plano
+ * do desenho (drawPart): papéis da faixa da caixa → plano `box`; papéis
+ * do conjunto principal → plano `main`; demais papéis → nenhum.
+ * (Correção 2026-12-11, Ponto 1 — geometria única render × interação.)
+ */
+export function expansionGroupForRole(
+  plan: ArtworkPriceExpansionPlan | null | undefined,
+  role: ImportedRole
+): PriceGroupExpansion | null {
+  if (!plan) return null;
+  if (isBoxPriceGroupRole(role)) return plan.box;
+  if (isPriceGroupRole(role)) return plan.main;
+  return null;
+}
+
 export function getUnrotatedPartBoxInArtwork(
   part: ImportedPricePart,
   artwork?: ImportedArtwork | null,
-  hasBoxPrice?: boolean
+  hasBoxPrice?: boolean,
+  expansionPlan?: ArtworkPriceExpansionPlan | null
 ): { left: number; top: number; right: number; bottom: number; cx: number; cy: number; rotation: number } {
   const b = part.bounds;
   const { dx, dy, rotation = 0 } = clampPartAdjustment(part.adjustments);
@@ -1344,21 +1362,33 @@ export function getUnrotatedPartBoxInArtwork(
   const baseCy = (b.top + b.bottom) / 2 + dy;
   const halfW = ((b.right - b.left) / 2) * sx;
   const halfH = ((b.bottom - b.top) / 2) * sy;
+  // Expansão horizontal (Ponto 1, 2026-12-11): composta ENTRE o ajuste
+  // manual e o layout de grupo — na aplicação aos pontos, é a ordem do
+  // desenho (drawPart: o canvas aplica ajuste → expansão → layout).
+  // Só o eixo X muda, em torno do pivô do conjunto. Quando o fator é 1
+  // (ou não há plano), a caixa é idêntica à de antes da correção; e
+  // quando o fator é > 1 o conjunto não tem ajuste manual efetivo
+  // (regra de supressão), logo a ordem ajuste × expansão é inequívoca
+  // exatamente onde a expansão atua.
+  const group = expansionGroupForRole(expansionPlan, part.role);
+  const expCx =
+    group && group.factor > 1 ? group.pivotX + (baseCx - group.pivotX) * group.factor : baseCx;
+  const expHalfW = group && group.factor > 1 ? halfW * group.factor : halfW;
   const layoutTransform = getPartLayoutTransform(part, artwork, hasBoxPrice);
   if (!layoutTransform) {
     return {
-      left: baseCx - halfW,
+      left: expCx - expHalfW,
       top: baseCy - halfH,
-      right: baseCx + halfW,
+      right: expCx + expHalfW,
       bottom: baseCy + halfH,
-      cx: baseCx,
+      cx: expCx,
       cy: baseCy,
       rotation,
     };
   }
-  const cx = layoutTransform.centerX + (baseCx - layoutTransform.centerX) * layoutTransform.scale;
+  const cx = layoutTransform.centerX + (expCx - layoutTransform.centerX) * layoutTransform.scale;
   const cy = layoutTransform.effectiveCenterY + (baseCy - layoutTransform.origCenterY) * layoutTransform.scale;
-  const sHalfW = halfW * layoutTransform.scale;
+  const sHalfW = expHalfW * layoutTransform.scale;
   const sHalfH = halfH * layoutTransform.scale;
   return {
     left: cx - sHalfW,
@@ -1529,14 +1559,33 @@ export function computeArtworkExpansionPlan(
   };
 }
 
+/**
+ * Plano de expansão para as superfícies de INTERAÇÃO (Ponto 1,
+ * 2026-12-11): o mesmo cálculo que o passe de renderização faz dentro
+ * de drawImported (sanitizePrice + computeArtworkExpansionPlan), para a
+ * moldura de seleção, o hit-test, as alças, o marquee, o snap e os
+ * pivôs usarem UM cálculo e UM resultado — nunca uma segunda fórmula.
+ * Quem chama passa os mesmos textos dinâmicos que entrega ao desenho.
+ */
+export function computeExpansionPlanForPrice(
+  artwork: ImportedArtwork,
+  price: string,
+  dynamicTexts: DynamicPosterTexts | undefined,
+  measureCtx?: CanvasRenderingContext2D | null
+): ArtworkPriceExpansionPlan | null {
+  const { whole, fraction } = sanitizePrice(price);
+  return computeArtworkExpansionPlan(artwork, dynamicTexts, whole, fraction, measureCtx);
+}
+
 export function isPointInPartBounds(
   pt: { x: number; y: number },
   part: ImportedPricePart,
   pad: number,
   artwork?: ImportedArtwork | null,
-  hasBoxPrice?: boolean
+  hasBoxPrice?: boolean,
+  expansionPlan?: ArtworkPriceExpansionPlan | null
 ): boolean {
-  const box = getUnrotatedPartBoxInArtwork(part, artwork, hasBoxPrice);
+  const box = getUnrotatedPartBoxInArtwork(part, artwork, hasBoxPrice, expansionPlan);
   let testX = pt.x;
   let testY = pt.y;
   if (box.rotation !== 0) {
@@ -1596,9 +1645,20 @@ export function getRotateHandleGeometry(
 export function getEffectivePartBoundsInArtwork(
   part: ImportedPricePart,
   artwork?: ImportedArtwork | null,
-  hasBoxPrice?: boolean
+  hasBoxPrice?: boolean,
+  expansionPlan?: ArtworkPriceExpansionPlan | null
 ): ArtworkRect {
-  const base = getEffectivePartBounds(part);
+  const rawBase = getEffectivePartBounds(part);
+  // Expansão horizontal (Ponto 1, 2026-12-11): o mapa X em torno do
+  // pivô é monótono e não toca o eixo Y, logo mapear as bordas
+  // esquerda/direita do AABB pós-ajuste produz o AABB exato do desenho
+  // expandido; o layout de grupo compõe depois, como em
+  // getUnrotatedPartBoxInArtwork e no drawPart.
+  const group = expansionGroupForRole(expansionPlan, part.role);
+  const base =
+    group && group.factor > 1
+      ? expandBoxAroundPivotX(rawBase, group.factor, group.pivotX)
+      : rawBase;
   const layoutTransform = getPartLayoutTransform(part, artwork, hasBoxPrice);
   if (!layoutTransform) return base;
   return {
@@ -1640,11 +1700,12 @@ export function getPartsIntersectingRect(
   parts: ImportedPricePart[],
   rect: ArtworkRect,
   artwork?: ImportedArtwork | null,
-  hasBoxPrice?: boolean
+  hasBoxPrice?: boolean,
+  expansionPlan?: ArtworkPriceExpansionPlan | null
 ): ImportedPricePart[] {
   const norm = normalizeArtworkRect(rect.left, rect.top, rect.right, rect.bottom);
   return parts.filter(part => {
-    const eff = getEffectivePartBoundsInArtwork(part, artwork, hasBoxPrice);
+    const eff = getEffectivePartBoundsInArtwork(part, artwork, hasBoxPrice, expansionPlan);
     return (
       eff.left <= norm.right &&
       eff.right >= norm.left &&
@@ -1657,7 +1718,8 @@ export function getPartsIntersectingRect(
 export function getUnionPartBounds(
   parts: ImportedPricePart[],
   artwork?: ImportedArtwork | null,
-  hasBoxPrice?: boolean
+  hasBoxPrice?: boolean,
+  expansionPlan?: ArtworkPriceExpansionPlan | null
 ): ArtworkRect | null {
   if (parts.length === 0) return null;
   let left = Infinity;
@@ -1665,7 +1727,7 @@ export function getUnionPartBounds(
   let right = -Infinity;
   let bottom = -Infinity;
   for (const part of parts) {
-    const eff = getEffectivePartBoundsInArtwork(part, artwork, hasBoxPrice);
+    const eff = getEffectivePartBoundsInArtwork(part, artwork, hasBoxPrice, expansionPlan);
     if (eff.left < left) left = eff.left;
     if (eff.top < top) top = eff.top;
     if (eff.right > right) right = eff.right;
@@ -1915,7 +1977,9 @@ export function computeSnapAdjustment(
   siblingParts: ImportedPricePart[],
   snapToGrid: boolean,
   scaleX = 1,
-  scaleY = 1
+  scaleY = 1,
+  hasBoxPrice?: boolean,
+  expansionPlan?: ArtworkPriceExpansionPlan | null
 ): { dx: number; dy: number; guides: SnapGuides } {
   const w = artwork.canvas.width;
   const h = artwork.canvas.height;
@@ -1966,7 +2030,18 @@ export function computeSnapAdjustment(
   // 2. Sibling parts alignment (top, center, bottom / left, center, right)
   const siblingThreshold = Math.max(6, Math.round(w * 0.009));
   for (const sib of siblingParts) {
-    const sb = getEffectivePartBounds(sib);
+    // Ponto 1 (2026-12-11): o irmão é medido onde ele é DESENHADO.
+    // Sem layout de grupo, o espaço da parte coincide com o do artwork
+    // a menos da expansão horizontal — usa-se a caixa do artwork com o
+    // plano (exata). Com layout de grupo, mantém-se a medição histórica
+    // no espaço da parte: o candidato desta função também é calculado
+    // nesse espaço, e misturar os dois quebraria a comparação. A parte
+    // arrastada NÃO é mapeada de propósito: ao ser movida ela ganha
+    // ajuste manual, e a expansão do conjunto dela é suprimida — o
+    // plano corrente (fator 1 nesse estado) já reflete isso.
+    const sb = getPartLayoutTransform(sib, artwork, hasBoxPrice)
+      ? getEffectivePartBounds(sib)
+      : getEffectivePartBoundsInArtwork(sib, artwork, hasBoxPrice, expansionPlan);
     const sibCx = (sb.left + sb.right) / 2;
     const sibCy = (sb.top + sb.bottom) / 2;
 
@@ -2009,7 +2084,8 @@ export function computeGroupSnapAdjustment(
   artwork: ImportedArtwork,
   siblingParts: ImportedPricePart[],
   snapToGrid: boolean,
-  hasBoxPrice?: boolean
+  hasBoxPrice?: boolean,
+  expansionPlan?: ArtworkPriceExpansionPlan | null
 ): { deltaX: number; deltaY: number; guides: SnapGuides } {
   if (selectedParts.length === 0) {
     return { deltaX: rawDeltaX, deltaY: rawDeltaY, guides: { verticalX: null, horizontalY: null } };
@@ -2024,7 +2100,8 @@ export function computeGroupSnapAdjustment(
     const eff = getEffectivePartBoundsInArtwork(
       { ...part, adjustments: init },
       artwork,
-      hasBoxPrice
+      hasBoxPrice,
+      expansionPlan
     );
     origLeft = Math.min(origLeft, eff.left);
     origRight = Math.max(origRight, eff.right);
@@ -2074,7 +2151,7 @@ export function computeGroupSnapAdjustment(
   const siblingThreshold = Math.max(6, Math.round(w * 0.009));
   for (const sib of siblingParts) {
     if (sib.hidden) continue;
-    const sb = getEffectivePartBoundsInArtwork(sib, artwork, hasBoxPrice);
+    const sb = getEffectivePartBoundsInArtwork(sib, artwork, hasBoxPrice, expansionPlan);
     const sibCx = (sb.left + sb.right) / 2;
     const sibCy = (sb.top + sb.bottom) / 2;
     trySnapX(candCx, sibCx, siblingThreshold);
@@ -2556,13 +2633,13 @@ export async function drawImported(
     const keySet = new Set(activeSelectedKeys);
     const selectedParts = allDrawableParts.filter(p => keySet.has(getPartKey(p)));
     if (selectedParts.length === 1) {
-      drawSelectedPartOverlay(context, selectedParts[0], artwork, dynamicTexts);
+      drawSelectedPartOverlay(context, selectedParts[0], artwork, dynamicTexts, expansionPlan);
     } else if (selectedParts.length > 1) {
-      drawMultiSelectedPartsOverlay(context, selectedParts, artwork, dynamicTexts);
+      drawMultiSelectedPartsOverlay(context, selectedParts, artwork, dynamicTexts, expansionPlan);
     }
   }
   if (dynamicTexts?.marqueePreview) {
-    drawMarqueeOverlay(context, dynamicTexts.marqueePreview, allDrawableParts, artwork, dynamicTexts);
+    drawMarqueeOverlay(context, dynamicTexts.marqueePreview, allDrawableParts, artwork, dynamicTexts, expansionPlan);
   }
   if (dynamicTexts?.transformReadout) {
     drawTransformReadout(context, dynamicTexts.transformReadout, artwork);
@@ -2694,10 +2771,11 @@ function drawSelectedPartOverlay(
   context: CanvasRenderingContext2D,
   part: ImportedPricePart,
   artwork: ImportedArtwork,
-  dynamicTexts?: DynamicPosterTexts
+  dynamicTexts?: DynamicPosterTexts,
+  expansionPlan?: ArtworkPriceExpansionPlan | null
 ) {
-  const box = getUnrotatedPartBoxInArtwork(part, artwork, dynamicTexts?.hasBoxPrice);
-  const effAabb = getEffectivePartBoundsInArtwork(part, artwork, dynamicTexts?.hasBoxPrice);
+  const box = getUnrotatedPartBoxInArtwork(part, artwork, dynamicTexts?.hasBoxPrice, expansionPlan);
+  const effAabb = getEffectivePartBoundsInArtwork(part, artwork, dynamicTexts?.hasBoxPrice, expansionPlan);
   const pad = Math.max(4, artwork.canvas.width * 0.006);
   const left = box.left - pad;
   const top = box.top - pad;
@@ -2785,9 +2863,10 @@ function drawMultiSelectedPartsOverlay(
   context: CanvasRenderingContext2D,
   selectedParts: ImportedPricePart[],
   artwork: ImportedArtwork,
-  dynamicTexts?: DynamicPosterTexts
+  dynamicTexts?: DynamicPosterTexts,
+  expansionPlan?: ArtworkPriceExpansionPlan | null
 ) {
-  const union = getUnionPartBounds(selectedParts, artwork, dynamicTexts?.hasBoxPrice);
+  const union = getUnionPartBounds(selectedParts, artwork, dynamicTexts?.hasBoxPrice, expansionPlan);
   if (!union) return;
   const pad = Math.max(4, artwork.canvas.width * 0.006);
   const left = union.left - pad;
@@ -2802,7 +2881,7 @@ function drawMultiSelectedPartsOverlay(
 
   // 1. Subtle individual layer outlines inside the group
   for (const part of selectedParts) {
-    const eff = getEffectivePartBoundsInArtwork(part, artwork, dynamicTexts?.hasBoxPrice);
+    const eff = getEffectivePartBoundsInArtwork(part, artwork, dynamicTexts?.hasBoxPrice, expansionPlan);
     context.fillStyle = 'rgba(37, 99, 235, 0.07)';
     context.fillRect(eff.left, eff.top, eff.right - eff.left, eff.bottom - eff.top);
     context.strokeStyle = 'rgba(37, 99, 235, 0.55)';
@@ -2910,7 +2989,8 @@ function drawMarqueeOverlay(
   marquee: MarqueePreview,
   allParts: ImportedPricePart[],
   artwork: ImportedArtwork,
-  dynamicTexts?: DynamicPosterTexts
+  dynamicTexts?: DynamicPosterTexts,
+  expansionPlan?: ArtworkPriceExpansionPlan | null
 ) {
   const rect = normalizeArtworkRect(
     marquee.rect.left,
@@ -2926,9 +3006,9 @@ function drawMarqueeOverlay(
 
   // Live highlight on every visible layer currently touched by the marquee box
   const visibleParts = allParts.filter(part => !part.hidden);
-  const intersecting = getPartsIntersectingRect(visibleParts, rect, artwork, dynamicTexts?.hasBoxPrice);
+  const intersecting = getPartsIntersectingRect(visibleParts, rect, artwork, dynamicTexts?.hasBoxPrice, expansionPlan);
   for (const part of intersecting) {
-    const eff = getEffectivePartBoundsInArtwork(part, artwork, dynamicTexts?.hasBoxPrice);
+    const eff = getEffectivePartBoundsInArtwork(part, artwork, dynamicTexts?.hasBoxPrice, expansionPlan);
     context.fillStyle = 'rgba(37, 99, 235, 0.12)';
     context.fillRect(eff.left, eff.top, eff.right - eff.left, eff.bottom - eff.top);
     context.strokeStyle = 'rgba(37, 99, 235, 0.85)';

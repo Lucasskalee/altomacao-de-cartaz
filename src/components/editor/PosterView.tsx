@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { ImportedArtwork, PartAdjustment, PosterTemplateModel } from '../../features/cartazes/types';
 import {
   clampPartAdjustment,
+  computeExpansionPlanForPrice,
   computeGroupAxisScaleAdjustments,
   computeGroupRotationAdjustments,
   computeGroupScaleAdjustments,
@@ -21,6 +22,7 @@ import {
   isPointInPartBounds,
   normalizeArtworkRect,
   snapRotationAngle,
+  type ArtworkPriceExpansionPlan,
   type ClampedPartAdjustment,
   type MarqueePreview,
   type SnapGuides,
@@ -421,6 +423,53 @@ function ImportedPosterView({
     };
   };
 
+  // Plano de expansão da INTERAÇÃO (correção 2026-12-11, Ponto 1): o
+  // MESMO cálculo do passe de renderização (computeExpansionPlanForPrice
+  // com os mesmos textos dinâmicos que o desenho recebe via
+  // dynamicPayload), cacheado por identidade do artwork + campos do
+  // poster. Moldura de seleção, hit-test, alças, marquee, snap e
+  // shift+arrastar passam a ler a geometria EXPANDIDA — idêntica à
+  // desenhada — em vez da geometria sem expansão. Como o plano deriva
+  // do estado corrente, durante um arrastar o conjunto arrastado tem
+  // ajuste manual e o seu fator é 1 (supressão), nos dois lados.
+  const interactionPlanCacheRef = useRef<{
+    artwork: ImportedArtwork | null;
+    key: string;
+    plan: ArtworkPriceExpansionPlan | null;
+  }>({ artwork: null, key: '', plan: null });
+  const getInteractionExpansionPlan = (): ArtworkPriceExpansionPlan | null => {
+    const artwork = poster.artwork;
+    if (!artwork) return null;
+    const key = [
+      poster.price,
+      poster.hasBoxPrice ? '1' : '0',
+      poster.boxPrice ?? '',
+      poster.boxQuantity ?? '',
+      poster.boxUnitLabel ?? '',
+      poster.boxPackageType ?? '',
+      poster.boxPackageLabel ?? '',
+      poster.priceExpansion ? '1' : '0',
+    ].join('|');
+    const cache = interactionPlanCacheRef.current;
+    if (cache.artwork === artwork && cache.key === key) return cache.plan;
+    const plan = computeExpansionPlanForPrice(
+      artwork,
+      poster.price,
+      {
+        hasBoxPrice: poster.hasBoxPrice,
+        boxPrice: poster.boxPrice,
+        boxQuantity: poster.boxQuantity,
+        boxUnitLabel: poster.boxUnitLabel,
+        boxPackageType: poster.boxPackageType,
+        boxPackageLabel: poster.boxPackageLabel,
+        forcePriceExpansion: poster.priceExpansion,
+      },
+      ref.current?.getContext('2d') ?? null
+    );
+    interactionPlanCacheRef.current = { artwork, key, plan };
+    return plan;
+  };
+
   const getSelectionHandleHit = (
     pt: { x: number; y: number },
     parts: ReturnType<typeof getEditableParts>,
@@ -448,7 +497,7 @@ function ImportedPosterView({
     let union: { left: number; top: number; right: number; bottom: number };
 
     if (selectedParts.length === 1) {
-      const box = getUnrotatedPartBoxInArtwork(selectedParts[0], poster.artwork, poster.hasBoxPrice);
+      const box = getUnrotatedPartBoxInArtwork(selectedParts[0], poster.artwork, poster.hasBoxPrice, getInteractionExpansionPlan());
       union = { left: box.left, top: box.top, right: box.right, bottom: box.bottom };
       boxLeft = box.left - pad;
       boxRight = box.right + pad;
@@ -466,7 +515,7 @@ function ImportedPosterView({
         };
       }
     } else {
-      const groupUnion = getUnionPartBounds(selectedParts, poster.artwork, poster.hasBoxPrice);
+      const groupUnion = getUnionPartBounds(selectedParts, poster.artwork, poster.hasBoxPrice, getInteractionExpansionPlan());
       if (!groupUnion) return null;
       union = groupUnion;
       boxLeft = groupUnion.left - pad;
@@ -538,6 +587,7 @@ function ImportedPosterView({
 
     const parts = getEditableParts(poster.artwork, poster);
     const pad = Math.max(8, poster.artwork.canvas.width * 0.01);
+    const expansionPlan = getInteractionExpansionPlan();
 
     const buildAdjustmentMap = (keys: string[]) => {
       const keySet = new Set(keys);
@@ -619,7 +669,7 @@ function ImportedPosterView({
           const currentAdj = clampPartAdjustment(primaryPart.adjustments);
           const groupMap = resolveActiveTransformMap(primaryPart);
           const targetParts = parts.filter(p => Object.prototype.hasOwnProperty.call(groupMap, getPartKey(p)));
-          const targetUnion = getUnionPartBounds(targetParts, poster.artwork, poster.hasBoxPrice) ?? handleHit.union;
+          const targetUnion = getUnionPartBounds(targetParts, poster.artwork, poster.hasBoxPrice, expansionPlan) ?? handleHit.union;
           const cx = (targetUnion.left + targetUnion.right) / 2;
           const cy = (targetUnion.top + targetUnion.bottom) / 2;
 
@@ -682,8 +732,8 @@ function ImportedPosterView({
     const visibleParts = parts.filter(part => !part.hidden);
     const hits = visibleParts
       .map(part => {
-        const eff = getEffectivePartBoundsInArtwork(part, poster.artwork, poster.hasBoxPrice);
-        const hit = isPointInPartBounds(pt, part, pad, poster.artwork, poster.hasBoxPrice);
+        const eff = getEffectivePartBoundsInArtwork(part, poster.artwork, poster.hasBoxPrice, expansionPlan);
+        const hit = isPointInPartBounds(pt, part, pad, poster.artwork, poster.hasBoxPrice, expansionPlan);
         const area = Math.max(1, (eff.right - eff.left) * (eff.bottom - eff.top));
         return { part, eff, hit, area };
       })
@@ -702,7 +752,7 @@ function ImportedPosterView({
       if (activeSelectedKeys.length > 0) {
         const keySet = new Set(activeSelectedKeys);
         const selParts = parts.filter(p => keySet.has(getPartKey(p)));
-        selectedUnion = getUnionPartBounds(selParts, poster.artwork, poster.hasBoxPrice);
+        selectedUnion = getUnionPartBounds(selParts, poster.artwork, poster.hasBoxPrice, expansionPlan);
         if (
           selectedUnion &&
           pt.x >= selectedUnion.left - pad &&
@@ -721,9 +771,9 @@ function ImportedPosterView({
           const groupMap = resolveActiveTransformMap(primaryPart);
           const targetParts = parts.filter(p => Object.prototype.hasOwnProperty.call(groupMap, getPartKey(p)));
           const targetUnion =
-            getUnionPartBounds(targetParts, poster.artwork, poster.hasBoxPrice) ??
+            getUnionPartBounds(targetParts, poster.artwork, poster.hasBoxPrice, expansionPlan) ??
             selectedUnion ??
-            getEffectivePartBoundsInArtwork(primaryPart, poster.artwork, poster.hasBoxPrice);
+            getEffectivePartBoundsInArtwork(primaryPart, poster.artwork, poster.hasBoxPrice, expansionPlan);
           dragStateRef.current = {
             mode: 'shift-stretch',
             partKey: primaryKey,
@@ -781,7 +831,7 @@ function ImportedPosterView({
     if (!event.shiftKey && activeSelectedKeys.length > 1) {
       const keySet = new Set(activeSelectedKeys);
       const selectedParts = parts.filter(p => keySet.has(getPartKey(p)));
-      const union = getUnionPartBounds(selectedParts, poster.artwork, poster.hasBoxPrice);
+      const union = getUnionPartBounds(selectedParts, poster.artwork, poster.hasBoxPrice, expansionPlan);
       if (
         union &&
         pt.x >= union.left - pad &&
@@ -815,6 +865,7 @@ function ImportedPosterView({
     const pt = clientToArtworkPoint(event.clientX, event.clientY);
     if (!pt) return;
 
+    const expansionPlan = getInteractionExpansionPlan();
     const drag = dragStateRef.current;
     if (drag) {
       if (drag.mode === 'marquee') {
@@ -864,7 +915,8 @@ function ImportedPosterView({
               poster.artwork,
               siblings,
               showGrid,
-              poster.hasBoxPrice
+              poster.hasBoxPrice,
+              expansionPlan
             );
             artDeltaX = snapped.deltaX;
             artDeltaY = snapped.deltaY;
@@ -915,7 +967,9 @@ function ImportedPosterView({
               siblings,
               showGrid,
               drag.origAdj.scaleX ?? 1,
-              drag.origAdj.scaleY ?? 1
+              drag.origAdj.scaleY ?? 1,
+              poster.hasBoxPrice,
+              expansionPlan
             );
             finalDx = snapped.dx;
             finalDy = snapped.dy;
@@ -1150,7 +1204,7 @@ function ImportedPosterView({
     }
     const pad = Math.max(8, poster.artwork.canvas.width * 0.01);
     const overPart = parts.find(
-      part => !part.hidden && isPointInPartBounds(pt, part, pad, poster.artwork, poster.hasBoxPrice)
+      part => !part.hidden && isPointInPartBounds(pt, part, pad, poster.artwork, poster.hasBoxPrice, expansionPlan)
     );
     let overGroupBox = false;
     if (!overPart && activeSelectedKeys.length > 1) {
@@ -1158,7 +1212,8 @@ function ImportedPosterView({
       const union = getUnionPartBounds(
         parts.filter(p => keySet.has(getPartKey(p))),
         poster.artwork,
-        poster.hasBoxPrice
+        poster.hasBoxPrice,
+        expansionPlan
       );
       if (
         union &&
@@ -1218,7 +1273,8 @@ function ImportedPosterView({
             parts,
             rect,
             poster.artwork,
-            poster.hasBoxPrice
+            poster.hasBoxPrice,
+            getInteractionExpansionPlan()
           ).map(getPartKey);
           const nextKeys = drag.additive
             ? Array.from(new Set([...drag.baseSelection, ...matchedKeys]))
@@ -1242,10 +1298,11 @@ function ImportedPosterView({
     if (!pt) return;
     const parts = getEditableParts(poster.artwork, poster).filter(part => !part.hidden);
     const pad = Math.max(8, poster.artwork.canvas.width * 0.01);
+    const dblExpansionPlan = getInteractionExpansionPlan();
     const hits = parts
       .map(part => {
-        const eff = getEffectivePartBoundsInArtwork(part, poster.artwork, poster.hasBoxPrice);
-        const hit = isPointInPartBounds(pt, part, pad, poster.artwork, poster.hasBoxPrice);
+        const eff = getEffectivePartBoundsInArtwork(part, poster.artwork, poster.hasBoxPrice, dblExpansionPlan);
+        const hit = isPointInPartBounds(pt, part, pad, poster.artwork, poster.hasBoxPrice, dblExpansionPlan);
         const area = Math.max(1, (eff.right - eff.left) * (eff.bottom - eff.top));
         return { part, hit, area };
       })
@@ -1263,6 +1320,8 @@ function ImportedPosterView({
     interactive,
     artwork: poster.artwork,
     boxContext: {
+      price: poster.price,
+      priceExpansion: poster.priceExpansion,
       hasBoxPrice: poster.hasBoxPrice,
       boxPrice: poster.boxPrice,
       boxQuantity: poster.boxQuantity,
@@ -1280,6 +1339,8 @@ function ImportedPosterView({
     interactive,
     artwork: poster.artwork,
     boxContext: {
+      price: poster.price,
+      priceExpansion: poster.priceExpansion,
       hasBoxPrice: poster.hasBoxPrice,
       boxPrice: poster.boxPrice,
       boxQuantity: poster.boxQuantity,
@@ -1308,6 +1369,23 @@ function ImportedPosterView({
       const activePart = parts.find(p => getPartKey(p) === primaryKey);
       if (!activePart) return;
 
+      // Ponto 1 (2026-12-11): os pivôs da rolagem usam a união EXPANDIDA,
+      // como as demais superfícies de interação.
+      const wheelExpansionPlan = computeExpansionPlanForPrice(
+        state.artwork,
+        state.boxContext.price ?? '',
+        {
+          hasBoxPrice: state.boxContext.hasBoxPrice,
+          boxPrice: state.boxContext.boxPrice,
+          boxQuantity: state.boxContext.boxQuantity,
+          boxUnitLabel: state.boxContext.boxUnitLabel,
+          boxPackageType: state.boxContext.boxPackageType,
+          boxPackageLabel: state.boxContext.boxPackageLabel,
+          forcePriceExpansion: state.boxContext.priceExpansion,
+        },
+        canvas.getContext('2d')
+      );
+
       // Bloqueia a rolagem da página enquanto redimensiona a(s) camada(s) selecionada(s)
       event.preventDefault();
 
@@ -1320,7 +1398,7 @@ function ImportedPosterView({
       if (state.activeSelectedKeys.length > 1 && state.onUpdateMultiplePartAdjustments) {
         const keySet = new Set(state.activeSelectedKeys);
         const selectedParts = parts.filter(p => keySet.has(getPartKey(p)));
-        const union = getUnionPartBounds(selectedParts, state.artwork, state.boxContext.hasBoxPrice);
+        const union = getUnionPartBounds(selectedParts, state.artwork, state.boxContext.hasBoxPrice, wheelExpansionPlan);
         if (union && selectedParts.length > 1) {
           const initialMap: Record<string, ClampedPartAdjustment> = {};
           for (const p of selectedParts) {
@@ -1342,7 +1420,7 @@ function ImportedPosterView({
 
       if (state.lockPriceGroup && state.onUpdateMultiplePartAdjustments) {
         const priceParts = getLockedGroupParts(parts, activePart.role);
-        const union = getUnionPartBounds(priceParts, state.artwork, state.boxContext.hasBoxPrice);
+        const union = getUnionPartBounds(priceParts, state.artwork, state.boxContext.hasBoxPrice, wheelExpansionPlan);
         const initialMap: Record<string, ClampedPartAdjustment> = {};
         for (const p of priceParts) {
           initialMap[getPartKey(p)] = clampPartAdjustment(p.adjustments);

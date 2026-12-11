@@ -2480,7 +2480,7 @@ test('P45. Faixa virtual: prévia acompanha a nova geometria (rótulo, vírgula,
 // nos metadados XMP v2 e idempotência no ciclo exportar → reimportar.
 // ---------------------------------------------------------------------------
 
-test('P46. Expansão: ciclo exportar → reimportar ×3 sem multiplicar o fator (Sukita real)', { skip: !HAS_SUKITA }, async () => {
+test('P46. Expansão: ciclo exportar → reimportar ×5 sem multiplicar o fator e sem deriva da fração (Sukita real)', { skip: !HAS_SUKITA }, async () => {
   // Fixture: Sukita 2L (preço original 7,19; o conjunto ocupa ~83% da
   // região, então a edição para 21,98 expande de verdade, fator ≈1,10).
   // O Guaraná Lata não serve aqui: o conjunto dele já ocupa 92,4% da
@@ -2517,7 +2517,16 @@ test('P46. Expansão: ciclo exportar → reimportar ×3 sem multiplicar o fator 
   }
 
   let currentBytes = r1.bytes!;
-  for (let cycle = 2; cycle <= 3; cycle++) {
+  // 5 ciclos (correção 2026-12-11, Ponto 2): a exceção de 6px da tinta
+  // da fração no ciclo 3 foi REMOVIDA — a causa raiz era a trava
+  // vertical reaplicada sobre o transform preservado da fração, que
+  // encolhia ×0,99610 por ciclo (topo da tinta +2px/ciclo, sem
+  // estabilizar). Com o rebase da fração a partir da geometria
+  // original, TODOS os ciclos voltam à tolerância padrão de 2px do
+  // assertChainStable, e o componente `a` da fração é conferido
+  // explicitamente a cada ciclo (a deriva antiga o reduzia 0,034/ciclo).
+  const e1FractionA = findLayerDeep(readExported(r1.bytes!), fractionName).text!.transform![0];
+  for (let cycle = 2; cycle <= 5; cycle++) {
     const { artwork: reArtwork } = await reimportArtwork(currentBytes, `p46-e${cycle - 1}.psd`);
     const r = await exportDerivedPsdDirect(
       appPayloadFromArtwork(reArtwork, bytesToAb(currentBytes), `C:/fake/p46-e${cycle}.psd`, opts) as any
@@ -2526,18 +2535,16 @@ test('P46. Expansão: ciclo exportar → reimportar ×3 sem multiplicar o fator 
     const f = r.expansion?.main.factor ?? 1;
     assert.ok(Math.abs(f - f1) < 0.005,
       `P46 ciclo ${cycle}: fator estável (${f.toFixed(3)} vs ${f1.toFixed(3)}) — sem multiplicação`);
-    // No ciclo 3, a tinta da fração deriva ~4px no topo pela
-    // re-renderização repetida do bitmap no fluxo principal (arredondamento
-    // de offset/pad entre ciclos) — o transform, que é a geometria que a
-    // expansão multiplica, permanece na tolerância 0,6/2 e é ele que
-    // denunciaria uma multiplicação (+0,87 por ciclo no componente a).
-    // Exceção documentada no mesmo espírito da do "350G" do assertChainStable.
     assertChainStable(
       `P46 E1×E${cycle}`,
       readExported(r1.bytes!),
       readExported(r.bytes!),
-      [wholeName, fractionName],
-      cycle === 3 ? { [fractionName]: 6 } : {}
+      [wholeName, fractionName]
+    );
+    const cycleFractionA = findLayerDeep(readExported(r.bytes!), fractionName).text!.transform![0];
+    assert.ok(
+      Math.abs(cycleFractionA - e1FractionA) <= 0.6,
+      `P46 ciclo ${cycle}: componente a da fração sem deriva progressiva (E1=${e1FractionA.toFixed(4)} E${cycle}=${cycleFractionA.toFixed(4)})`
     );
     currentBytes = r.bytes!;
   }
@@ -2760,4 +2767,356 @@ test('P49. Expansão: matriz de valores da proposta (§5.2) em cenários medidos
   const s3990 = byLabel.get('39,90 (faixa, distorção Budweiser)')!;
   assert.ok(s3990.factor > 1.005 && s3990.factor < 1.03 && s3990.limitedBy === 'distortion',
     `P49 39,90: quase não expande — teto de distorção (fator=${s3990.factor.toFixed(3)}, ${s3990.limitedBy})`);
+});
+
+// ---------------------------------------------------------------------------
+// P50–P53 — CORREÇÕES DOS 3 PONTOS da expansão horizontal (aprovadas pelo
+// Lucas em 2026-12-11): P50 = rebase da fração no LOTE (ciclo ×5); P51 =
+// geometria única render × interação; P52 = Vencimento na costura comum
+// (primeira exportação idêntica, sem acúmulo); P53 = cópia compatível v1
+// (abrir → editar → reexportar pela semântica v1, v2 intacto).
+// ---------------------------------------------------------------------------
+
+test('P50. Lote: ciclo exportar → reimportar ×5 sem deriva da fração (Sukita real)', { skip: !HAS_SUKITA }, async () => {
+  const { analysis, artwork, bytes } = await artworkFromPsdFile(
+    SUKITA_PSD,
+    'REFRIGERANTE_SUKITA_SABORES_2L.psd'
+  );
+  const wholeName = analysis.runtime.get(analysis.suggested.whole!)?.name ?? '21';
+  const fractionName = analysis.runtime.get(analysis.suggested.fraction!)?.name ?? '98';
+
+  const runBatch = async (
+    art: ImportedArtwork,
+    sourceBytes: Uint8Array,
+    outPath: string
+  ): Promise<Uint8Array> => {
+    let captured: Uint8Array | null = null;
+    const io: ScantechDirectExportIo = {
+      readSourcePsd: async () => bytesToAb(sourceBytes),
+      writeOutputPsd: async (_out, _src, outBytes) => {
+        captured = outBytes;
+        return { fileSize: outBytes.length };
+      },
+    };
+    const part = (role: string) => art.priceParts.find(p => p.role === role);
+    const tPart = (role: string) => art.templateParts?.find(p => p.role === role);
+    const job = {
+      itemId: 'p50', f7: '12345', description: 'CICLO LOTE',
+      sourcePsdPath: 'C:/fake/p50-fonte.psd', outputPsdPath: outPath,
+      wholeLayerId: part('whole')!.layerId, fractionLayerId: part('fraction')!.layerId,
+      decimalLayerId: part('decimal')?.layerId, fractionRuleLayerId: part('fractionRule')?.layerId,
+      titleLayerId: tPart('title')?.layerId, complementLayerId: tPart('complement')?.layerId,
+      wholeValue: '21', fractionValue: '98', validityText: null,
+      rotateDeltaDeg: 0, skewDeltaDeg: 0, horizontalScale: 1, normalizedTransform: null,
+      allowSamePath: true,
+      layerAdjustments: extractLayerAdjustmentsFromArtwork(art),
+      artworkBounds: extractArtworkPartBounds(art),
+      artworkTransforms: extractArtworkPartTransforms(art),
+      artworkOriginalTexts: extractArtworkOriginalTexts(art),
+    } as unknown as ScantechExportJob;
+    const res = await executeScantechDirectExportJob(job, io);
+    assert.equal(res.ok, true, res.error ?? '');
+    assert.ok(captured, 'P50: lote grava bytes');
+    return captured!;
+  };
+
+  const b1 = await runBatch(artwork, bytes, 'C:/fake/p50-e1.psd');
+  const b1FractionA = findLayerDeep(readExported(b1), fractionName).text!.transform![0];
+  let current = b1;
+  for (let cycle = 2; cycle <= 5; cycle++) {
+    const { artwork: reArtwork } = await reimportArtwork(current, `p50-e${cycle - 1}.psd`);
+    current = await runBatch(reArtwork, current, `C:/fake/p50-e${cycle}.psd`);
+    assertChainStable(`P50 E1×E${cycle}`, readExported(b1), readExported(current), [wholeName, fractionName]);
+    const cycleFractionA = findLayerDeep(readExported(current), fractionName).text!.transform![0];
+    assert.ok(
+      Math.abs(cycleFractionA - b1FractionA) <= 0.6,
+      `P50 ciclo ${cycle}: componente a da fração do lote sem deriva (E1=${b1FractionA.toFixed(4)} E${cycle}=${cycleFractionA.toFixed(4)})`
+    );
+  }
+});
+
+test('P51. Geometria única: moldura, hit-test e tinta seguem a geometria expandida (Sukita real)', { skip: !HAS_SUKITA }, async () => {
+  const {
+    drawImported,
+    computeArtworkExpansionPlan,
+    getUnrotatedPartBoxInArtwork,
+    getEffectivePartBoundsInArtwork,
+    getUnionPartBounds,
+    isPointInPartBounds,
+    getPartKey,
+  } = await import('../src/components/editor/importedRenderer');
+  const { expandBoxAroundPivotX } = await import('../src/features/scantech/priceLayout');
+  const { Image: NapiImage } = await import('@napi-rs/canvas');
+  const imageDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'Image');
+  Object.defineProperty(globalThis, 'Image', { configurable: true, value: NapiImage });
+  try {
+    const { analysis, artwork, bytes } = await artworkFromPsdFile(SUKITA_PSD, 'REFRIGERANTE_SUKITA_SABORES_2L.psd');
+    const plan = computeArtworkExpansionPlan(artwork, undefined, '21', '98', scratchCtx as any);
+    assert.ok(plan, 'P51: plano da prévia deve existir');
+    const factor = plan!.main.factor;
+    const pivotX = plan!.main.pivotX;
+    assert.ok(factor > 1.05, `P51: o caso precisa expandir de verdade (fator=${factor.toFixed(3)})`);
+
+    const wholePart = artwork.priceParts.find(p => p.role === 'whole')!;
+    const fractionPart = artwork.priceParts.find(p => p.role === 'fraction')!;
+    // (a) Unitário: a caixa de interação COM o plano é exatamente a
+    // caixa sem plano mapeada por expandBoxAroundPivotX — a mesma
+    // função que a exportação usa nos transforms.
+    for (const part of [wholePart, fractionPart]) {
+      const semPlano = getUnrotatedPartBoxInArtwork(part, artwork);
+      const comPlano = getUnrotatedPartBoxInArtwork(part, artwork, undefined, plan);
+      const esperado = expandBoxAroundPivotX(semPlano, factor, pivotX);
+      assert.ok(Math.abs(comPlano.left - esperado.left) < 0.001, `P51 ${part.role}: left expandido`);
+      assert.ok(Math.abs(comPlano.right - esperado.right) < 0.001, `P51 ${part.role}: right expandido`);
+      assert.equal(comPlano.top, semPlano.top, `P51 ${part.role}: top intacto`);
+      assert.equal(comPlano.bottom, semPlano.bottom, `P51 ${part.role}: bottom intacto`);
+      const effSem = getEffectivePartBoundsInArtwork(part, artwork);
+      const effCom = getEffectivePartBoundsInArtwork(part, artwork, undefined, plan);
+      const effEsperado = expandBoxAroundPivotX(effSem, factor, pivotX);
+      assert.ok(Math.abs(effCom.left - effEsperado.left) < 0.001, `P51 ${part.role}: AABB left expandido`);
+      assert.ok(Math.abs(effCom.right - effEsperado.right) < 0.001, `P51 ${part.role}: AABB right expandido`);
+    }
+    // (b) União do conjunto: a borda direita é a da fração expandida.
+    const groupParts = artwork.priceParts.filter(p =>
+      ['whole', 'fraction', 'decimal', 'fractionRule'].includes(p.role)
+    );
+    const unionSem = getUnionPartBounds(groupParts, artwork)!;
+    const unionCom = getUnionPartBounds(groupParts, artwork, undefined, plan)!;
+    const unionEsperada = expandBoxAroundPivotX(unionSem, factor, pivotX);
+    assert.ok(Math.abs(unionCom.right - unionEsperada.right) < 0.001, 'P51: união expandida (right)');
+    assert.ok(Math.abs(unionCom.left - unionEsperada.left) < 0.001, 'P51: união expandida (left)');
+
+    // (c) Hit-test: um ponto 5px dentro da borda direita EXPANDIDA da
+    // fração acerta com o plano e erra sem ele (a borda antiga ficava
+    // >40px para dentro neste caso — era o clique perdido do diagnóstico).
+    const fracSem = getUnrotatedPartBoxInArtwork(fractionPart, artwork);
+    const fracCom = getUnrotatedPartBoxInArtwork(fractionPart, artwork, undefined, plan);
+    assert.ok(fracCom.right - fracSem.right > 40,
+      `P51: magnitude do defeito antigo (Δ=${(fracCom.right - fracSem.right).toFixed(1)}px)`);
+    const pt = { x: fracCom.right - 5, y: (fracCom.top + fracCom.bottom) / 2 };
+    assert.equal(isPointInPartBounds(pt, fractionPart, 0, artwork, undefined, plan), true,
+      'P51: ponto na borda expandida acerta com o plano');
+    assert.equal(isPointInPartBounds(pt, fractionPart, 0, artwork, undefined, null), false,
+      'P51: o mesmo ponto errava sem o plano (geometria antiga)');
+
+    // (d) Pixel: a moldura de seleção desenhada sobre a arte COMPLETA
+    // cai sobre a caixa expandida (±3px), e a tinta da fração no PSD
+    // exportado ultrapassa a borda direita da moldura ANTIGA — o
+    // defeito visual do diagnóstico. (Uma primeira versão isolava a
+    // fração escondendo as irmãs, mas parte oculta sai do conjunto do
+    // plano — o desenho isolado expandia em torno de outro pivô. A
+    // medição correta é sobre a arte completa, filtrando o azul da
+    // moldura por coluna com massa mínima, para ruído da arte não
+    // contar.)
+    const selCanvas = createCanvas(1179, 1770) as any;
+    await drawImported(selCanvas, artwork, '21,98', 1179, 1770, undefined, {
+      selectedPartKey: getPartKey(fractionPart),
+    });
+    const selCtx = selCanvas.getContext('2d');
+    const selImg = selCtx.getImageData(0, 0, 1179, 1770);
+    const bandTop = Math.floor(fracCom.top);
+    const bandBottom = Math.ceil(fracCom.bottom);
+    const colBlue = new Array<number>(1179).fill(0);
+    for (let y = bandTop; y < bandBottom; y++) {
+      for (let x = 0; x < 1179; x++) {
+        const i = (y * 1179 + x) * 4;
+        const r = selImg.data[i], g = selImg.data[i + 1], b = selImg.data[i + 2], a = selImg.data[i + 3];
+        if (a > 200 && Math.abs(r - 37) < 25 && Math.abs(g - 99) < 25 && Math.abs(b - 235) < 25) {
+          colBlue[x]++;
+        }
+      }
+    }
+    let frameLeft = Infinity, frameRight = -Infinity;
+    for (let x = 0; x < 1179; x++) {
+      if (colBlue[x] >= 10) {
+        if (x < frameLeft) frameLeft = x;
+        if (x > frameRight) frameRight = x;
+      }
+    }
+    assert.ok(Number.isFinite(frameLeft) && frameRight > 0, 'P51: moldura de seleção desenhada');
+    // Na faixa vertical da fração, quem avança além da moldura (caixa ±
+    // pad ≈ 7,07) é a alça de meio-borda: handleSize 21 × 0,85 ≈ 18 →
+    // 9px além da borda. As alças de canto ficam fora da faixa.
+    const pad = Math.max(4, 1179 * 0.006);
+    const outerRight = fracCom.right + pad + 9;
+    const outerLeft = fracCom.left - pad - 9;
+    assert.ok(Math.abs(frameRight - outerRight) <= 3,
+      `P51: borda direita da moldura sobre a caixa expandida (medido=${frameRight} esperado≈${outerRight.toFixed(1)})`);
+    assert.ok(Math.abs(frameLeft - outerLeft) <= 3,
+      `P51: borda esquerda da moldura sobre a caixa expandida (medido=${frameLeft} esperado≈${outerLeft.toFixed(1)})`);
+    assert.ok(frameRight - (fracSem.right + pad + 9) > 40,
+      'P51: a moldura nova passa >40px da borda onde a moldura antiga terminava');
+
+    // Tinta no PSD exportado com o mesmo preço editado: a fração
+    // rasterizada fica na posição expandida, muito além da borda da
+    // moldura antiga — era esse desencontro que o operador via.
+    const fractionName = analysis.runtime.get(analysis.suggested.fraction!)?.name ?? '98';
+    const exp = await exportDerivedPsdDirect(
+      appPayloadFromArtwork(artwork, bytesToAb(bytes), 'C:/fake/p51-e1.psd', {
+        posterModel: 'oferta', whole: '21', fraction: '98', hasBoxPrice: false,
+      }) as any
+    );
+    assert.equal(exp.ok, true, exp.ok ? '' : exp.error);
+    const ink = layerInkBox(findLayerDeep(readExported(exp.bytes!), fractionName));
+    assert.ok(ink, 'P51: tinta da fração mensurável no PSD exportado');
+    assert.ok(ink!.right > fracSem.right + 20,
+      `P51: tinta da fração no PSD (right=${ink!.right}) muito além da moldura antiga (${fracSem.right.toFixed(1)})`);
+    // A tinta do PSD inclui a sombra projetada e o avanço do glifo além
+    // da caixa TySh: neste cartaz o excesso medido é de ~26px (o bitmap
+    // vai a 1110 com a caixa em 1083,6 — o mesmo excesso aparece no
+    // espelho prévia × PSD do P10/P47). A margem de 40px cobre esse
+    // excesso estrutural; o que a asserção guarda é a tinta NÃO estar
+    // na posição antiga (estaria em ≈1062, caixa antiga + sombra).
+    assert.ok(ink!.right <= fracCom.right + 40,
+      `P51: tinta da fração contida pela caixa expandida + sombra (right=${ink!.right} caixa=${fracCom.right.toFixed(1)})`);
+  } finally {
+    if (imageDescriptor) Object.defineProperty(globalThis, 'Image', imageDescriptor);
+    else delete (globalThis as any).Image;
+  }
+});
+
+test('P52. Vencimento (costura comum): primeira exportação mantém a geometria e reexportações não acumulam (Guaraná Lata real)', { skip: !HAS_GUARANA }, async () => {
+  const { analysis, artwork, bytes } = await artworkFromPsdFile(
+    GUARANA_PSD,
+    'REFRIGERANTE_GUARAN__ANTARCTICA_LATA_350ML.psd'
+  );
+  const wholePart = artwork.priceParts.find(p => p.role === 'whole')!;
+  const fractionPart = artwork.priceParts.find(p => p.role === 'fraction')!;
+  const wholeName = analysis.runtime.get(analysis.suggested.whole!)?.name ?? wholePart.originalText ?? '';
+  const fractionName = analysis.runtime.get(analysis.suggested.fraction!)?.name ?? fractionPart.originalText ?? '';
+  const opts = {
+    posterModel: 'vencimento',
+    whole: (wholePart.originalText ?? '').replace(/\D/g, '') || '7',
+    fraction: (fractionPart.originalText ?? '').replace(/\D/g, '') || '99',
+    hasBoxPrice: false,
+  };
+
+  const r1 = await exportDerivedPsdDirect(
+    appPayloadFromArtwork(artwork, bytesToAb(bytes), 'C:/fake/p52-e1.psd', opts) as any
+  );
+  assert.equal(r1.ok, true, r1.ok ? '' : r1.error);
+  // Vencimento congelado na expansão: o plano é nulo neste modelo.
+  assert.equal(r1.expansion, null, 'P52: Vencimento não expande (plano nulo)');
+  const meta1 = readSkaleeMetadataFromPsd(readExported(r1.bytes!));
+  assert.equal(meta1.status, 'ok', 'P52: metadados gravados');
+  const storedFraction = meta1.status === 'ok'
+    ? meta1.metadata.parts.find(p => p.layerId === fractionPart.layerId)
+    : undefined;
+  assert.ok(storedFraction?.originalTransform, 'P52: original da fração registrado nos metadados');
+  const aOrig = storedFraction!.originalTransform![0];
+  const aE1 = findLayerDeep(readExported(r1.bytes!), fractionName).text!.transform![0];
+  const ratio1 = aE1 / aOrig;
+  assert.ok(ratio1 <= 1 && ratio1 > 0.98,
+    `P52: primeira exportação aplica no máximo a trava, uma única vez (razão=${ratio1.toFixed(5)})`);
+
+  // Determinismo da primeira exportação: mesmas entradas → mesmo transform.
+  const r1b = await exportDerivedPsdDirect(
+    appPayloadFromArtwork(artwork, bytesToAb(bytes), 'C:/fake/p52-e1b.psd', opts) as any
+  );
+  assert.equal(r1b.ok, true, r1b.ok ? '' : r1b.error);
+  const aE1b = findLayerDeep(readExported(r1b.bytes!), fractionName).text!.transform![0];
+  assert.equal(aE1b, aE1, 'P52: primeira exportação é determinística');
+
+  let current = r1.bytes!;
+  for (let cycle = 2; cycle <= 5; cycle++) {
+    const { artwork: reArtwork } = await reimportArtwork(current, `p52-e${cycle - 1}.psd`);
+    const r = await exportDerivedPsdDirect(
+      appPayloadFromArtwork(reArtwork, bytesToAb(current), `C:/fake/p52-e${cycle}.psd`, opts) as any
+    );
+    assert.equal(r.ok, true, r.ok ? '' : r.error);
+    assertChainStable(`P52 E1×E${cycle}`, readExported(r1.bytes!), readExported(r.bytes!), [wholeName, fractionName]);
+    const aEn = findLayerDeep(readExported(r.bytes!), fractionName).text!.transform![0];
+    assert.ok(
+      Math.abs(aEn / aOrig - ratio1) <= 0.002,
+      `P52 ciclo ${cycle}: trava aplicada exatamente uma vez (razão=${(aEn / aOrig).toFixed(5)} vs ${ratio1.toFixed(5)})`
+    );
+    current = r.bytes!;
+  }
+});
+
+test('P53. Cópia compatível v1: abre com restauração, edita e reexporta pela semântica v1; o v2 fica intacto (Sukita real)', { skip: !HAS_SUKITA }, async () => {
+  const { createHash } = await import('node:crypto');
+  const sha256 = (b: Uint8Array) => createHash('sha256').update(b).digest('hex');
+  const { analysis, artwork, bytes } = await artworkFromPsdFile(
+    SUKITA_PSD,
+    'REFRIGERANTE_SUKITA_SABORES_2L.psd'
+  );
+  const wholePart = artwork.priceParts.find(p => p.role === 'whole')!;
+  const fractionPart = artwork.priceParts.find(p => p.role === 'fraction')!;
+  const wholeName = analysis.runtime.get(analysis.suggested.whole!)?.name ?? '21';
+  const fractionName = analysis.runtime.get(analysis.suggested.fraction!)?.name ?? '98';
+  const opts = { posterModel: 'oferta', whole: '21', fraction: '98', hasBoxPrice: false };
+
+  // PSD v2 "original" (com expansão): é o arquivo que a cópia NÃO pode tocar.
+  const rV2 = await exportDerivedPsdDirect(
+    appPayloadFromArtwork(artwork, bytesToAb(bytes), 'C:/fake/p53-v2.psd', opts) as any
+  );
+  assert.equal(rV2.ok, true, rV2.ok ? '' : rV2.error);
+  const bytesV2 = rV2.bytes!;
+  const hashV2 = sha256(bytesV2);
+  const metaV2 = readSkaleeMetadataFromPsd(readExported(bytesV2));
+  assert.equal(metaV2.status, 'ok');
+  assert.equal(metaV2.status === 'ok' ? metaV2.metadata.version : 0, 2, 'P53: o original é v2');
+
+  // A cópia compatível: mesmo payload + metadataVersion 1.
+  const rC1 = await exportDerivedPsdDirect(
+    { ...appPayloadFromArtwork(artwork, bytesToAb(bytes), 'C:/fake/p53-copia-v1.psd', opts), metadataVersion: 1 } as any
+  );
+  assert.equal(rC1.ok, true, rC1.ok ? '' : rC1.error);
+  const bytesC1 = rC1.bytes!;
+  const metaC1 = readSkaleeMetadataFromPsd(readExported(bytesC1));
+  assert.equal(metaC1.status, 'ok', 'P53: a cópia é legível pelo parser corrente (semântica v1)');
+  if (metaC1.status === 'ok' && metaV2.status === 'ok') {
+    assert.equal(metaC1.metadata.version, 1, 'P53: bloco da cópia é versão 1');
+    assert.equal(metaC1.metadata.expansion, undefined, 'P53: cópia NÃO carrega o registro de expansão');
+    // Originais idênticos aos do bloco v2: a restauração tem o que restaurar.
+    const origOf = (m: typeof metaC1.metadata, id: string) => m.parts.find(p => p.layerId === id);
+    for (const id of [wholePart.layerId, fractionPart.layerId]) {
+      const fromV2 = origOf(metaV2.metadata, id);
+      const fromC1 = origOf(metaC1.metadata, id);
+      assert.ok(fromV2 && fromC1, `P53: parte ${id} presente nos dois blocos`);
+      assert.deepEqual(fromC1!.originalTransform, fromV2!.originalTransform, `P53: originalTransform de ${id} idêntico`);
+      assert.deepEqual(fromC1!.originalBounds, fromV2!.originalBounds, `P53: originalBounds de ${id} idênticos`);
+    }
+  }
+  // A arte da cópia é a mesma arte do v2 (a geometria final já inclui a expansão).
+  assertChainStable('P53 v2×cópia v1', readExported(bytesV2), readExported(bytesC1), [wholeName, fractionName]);
+
+  // Abrir a cópia: restauração ATIVA (proveniência skalee, originais restaurados).
+  const { artwork: copyArtwork } = await reimportArtwork(bytesC1, 'p53-copia-v1.psd');
+  assert.equal(copyArtwork.provenance?.kind, 'skalee',
+    `P53: a cópia abre COM restauração (kind=${copyArtwork.provenance?.kind})`);
+  assert.ok(copyArtwork.provenance?.restoredLayerIds.includes(wholePart.layerId),
+    'P53: inteiro restaurado ao abrir a cópia');
+  assert.ok(copyArtwork.provenance?.restoredLayerIds.includes(fractionPart.layerId),
+    'P53: fração restaurada ao abrir a cópia');
+
+  // Editar (inteiro 21 → 22) e REEXPORTAR pela semântica v1 (a build
+  // antiga gravaria o bloco como v1 de novo): sem perda de metadados e
+  // sem deformação — a fração, com o texto inalterado, fica estável.
+  const rC2 = await exportDerivedPsdDirect(
+    {
+      ...appPayloadFromArtwork(copyArtwork, bytesToAb(bytesC1), 'C:/fake/p53-copia-v1-e2.psd', {
+        posterModel: 'oferta', whole: '22', fraction: '98', hasBoxPrice: false,
+      }),
+      metadataVersion: 1,
+    } as any
+  );
+  assert.equal(rC2.ok, true, rC2.ok ? '' : rC2.error);
+  const metaC2 = readSkaleeMetadataFromPsd(readExported(rC2.bytes!));
+  assert.equal(metaC2.status, 'ok', 'P53: a reexportação v1 mantém os metadados legíveis');
+  if (metaC2.status === 'ok' && metaC1.status === 'ok') {
+    assert.equal(metaC2.metadata.version, 1, 'P53: a reexportação continua v1');
+    assert.equal(metaC2.metadata.expansion, undefined, 'P53: sem registro de expansão na reexportação');
+    const fracC1 = metaC1.metadata.parts.find(p => p.layerId === fractionPart.layerId);
+    const fracC2 = metaC2.metadata.parts.find(p => p.layerId === fractionPart.layerId);
+    assert.deepEqual(fracC2!.originalTransform, fracC1!.originalTransform,
+      'P53: o original da fração sobrevive ao ciclo abrir → editar → reexportar');
+    assert.deepEqual(fracC2!.originalBounds, fracC1!.originalBounds,
+      'P53: os bounds originais da fração sobrevivem ao ciclo');
+  }
+  assertChainStable('P53 cópia E1×E2 (fração)', readExported(bytesC1), readExported(rC2.bytes!), [fractionName]);
+
+  // O PSD v2 original nunca foi tocado pelo fluxo da cópia.
+  assert.equal(sha256(bytesV2), hashV2, 'P53: bytes do PSD v2 intactos ao fim do fluxo');
 });

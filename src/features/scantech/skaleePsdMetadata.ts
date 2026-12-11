@@ -343,6 +343,17 @@ export function buildSkaleePsdMetadata(
     originals: Iterable<SkaleeOriginalEntry>;
     virtualParts?: SkaleeVirtualPart[];
     expansion?: SkaleeExpansionRecord | null;
+    /**
+     * Versão do bloco a gravar (correção 2026-12-11, Ponto 3 — "Exportar
+     * cópia compatível (v1)"). O padrão é a versão corrente
+     * (SKALEE_PSD_METADATA_VERSION). Com `version: 1`, o bloco sai na
+     * semântica v1 — SEM o registro `expansion`, que as builds 128/129
+     * não conhecem — mas com originais/finais corretos, para essas
+     * builds abrirem a cópia COM restauração de geometria. Regra
+     * permanente: cada salto de versão dos metadados passa a oferecer a
+     * exportação compatível com a versão anterior.
+     */
+    version?: 1 | 2;
   }
 ): SkaleePsdMetadata {
   const parts: SkaleeStoredPart[] = [];
@@ -360,9 +371,10 @@ export function buildSkaleePsdMetadata(
       finalText: typeof layer.text?.text === 'string' ? layer.text.text : null,
     });
   }
+  const metadataVersion = input.version ?? SKALEE_PSD_METADATA_VERSION;
   return {
     app: 'skalee-cartaz',
-    version: SKALEE_PSD_METADATA_VERSION,
+    version: metadataVersion,
     appVersion: SKALEE_APP_VERSION,
     exportedAt: new Date().toISOString(),
     mode: input.mode,
@@ -372,7 +384,11 @@ export function buildSkaleePsdMetadata(
     ...(input.virtualParts && input.virtualParts.length > 0
       ? { virtualParts: input.virtualParts.map(part => ({ ...part, bounds: { ...part.bounds } })) }
       : {}),
-    ...(input.expansion
+    // O registro de expansão só existe na semântica v2+: numa cópia
+    // compatível v1 ele é omitido por completo (a geometria final
+    // gravada nas partes já o incorpora; a build antiga simplesmente
+    // não expande de novo).
+    ...(input.expansion && metadataVersion >= 2
       ? {
           expansion: {
             ruleVersion: input.expansion.ruleVersion,
@@ -395,6 +411,8 @@ export function attachSkaleeMetadataToPsd(
     originals: Iterable<SkaleeOriginalEntry>;
     virtualParts?: SkaleeVirtualPart[];
     expansion?: SkaleeExpansionRecord | null;
+    /** Ver buildSkaleePsdMetadata: grava o bloco como v1 compatível. */
+    version?: 1 | 2;
   }
 ): SkaleePsdMetadata | null {
   const metadata = buildSkaleePsdMetadata(psd, input);

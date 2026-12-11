@@ -25,6 +25,7 @@ import {
   computeHorizontalCenterDx,
   getEditableParts,
   getLockedGroupParts,
+  computeExpansionPlanForPrice,
   getPartDisplayLabel,
   getPartKey,
   getPartLayoutTransform,
@@ -639,6 +640,23 @@ export default function App() {
   const [isSurgicalOpen, setIsSurgicalOpen] = useState(false);
   const editorQueueItems = conductorQueue.filter(item => item.sourceType === 'editor');
   const poster: Poster = posterFromDocument(editor.document, editor.price);
+  // Plano de expansão das superfícies numéricas e de teclado do editor
+  // (correção 2026-12-11, Ponto 1): o mesmo cálculo da prévia e da
+  // interação no canvas (computeExpansionPlanForPrice), para os pivôs
+  // de escala/alinhamento lerem a união EXPANDIDA das partes. Sem
+  // contexto de medição aqui (os painéis numéricos não têm canvas); com
+  // fator 1 as uniões são idênticas às de antes da correção.
+  const editorExpansionPlan = poster.artwork
+    ? computeExpansionPlanForPrice(poster.artwork, poster.price, {
+        hasBoxPrice: poster.hasBoxPrice,
+        boxPrice: poster.boxPrice,
+        boxQuantity: poster.boxQuantity,
+        boxUnitLabel: poster.boxUnitLabel,
+        boxPackageType: poster.boxPackageType,
+        boxPackageLabel: poster.boxPackageLabel,
+        forcePriceExpansion: poster.priceExpansion,
+      })
+    : null;
   const safeEditorUnitCents = (() => {
     try {
       return priceToCents(editor.price);
@@ -1543,7 +1561,7 @@ export default function App() {
                   for (const p of targetParts) {
                     initialMap[getPartKey(p)] = clampPartAdjustment(p.adjustments);
                   }
-                  const union = getUnionPartBounds(targetParts, poster.artwork, poster.hasBoxPrice);
+                  const union = getUnionPartBounds(targetParts, poster.artwork, poster.hasBoxPrice, editorExpansionPlan);
                   const pivotX = union ? (union.left + union.right) / 2 : 0;
                   const pivotY = union ? (union.top + union.bottom) / 2 : 0;
                   editor.updateMultiplePartAdjustments(
@@ -1670,7 +1688,13 @@ export default function App() {
     data,
   ]);
 
-  const handleExportOrOpenPsd = async (openPhotoshop = false) => {
+  const handleExportOrOpenPsd = async (openPhotoshop = false, opts?: { compatibleV1?: boolean }) => {
+    // Cópia compatível v1 (correção 2026-12-11, Ponto 3): mesma
+    // exportação, mas o bloco de metadados sai na versão 1 (sem o
+    // registro de expansão) para as builds 128/129 abrirem o arquivo COM
+    // restauração de geometria. É sempre um ARQUIVO SEPARADO: o comando
+    // nunca sobrescreve o PSD v2 original nem o PSD-fonte da loja.
+    const compatibleV1 = opts?.compatibleV1 === true;
     const p = validPoster();
     const d = editor.current();
     const artwork = d.layout.template === 'imported-psd' ? d.layout.artwork : undefined;
@@ -1682,17 +1706,20 @@ export default function App() {
       sourceFileName: artwork?.source?.fileName,
       sourcePath: artwork?.source?.sourcePath,
     });
-    const suggestedName = resolveExactPsdExportFileName({
+    const baseSuggestedName = resolveExactPsdExportFileName({
       sourceFileName: artwork?.source?.fileName,
       sourcePath: artwork?.source?.sourcePath,
       fallbackDescription: p.name,
     });
+    const suggestedName = compatibleV1
+      ? baseSuggestedName.replace(/\.psd$/i, '') + ' (compatível v1).psd'
+      : baseSuggestedName;
 
     let chosenPath: string | null = null;
     let downloadName = suggestedName;
     let allowSamePath = false;
 
-    if (editor.path && !openPhotoshop) {
+    if (editor.path && !openPhotoshop && !compatibleV1) {
       chosenPath = replacePathFileName(editor.path, suggestedName);
     }
 
@@ -1704,8 +1731,23 @@ export default function App() {
       }
     }
 
+    // Cópia compatível: NUNCA sobrescreve o PSD v2 aberto nem o
+    // PSD-fonte da loja — se o destino escolhido for um deles, o comando
+    // aborta (o operador escolhe outro nome/pasta).
+    if (compatibleV1 && chosenPath) {
+      const hitsCurrentPsd =
+        editor.path && editor.path.toLowerCase().endsWith('.psd') && isSamePsdPath(chosenPath, editor.path);
+      const hitsSourcePsd = originalStorePsdPath && isSamePsdPath(chosenPath, originalStorePsdPath);
+      if (hitsCurrentPsd || hitsSourcePsd) {
+        setMessage(
+          'Cópia compatível cancelada: o destino é o próprio PSD original, que nunca é sobrescrito por este comando. Escolha outro nome ou pasta.'
+        );
+        return;
+      }
+    }
+
     // Se o destino apontar para o mesmo arquivo PSD original da loja, pergunta ao operador se deseja substituir ou trocar o nome
-    if (chosenPath && originalStorePsdPath && isSamePsdPath(chosenPath, originalStorePsdPath)) {
+    if (!compatibleV1 && chosenPath && originalStorePsdPath && isSamePsdPath(chosenPath, originalStorePsdPath)) {
       const resolution = await requestPsdConflict({
         currentFileName: chosenPath.split(/[\\/]/).pop() || suggestedName,
         destinationPath: chosenPath,
@@ -1720,6 +1762,7 @@ export default function App() {
         allowSamePath = false;
       }
     } else if (
+      !compatibleV1 &&
       !isTauri() &&
       linkedPsdName &&
       downloadName.toLowerCase() === linkedPsdName.toLowerCase()
@@ -1800,6 +1843,7 @@ export default function App() {
       productImage: d.product.productImage,
       posterModel: editor.posterModel,
       forcePriceExpansion: Boolean(d.product.priceExpansion),
+      ...(compatibleV1 ? { metadataVersion: 1 as const } : {}),
       layerAdjustments: extractLayerAdjustmentsFromArtwork(artwork),
       artworkBounds: extractArtworkPartBounds(artwork),
       artworkTransforms: extractArtworkPartTransforms(artwork),
@@ -1835,7 +1879,11 @@ export default function App() {
         a.click();
         URL.revokeObjectURL(url);
       }
-      if (openPhotoshop && isTauri()) {
+      if (compatibleV1) {
+        setMessage(
+          `Cópia compatível (v1) exportada: ${finalPsdPath} — abre com restauração nas builds 128/129; o PSD original não foi alterado.`
+        );
+      } else if (openPhotoshop && isTauri()) {
         try {
           await openInPhotoshop(finalPsdPath);
           setMessage(`PSD gerado e aberto no Photoshop: ${finalPsdPath}`);
@@ -3069,6 +3117,16 @@ export default function App() {
 
               <button
                 type="button"
+                className="editor-btn subtle sk-full-width-btn sk-mt-10"
+                disabled={Boolean(priceWarning)}
+                title="Gera uma CÓPIA do PSD com metadados na versão 1 (sem o registro de expansão), para abrir COM restauração de geometria nas builds 128/129. O PSD original nunca é alterado por este comando."
+                onClick={() => run(() => handleExportOrOpenPsd(false, { compatibleV1: true }))}
+              >
+                Exportar cópia compatível (v1)
+              </button>
+
+              <button
+                type="button"
                 className="editor-btn outline-blue sk-full-width-btn sk-mt-10"
                 onClick={() => run(async () => {
                   const p = validPoster();
@@ -3272,7 +3330,7 @@ export default function App() {
                             for (const p of activeTransformParts) {
                               initialMap[getPartKey(p)] = clampPartAdjustment(p.adjustments);
                             }
-                            const union = getUnionPartBounds(activeTransformParts, poster.artwork, poster.hasBoxPrice);
+                            const union = getUnionPartBounds(activeTransformParts, poster.artwork, poster.hasBoxPrice, editorExpansionPlan);
                             const pivotX = union ? (union.left + union.right) / 2 : 0;
                             const pivotY = union ? (union.top + union.bottom) / 2 : 0;
                             editor.updateMultiplePartAdjustments(
@@ -3315,7 +3373,7 @@ export default function App() {
                             for (const p of activeTransformParts) {
                               initialMap[getPartKey(p)] = clampPartAdjustment(p.adjustments);
                             }
-                            const union = getUnionPartBounds(activeTransformParts, poster.artwork, poster.hasBoxPrice);
+                            const union = getUnionPartBounds(activeTransformParts, poster.artwork, poster.hasBoxPrice, editorExpansionPlan);
                             const pivotX = union ? (union.left + union.right) / 2 : 0;
                             const pivotY = union ? (union.top + union.bottom) / 2 : 0;
                             editor.updateMultiplePartAdjustments(
@@ -3359,7 +3417,7 @@ export default function App() {
                             for (const p of activeTransformParts) {
                               initialMap[getPartKey(p)] = clampPartAdjustment(p.adjustments);
                             }
-                            const union = getUnionPartBounds(activeTransformParts, poster.artwork, poster.hasBoxPrice);
+                            const union = getUnionPartBounds(activeTransformParts, poster.artwork, poster.hasBoxPrice, editorExpansionPlan);
                             const pivotX = union ? (union.left + union.right) / 2 : 0;
                             const pivotY = union ? (union.top + union.bottom) / 2 : 0;
                             editor.updateMultiplePartAdjustments(
@@ -3402,7 +3460,7 @@ export default function App() {
                             for (const p of activeTransformParts) {
                               initialMap[getPartKey(p)] = clampPartAdjustment(p.adjustments);
                             }
-                            const union = getUnionPartBounds(activeTransformParts, poster.artwork, poster.hasBoxPrice);
+                            const union = getUnionPartBounds(activeTransformParts, poster.artwork, poster.hasBoxPrice, editorExpansionPlan);
                             const pivotX = union ? (union.left + union.right) / 2 : 0;
                             const pivotY = union ? (union.top + union.bottom) / 2 : 0;
                             editor.updateMultiplePartAdjustments(
@@ -3432,7 +3490,7 @@ export default function App() {
                       onClick={() => {
                         if (!poster.artwork) return;
                         if (activeTransformParts.length > 1) {
-                          const union = getUnionPartBounds(activeTransformParts, poster.artwork, poster.hasBoxPrice);
+                          const union = getUnionPartBounds(activeTransformParts, poster.artwork, poster.hasBoxPrice, editorExpansionPlan);
                           if (!union) return;
                           const groupCenter = (union.left + union.right) / 2;
                           const delta = poster.artwork.canvas.width / 2 - groupCenter;

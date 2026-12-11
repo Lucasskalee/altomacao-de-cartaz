@@ -1598,6 +1598,44 @@ export async function executeScantechDirectExportJob(
   delete psd.canvas;
   delete psd.imageData;
 
+  // Rebase da trava (correção 2026-12-11, Ponto 2 — mesmo defeito da
+  // exportação individual): inteiro e fração partem do transform
+  // ORIGINAL antes de qualquer ajuste desta exportação. Sem isto,
+  // applyBatchSafePriceFactor multiplicava a trava sobre o transform
+  // preservado do PSD-fonte — que, a partir da segunda exportação, já
+  // continha o fator anterior — e a fração encolhia ×fator por ciclo,
+  // sem estabilizar. Fontes de originais, na precedência que o próprio
+  // lote já usa (batchFitBaseTransform/batchObstacleTransformFor):
+  // spec do job → job.artworkTransforms → metadados de procedência do
+  // PSD-fonte. As normalizações e o fit abaixo SUBSTITUEM o transform a
+  // partir de bases originais, logo o rebase não os altera — ele só
+  // garante a base correta quando nenhum deles atua (e corrige a
+  // leitura de escala/rotação da normalização, que passa a ler o
+  // transform original, sem o encolhimento acumulado). Sem fonte de
+  // geometria original, o transform corrente é mantido.
+  const batchOriginalTransformFor = (
+    layerId: string | null | undefined
+  ): readonly number[] | undefined =>
+    (layerId ? job.layerAdjustments?.[layerId]?.origTransform : undefined) ??
+    (layerId ? job.artworkTransforms?.[layerId] : undefined) ??
+    (layerId ? batchMetadataParts.get(layerId)?.originalTransform ?? undefined : undefined);
+  const rebaseBatchTransformFromOriginal = (
+    layer: Layer,
+    layerId: string | null | undefined
+  ): void => {
+    const original = batchOriginalTransformFor(layerId);
+    if (
+      original &&
+      original.length === 6 &&
+      layer.text?.transform &&
+      layer.text.transform.length === 6
+    ) {
+      layer.text.transform = [...original] as [number, number, number, number, number, number];
+    }
+  };
+  rebaseBatchTransformFromOriginal(wholeLayer, job.wholeLayerId);
+  rebaseBatchTransformFromOriginal(fractionLayer, job.fractionLayerId);
+
   let normalizedTransformApplied = false;
   let appliedHScale = 1.0;
 
@@ -3157,6 +3195,15 @@ export type DerivedPsdPayload = {
    * texto original gravado no artwork (ver computePriceGroupExpansion).
    */
   forcePriceExpansion?: boolean;
+  /**
+   * Versão do bloco de metadados XMP a gravar (correção 2026-12-11,
+   * Ponto 3). Ausente = versão corrente (v2, com o registro da
+   * expansão). `1` = cópia compatível: bloco v1 sem o registro de
+   * expansão, para as builds 128/129 abrirem o arquivo COM restauração
+   * de geometria. Usado pelo comando "Exportar cópia compatível (v1)",
+   * que grava sempre num arquivo separado — nunca sobre o PSD v2.
+   */
+  metadataVersion?: 1 | 2;
   layerAdjustments?: Record<string, PsdLayerAdjustmentSpec>;
   /**
    * Bounds das partes no artwork (.skcartaz) por layerId — geometria de
@@ -4085,6 +4132,38 @@ export async function exportDerivedPsdDirect(
     resolvedFractionLayer = fractionLayer;
     if (fractionLayer && fractionLayer.text) {
       fractionLayer.text.text = payload.fraction.trim();
+      // Rebase da fração (correção 2026-12-11, Ponto 2 — causa raiz da
+      // deriva de ~4px do P46): restabelece o transform de trabalho a
+      // partir da geometria ORIGINAL, com a MESMA fonte e prioridade do
+      // inteiro (payload.artworkTransforms → spec.origTransform), ANTES
+      // do ajuste salvo e da trava vertical. Sem isto, a trava
+      // (applySafePriceFactorIfAny) multiplicava o fator sobre o
+      // transform PRESERVADO do PSD-fonte — que, a partir da segunda
+      // exportação, já continha o fator anterior — e a fração encolhia
+      // ×fator a cada ciclo (medido na Sukita: a ×0,99610/ciclo, topo da
+      // tinta +2px/ciclo, sem estabilizar). O inteiro nunca sofreu
+      // porque o transform dele é recomposto do original a cada
+      // exportação. Com spec de ajuste, applySavedAdjustmentIfAny faz o
+      // seu próprio rebase a partir de spec.origTransform (comportamento
+      // inalterado); sem spec, é este rebase que quebra a acumulação.
+      // Os originais gravados nos metadados nunca foram envenenados
+      // pela deriva — a correção é auto-curativa: um PSD já derivado
+      // volta ao tamanho correto na primeira exportação após a correção.
+      // Sem fonte de geometria original (payload legado), o transform
+      // corrente é mantido — comportamento de hoje.
+      const fractionOrigTransform =
+        payload.artworkTransforms?.[payload.roles.fractionLayerId] ??
+        layerAdjustments[payload.roles.fractionLayerId]?.origTransform;
+      if (
+        fractionOrigTransform &&
+        fractionOrigTransform.length === 6 &&
+        fractionLayer.text.transform &&
+        fractionLayer.text.transform.length === 6
+      ) {
+        fractionLayer.text.transform = [...fractionOrigTransform] as [
+          number, number, number, number, number, number,
+        ];
+      }
       applySavedAdjustmentIfAny(fractionLayer, payload.roles.fractionLayerId);
       applySafePriceFactorIfAny(fractionLayer);
       renderTextLayerToBitmap(fractionLayer, payload.fraction, psd.width, psd.height);
@@ -5716,6 +5795,9 @@ function scaleAndCenterPriceLayer(
         main: expansionPlan?.main.factor ?? 1,
         box: expansionPlan?.box.factor ?? 1,
       },
+      // Cópia compatível (Ponto 3): com metadataVersion 1 o bloco sai
+      // sem o registro de expansão (ver skaleePsdMetadata).
+      ...(payload.metadataVersion ? { version: payload.metadataVersion } : {}),
     });
     preparePsdForWriting(psd);
     outBytes = writePsd(psd, { invalidateTextLayers: true });
