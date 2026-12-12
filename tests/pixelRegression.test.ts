@@ -3442,9 +3442,12 @@ test('P59. Conversão Scantech (Sukita real): converte sem criar rodapé de venc
 });
 
 // ============================================================================
-// P60–P61 — Ajuste de impressão da conversão (2026-12-12, decisão do
-// Lucas): ÷f padrão e opção "imprimir em tamanho real", sobre o fixture
-// REAL (que carrega 1062/1082/1083/1085/1011/10000 do Photoshop).
+// P60–P61 — Preparação de impressão da conversão (2026-12-12, decisões
+// do Lucas): a cópia nasce SEMPRE em tamanho real (100%, sem fit,
+// topo, centrada) — o ÷f que dividia a escala gravada foi removido
+// por completo na decisão posterior do mesmo dia, junto com a caixa
+// de opção do diálogo. Sobre o fixture REAL (que carrega
+// 1062/1082/1083/1085/1011/10000 do Photoshop).
 // ============================================================================
 
 /** Extrator cru de image resource (cabeçalho PSD de 26 B). */
@@ -3499,37 +3502,40 @@ async function restoreFromConvertedBytes(convertedBytes: Uint8Array, outPath: st
 }
 
 const FIXTURE_PRINT_SCALE = 1.3994910717010498;
-const F_REAL = 2480 / 1770;
 
-test('P60. Conversão (÷f): escala gravada 139,95% ÷ f no fixture real; arte impressa no mesmo tamanho físico; volta byte a byte', { skip: !HAS_FIXTURE }, async () => {
+test('P60. Conversão (tamanho real, caminho único): 100%, sem fit, topo e Left calculado no fixture real; original intacto; volta com os seis blocos byte a byte', { skip: !HAS_FIXTURE }, async () => {
   const fixtureBytes = new Uint8Array(readFileSync(FIXTURE_PSD));
   const { result, bytes } = await convertFixtureToA5();
   const pp = result.printPrep!;
-  assert.equal(pp.mode, 'divided', 'P60: sem a opção, o comportamento é o ÷f');
+  assert.equal(pp.mode, 'realSize', 'P60: sem nenhuma opção, a cópia nasce em tamanho real (o ÷f foi removido)');
   assert.equal(pp.scaleAdjusted, true);
   assert.ok(Math.abs((pp.scaleBefore ?? 0) - FIXTURE_PRINT_SCALE) < 1e-12, `P60: antes = ${pp.scaleBefore}`);
-  assert.ok(Math.abs((pp.scaleAfter ?? 0) - FIXTURE_PRINT_SCALE / F_REAL) < 1e-12, `P60: depois = ${pp.scaleAfter}`);
+  assert.equal(pp.scaleAfter, 1, 'P60: escala gravada = 100% (não mais 139,95% ÷ f)');
+  assert.equal(pp.positionWritten, true, 'P60: posição calculada gravada (sem fallback)');
+  assert.equal(pp.mediaWidthMm, 210, 'P60: mídia A4 lida do DevMode do próprio arquivo');
+  const mmPerPx = 25.4 / 300;
+  const imageWidthMm = 1748 * mmPerPx; // 147,9963 mm
+  const expectedLeftMm = (210 - imageWidthMm) / 2; // 31,0019 mm
+  assert.ok(Math.abs((pp.leftMm ?? 0) - expectedLeftMm) < 1e-6, `P60: Left calculado = ${pp.leftMm} mm`);
 
   const converted = readExported(bytes);
   const ps = converted.imageResources?.printScale;
-  assert.equal(ps?.style, 'user defined');
-  assert.ok(Math.abs((ps?.scale ?? 0) - FIXTURE_PRINT_SCALE / F_REAL) < 1e-6, 'P60: 1062 gravado = 139,95% ÷ f (float32)');
-  assert.equal(ps?.x, 1.25, 'P60: posição x preservada');
-  assert.equal(ps?.y, 0, 'P60: posição y preservada');
+  assert.equal(ps?.style, 'user defined', 'P60: fit desligado (estilo explícito)');
+  assert.equal(ps?.scale, 1, 'P60: 1062 gravado = 100% (float32 exato)');
+  assert.equal(ps?.y, 0, 'P60: topo (y = 0)');
+  assert.ok(Math.abs((ps?.x ?? 0) - expectedLeftMm / 25.4) < 1e-6, 'P60: x = Left calculado em polegadas');
   const st = converted.imageResources?.printStyle;
-  assert.ok(Math.abs((st?.scale ?? 0) - FIXTURE_PRINT_SCALE / F_REAL) < 1e-9, 'P60: 1083 gravado = mesma divisão (double)');
-  assert.equal(st?.left?.value, 90, 'P60: Left preservado');
-  assert.equal(st?.top?.value, 0);
+  assert.ok(Math.abs((st?.scale ?? 0) - 1) < 1e-12, 'P60: 1083 gravado = 100% (double)');
+  assert.equal(st?.top?.value, 0, 'P60: Top = 0');
+  assert.ok(Math.abs((st?.left?.value ?? 0) - (expectedLeftMm / 25.4) * 72) < 0.05, 'P60: Left do 1083 em pontos');
 
-  // Tamanho físico da ARTE impressa (canvas × escala gravada), antes × depois
-  const mmPerPx = 25.4 / 300;
-  const beforeW = 1179 * mmPerPx * FIXTURE_PRINT_SCALE;
-  const beforeH = 1770 * mmPerPx * FIXTURE_PRINT_SCALE;
-  const afterW = 1652 * mmPerPx * (FIXTURE_PRINT_SCALE / F_REAL);
-  const afterH = 2480 * mmPerPx * (FIXTURE_PRINT_SCALE / F_REAL);
-  assert.ok(Math.abs(afterW - beforeW) <= 0.5, `P60: largura da arte ${beforeW.toFixed(3)} → ${afterW.toFixed(3)} mm`);
-  assert.ok(Math.abs(afterH - beforeH) <= 0.5, `P60: altura da arte ${beforeH.toFixed(3)} → ${afterH.toFixed(3)} mm`);
-  console.log(`[P60] ÷f: ${(FIXTURE_PRINT_SCALE * 100).toFixed(2)}% → ${((FIXTURE_PRINT_SCALE / F_REAL) * 100).toFixed(4)}%; arte ${beforeW.toFixed(2)}×${beforeH.toFixed(2)} → ${afterW.toFixed(2)}×${afterH.toFixed(2)} mm`);
+  // Tamanho físico impresso à escala gravada (100%): o canvas sai no
+  // tamanho do NOVO formato (não mais no tamanho antigo, como no ÷f)
+  const printedW = 1748 * mmPerPx * (pp.scaleAfter ?? 1);
+  const printedH = 2480 * mmPerPx * (pp.scaleAfter ?? 1);
+  assert.ok(Math.abs(printedW - imageWidthMm) < 0.01, `P60: largura impressa = ${printedW.toFixed(3)} mm`);
+  assert.ok(Math.abs(printedH - 209.973) < 0.01, `P60: altura impressa = ${printedH.toFixed(3)} mm`);
+  console.log(`[P60] tamanho real: ${(FIXTURE_PRINT_SCALE * 100).toFixed(2)}% → 100,00%; imagem 1748×2480 = ${imageWidthMm.toFixed(2)}×209,97 mm; Left = ${expectedLeftMm.toFixed(2)} mm em folha A4`);
 
   // O fixture em disco segue intacto, com os 139,95% dele
   const fixtureNow = readPsd(toArrayBuffer(readFileSync(FIXTURE_PSD)), { throwForMissingFeatures: false });
@@ -3546,7 +3552,7 @@ test('P60. Conversão (÷f): escala gravada 139,95% ÷ f no fixture real; arte i
   console.log('[P60] volta: 1062/1082/1083/1085/1011/10000 byte a byte iguais ao fixture');
 });
 
-test('P61. Conversão (opção tamanho real): 100%, sem fit, topo e Left calculado em folha A4; original intacto; volta byte a byte', { skip: !HAS_FIXTURE }, async () => {
+test('P61. Conversão (tamanho real): 100%, sem fit, topo e Left calculado em folha A4; original intacto; volta byte a byte', { skip: !HAS_FIXTURE }, async () => {
   const fixtureBytes = new Uint8Array(readFileSync(FIXTURE_PSD));
   const artwork = fixtureDocArtwork();
   const written = new Map<string, Uint8Array>();
@@ -3558,7 +3564,6 @@ test('P61. Conversão (opção tamanho real): 100%, sem fit, topo e Left calcula
       targetConfig: A5_TARGET_CFG,
       fromPaper: 'A6',
       ppi: 300,
-      realSizePrint: true,
       ...conversionMapsFromArtwork(artwork),
     },
     {
@@ -3611,7 +3616,7 @@ test('P61. Conversão (opção tamanho real): 100%, sem fit, topo e Left calcula
   for (const id of [1062, 1083]) {
     const a = rawPsdResource(fixtureBytes, id);
     const b = rawPsdResource(restoredBytes, id);
-    assert.ok(a && b && Buffer.from(a).equals(Buffer.from(b)), `P61: volta da cópia COM a opção restaura o bloco ${id} byte a byte`);
+    assert.ok(a && b && Buffer.from(a).equals(Buffer.from(b)), `P61: volta da cópia restaura o bloco ${id} byte a byte`);
   }
   console.log('[P61] volta: 1062/1083 byte a byte iguais ao fixture');
 });

@@ -1,8 +1,12 @@
-// Ajuste de impressão da conversão (2026-12-12, decisão do Lucas —
-// adendo ao plano D1–D7): ÷f padrão + opção "tamanho real". As provas
-// IMP-* abaixo usam um PSD sintético com os blocos de impressão do
-// fixture (1062/1083/1085 + flags) e um DEVMODE sintético A4; as
-// provas sobre o fixture REAL vivem na suíte de pixels (P60/P61).
+// Ajuste de impressão da conversão (2026-12-12, decisões do Lucas —
+// adendo ao plano D1–D7): a cópia nasce SEMPRE preparada para
+// imprimir em tamanho real (100%, sem fit, topo, centrada); o ajuste
+// ÷f que dividia a escala gravada pelo fator foi REMOVIDO por
+// completo na decisão posterior do mesmo dia, junto com a caixa de
+// opção do diálogo. As provas IMP-* abaixo usam um PSD sintético com
+// os blocos de impressão do fixture (1062/1083/1085 + flags) e um
+// DEVMODE sintético A4; as provas sobre o fixture REAL vivem na
+// suíte de pixels (P60/P61).
 // Conversão de formato A6→A5 (2026-12-12, plano aprovado D1–D7).
 // Cobre a parte da bateria de provas que roda sem pixels reais:
 //   T1 (plano): canvas-alvo exato do caso real (1748×2480), fator
@@ -29,7 +33,6 @@ import {
   computeConversionPlan,
   computeRestorePlan,
   convertPsdFormatDirect,
-  divideStoredPrintScale,
   mapAdjustmentSpecWithPlan,
   mapBoxWithPlan,
   mapTransformWithPlan,
@@ -657,8 +660,6 @@ function assertRawEqual(a: Uint8Array | null, b: Uint8Array | null, label: strin
   );
 }
 
-const F_FIXTURE = 2480 / 1770;
-
 test('IMP-mídia: DEVMODE sintético é localizado por validação e lido (A4, driver 100 inativo)', () => {
   const media = readPrintMediaFromDevMode(buildSyntheticDevMode());
   assert.ok(media);
@@ -671,7 +672,7 @@ test('IMP-mídia: DEVMODE sintético é localizado por validação e lido (A4, d
   assert.equal(readPrintMediaFromDevMode(new Uint8Array(300)), null, 'lixo não valida como DEVMODE');
 });
 
-test('IMP-÷f: escala explícita dividida nos DOIS blocos; posições e DevMode intactos; registro guarda os originais', async () => {
+test('IMP-padrão: conversão (sem opção — o ÷f foi removido) grava tamanho real nos DOIS blocos; DevMode intacto; registro guarda os originais', async () => {
   const source = buildPrintPsdBuffer();
   const sourceBytes = new Uint8Array(source);
   const { io, written } = memoryIo(source);
@@ -687,36 +688,41 @@ test('IMP-÷f: escala explícita dividida nos DOIS blocos; posições e DevMode 
     io
   );
   assert.equal(ida.ok, true, ida.error);
-  assert.equal(ida.printPrep?.mode, 'divided');
+  assert.equal(ida.printPrep?.mode, 'realSize');
   assert.equal(ida.printPrep?.scaleAdjusted, true);
   assert.ok(Math.abs((ida.printPrep?.scaleBefore ?? 0) - PRINT_SCALE_FIXTURE) < 1e-12);
-  assert.ok(Math.abs((ida.printPrep?.scaleAfter ?? 0) - PRINT_SCALE_FIXTURE / F_FIXTURE) < 1e-6);
+  assert.equal(ida.printPrep?.scaleAfter, 1, 'a escala NÃO é mais dividida pelo fator: é fixada em 100%');
+  assert.equal(ida.printPrep?.positionWritten, true);
+  assert.equal(ida.printPrep?.positionFallback, false);
 
   const convertedBytes = written.get('C:\\loja\\cartaz a5.psd')!;
   const converted = readPsd(toArrayBuffer(convertedBytes), { throwForMissingFeatures: false }) as Psd;
   const ps = converted.imageResources?.printScale;
   assert.equal(ps?.style, 'user defined');
-  assert.ok(Math.abs((ps?.scale ?? 0) - PRINT_SCALE_FIXTURE / F_FIXTURE) < 1e-6, '1062 dividido (float32)');
-  assert.equal(ps?.x, 1.25, 'posição x NÃO muda no ÷f');
-  assert.equal(ps?.y, 0);
+  assert.equal(ps?.scale, 1, '1062 gravado = 100% (float32 exato), não mais 139,95% ÷ f');
+  assert.equal(ps?.y, 0, 'topo');
+  // Imagem A5 @300dpi = 1748 px = 147,9963 mm; Left = (210 − 147,9963)/2
+  const imageWidthMm = (1748 / 300) * 25.4;
+  const expectedLeftMm = (210 - imageWidthMm) / 2;
+  assert.ok(Math.abs((ps?.x ?? 0) - expectedLeftMm / 25.4) < 1e-6, 'x = Left CALCULADO da mídia');
   const st = converted.imageResources?.printStyle;
-  assert.ok(Math.abs((st?.scale ?? 0) - PRINT_SCALE_FIXTURE / F_FIXTURE) < 1e-9, '1083 dividido (double)');
-  assert.equal(st?.left?.value, 90, 'Left NÃO muda no ÷f');
+  assert.equal(st?.scale, 1, '1083 gravado = 100% (double)');
   assert.equal(st?.top?.value, 0);
+  assert.ok(
+    Math.abs((st?.left?.value ?? 0) - (expectedLeftMm / 25.4) * 72) < 0.05,
+    'Left do 1083 = mesmo Left calculado'
+  );
   assertRawEqual(
     rawImageResource(sourceBytes, 1085),
     rawImageResource(convertedBytes, 1085),
     '1085 DevMode'
   );
 
-  // Tamanho físico da ARTE impressa antes × depois (≤ 0,5 mm)
+  // Tamanho físico da ARTE impressa: à escala gravada (100%), a arte
+  // sai no tamanho do NOVO formato — não mais no tamanho antigo (÷f)
   const mm = (px: number) => (px / 300) * 25.4;
-  const beforeW = mm(1179) * PRINT_SCALE_FIXTURE;
-  const beforeH = mm(1770) * PRINT_SCALE_FIXTURE;
-  const afterW = mm(1652) * (PRINT_SCALE_FIXTURE / F_FIXTURE);
-  const afterH = mm(2480) * (PRINT_SCALE_FIXTURE / F_FIXTURE);
-  assert.ok(Math.abs(afterW - beforeW) <= 0.5, `largura da arte: ${beforeW.toFixed(3)} → ${afterW.toFixed(3)} mm`);
-  assert.ok(Math.abs(afterH - beforeH) <= 0.5, `altura da arte: ${beforeH.toFixed(3)} → ${afterH.toFixed(3)} mm`);
+  assert.ok(Math.abs(mm(1652) - 139.87) < 0.01, 'largura da arte a 100% = 139,87 mm');
+  assert.ok(Math.abs(mm(2480) - 209.97) < 0.01, 'altura da arte a 100% = 209,97 mm');
 
   const meta = readSkaleeMetadataFromPsd(converted);
   assert.equal(meta.status, 'ok');
@@ -732,7 +738,7 @@ test('IMP-÷f: escala explícita dividida nos DOIS blocos; posições e DevMode 
   assert.equal(snapshot!.printStyle?.left?.value, 90);
 });
 
-test('IMP-volta: ida e volta (÷f) restaura 1062/1083/1085 byte a byte', async () => {
+test('IMP-volta: ida (tamanho real) e volta restaura 1062/1083/1085 byte a byte', async () => {
   const source = buildPrintPsdBuffer();
   const sourceBytes = new Uint8Array(source);
   const { io, written } = memoryIo(source);
@@ -778,7 +784,14 @@ test('IMP-volta: ida e volta (÷f) restaura 1062/1083/1085 byte a byte', async (
   assert.equal(restored.imageResources?.printScale?.scale, PRINT_SCALE_FIXTURE);
 });
 
-test('IMP-fit: estilo calculado pelo Photoshop (size to fit) NÃO é dividido nem tocado', async () => {
+test('IMP-fit: estilo calculado (size to fit) é SUBSTITUÍDO pela configuração explícita de tamanho real; o retrato guarda o estilo original', async () => {
+  // Comportamento definido para o caminho único de tamanho real (o
+  // mesmo que a antiga opção já aplicava): um estilo calculado do
+  // Photoshop ('size to fit'/'centered') faria o Photoshop encaixar
+  // a imagem na folha, o que contradiz "nascer pronta em tamanho
+  // real" — por isso a cópia grava a configuração explícita (100%,
+  // sem fit, topo, centrada). O estilo ORIGINAL sobrevive no retrato
+  // do registro, e a volta o restaura byte a byte.
   const source = buildPrintPsdBuffer({ printScaleStyle: 'size to fit' });
   const { io, written } = memoryIo(source);
   const ida = await convertPsdFormatDirect(
@@ -793,18 +806,27 @@ test('IMP-fit: estilo calculado pelo Photoshop (size to fit) NÃO é dividido ne
     io
   );
   assert.equal(ida.ok, true, ida.error);
-  assert.equal(ida.printPrep?.scaleAdjusted, false, 'sem escala explícita, sem ajuste');
+  assert.equal(ida.printPrep?.scaleAdjusted, true, 'a preparação de tamanho real reescreve a configuração');
+  assert.equal(ida.printPrep?.positionWritten, true);
   const convertedBytes = written.get('C:\\loja\\cartaz a5.psd')!;
   const converted = readPsd(toArrayBuffer(convertedBytes), { throwForMissingFeatures: false }) as Psd;
-  assert.equal(converted.imageResources?.printScale?.style, 'size to fit');
-  assert.equal(converted.imageResources?.printScale?.scale, PRINT_SCALE_FIXTURE);
-  assert.ok(
-    Math.abs((converted.imageResources?.printStyle?.scale ?? 0) - PRINT_SCALE_FIXTURE) < 1e-12,
-    '1083 também intacto'
-  );
+  assert.equal(converted.imageResources?.printScale?.style, 'user defined', 'estilo calculado vira explícito');
+  assert.equal(converted.imageResources?.printScale?.scale, 1, '100%');
+  assert.equal(converted.imageResources?.printScale?.y, 0, 'topo');
+  assert.equal(converted.imageResources?.printStyle?.pagePosition, 'PgPs.userDefined');
+  assert.equal(converted.imageResources?.printStyle?.scale, 1, '1083 também em 100%');
+  const meta = readSkaleeMetadataFromPsd(converted);
+  assert.equal(meta.status, 'ok');
+  if (meta.status === 'ok') {
+    assert.equal(
+      meta.metadata.conversion?.sourcePrintSettings?.printScale?.style,
+      'size to fit',
+      'retrato preserva o estilo calculado ORIGINAL para a volta'
+    );
+  }
 });
 
-test('IMP-real: opção tamanho real grava 100%, sem fit, topo 0 e Left calculado da mídia (A4); volta restaura byte a byte', async () => {
+test('IMP-real: conversão grava 100%, sem fit, topo 0 e Left calculado da mídia (A4); volta restaura byte a byte', async () => {
   const source = buildPrintPsdBuffer();
   const sourceBytes = new Uint8Array(source);
   const { io, written } = memoryIo(source);
@@ -815,7 +837,6 @@ test('IMP-real: opção tamanho real grava 100%, sem fit, topo 0 e Left calculad
       mode: 'oferta',
       targetConfig: A5_PORTRAIT,
       fromPaper: 'A6',
-      realSizePrint: true,
       ...ARTWORK_INPUT,
     },
     io
@@ -856,7 +877,7 @@ test('IMP-real: opção tamanho real grava 100%, sem fit, topo 0 e Left calculad
     '1085 DevMode (só lido, nunca reescrito)'
   );
 
-  // Volta a partir da cópia COM a opção: blocos originais byte a byte
+  // Volta a partir da cópia: blocos originais byte a byte
   const meta = readSkaleeMetadataFromPsd(converted);
   assert.equal(meta.status, 'ok');
   if (meta.status !== 'ok') return;
@@ -892,7 +913,6 @@ test('IMP-real-fallback: sem DevMode legível, posição fica VERBATIM, escala v
       mode: 'oferta',
       targetConfig: A5_PORTRAIT,
       fromPaper: 'A6',
-      realSizePrint: true,
       ...ARTWORK_INPUT,
     },
     io
@@ -913,49 +933,43 @@ test('IMP-real-fallback: sem DevMode legível, posição fica VERBATIM, escala v
   assert.equal(converted.imageResources?.printStyle?.scale, 1);
 });
 
-test('IMP-sem-blocos: PSD sem blocos de impressão converte sem ganhá-los (÷f e opção)', async () => {
+test('IMP-sem-blocos: PSD sem blocos de impressão converte sem ganhá-los (e o fallback expõe o manual)', async () => {
   const source = buildSourcePsdBuffer(); // só resolutionInfo
-  for (const realSizePrint of [false, true]) {
-    const { io, written } = memoryIo(source);
-    const ida = await convertPsdFormatDirect(
-      {
-        sourcePsdPath: 'C:\\loja\\cartaz.psd',
-        outputPsdPath: 'C:\\loja\\cartaz a5.psd',
-        mode: 'oferta',
-        targetConfig: A5_PORTRAIT,
-        fromPaper: 'A6',
-        realSizePrint,
-        ...ARTWORK_INPUT,
-      },
-      io
+  const { io, written } = memoryIo(source);
+  const ida = await convertPsdFormatDirect(
+    {
+      sourcePsdPath: 'C:\\loja\\cartaz.psd',
+      outputPsdPath: 'C:\\loja\\cartaz a5.psd',
+      mode: 'oferta',
+      targetConfig: A5_PORTRAIT,
+      fromPaper: 'A6',
+      ...ARTWORK_INPUT,
+    },
+    io
+  );
+  assert.equal(ida.ok, true, ida.error);
+  const convertedBytes = written.get('C:\\loja\\cartaz a5.psd')!;
+  const converted = readPsd(toArrayBuffer(convertedBytes), { throwForMissingFeatures: false }) as Psd;
+  assert.equal(converted.imageResources?.printScale, undefined, 'nenhum 1062 criado');
+  assert.equal(converted.imageResources?.printStyle, undefined, 'nenhum 1083 criado');
+  const meta = readSkaleeMetadataFromPsd(converted);
+  assert.equal(meta.status, 'ok');
+  if (meta.status === 'ok') {
+    assert.equal(
+      meta.metadata.conversion?.sourcePrintSettings,
+      undefined,
+      'sem blocos na fonte, sem retrato no registro'
     );
-    assert.equal(ida.ok, true, ida.error);
-    const convertedBytes = written.get('C:\\loja\\cartaz a5.psd')!;
-    const converted = readPsd(toArrayBuffer(convertedBytes), { throwForMissingFeatures: false }) as Psd;
-    assert.equal(converted.imageResources?.printScale, undefined, 'nenhum 1062 criado');
-    assert.equal(converted.imageResources?.printStyle, undefined, 'nenhum 1083 criado');
-    const meta = readSkaleeMetadataFromPsd(converted);
-    assert.equal(meta.status, 'ok');
-    if (meta.status === 'ok') {
-      assert.equal(
-        meta.metadata.conversion?.sourcePrintSettings,
-        undefined,
-        'sem blocos na fonte, sem retrato no registro'
-      );
-    }
-    if (realSizePrint) {
-      assert.equal(ida.printPrep?.positionFallback, true);
-      assert.ok(ida.printPrep?.manualSteps, 'fallback expõe o ajuste manual');
-    } else {
-      assert.equal(ida.printPrep?.mode, 'none');
-    }
   }
+  assert.equal(ida.printPrep?.mode, 'realSize');
+  assert.equal(ida.printPrep?.positionFallback, true);
+  assert.ok(ida.printPrep?.manualSteps, 'fallback expõe o ajuste manual');
 });
 
-test('IMP-unidades: ÷f e tamanho real sobre objetos crus (portas de segurança)', () => {
+test('IMP-unidades: tamanho real sobre objetos crus (portas de segurança)', () => {
   const semBlocos = { width: 10, height: 10 } as unknown as Psd;
-  assert.equal(divideStoredPrintScale(semBlocos, 1.4).mode, 'none');
   const realSemBlocos = applyRealSizePrintSettings(semBlocos, { imageWidthMm: 148, ppi: 300 });
+  assert.equal(realSemBlocos.mode, 'realSize');
   assert.equal(realSemBlocos.positionFallback, true);
   assert.ok(realSemBlocos.manualSteps);
   assert.equal((semBlocos as Psd).imageResources?.printScale, undefined, 'nada foi criado');

@@ -526,25 +526,20 @@ export function applyConversionToPsd(psd: Psd, plan: FormatConversionPlan): void
 // do A5 (209,74 mm) na impressão; sobre o canvas A5, a mesma escala a
 // levaria a ~1,4× A5.
 //
-// Dois comportamentos decididos pelo Lucas (a opção tem precedência):
-// (a) PADRÃO (÷f): a escala gravada é DIVIDIDA pelo fator da conversão
-//     — imprimir a cópia com as configurações gravadas produz a arte
-//     no MESMO tamanho físico de imprimir o original com as dele. Só
-//     com escala EXPLÍCITA (style 'user defined'); estilo calculado
-//     pelo Photoshop ('centered'/'size to fit') é preservado intacto.
-//     As POSIÇÕES não mudam: ancoram o canto do canvas na folha; a
-//     arte se desloca na folha exatamente pela margem da conversão
-//     impressa ((offset/ppi) × escala resultante), documentado no
-//     relatório da implementação.
-// (b) OPÇÃO "Preparar cópia para imprimir em tamanho real": a cópia
-//     nasce pronta para imprimir no Photoshop a 100% — escala 100%,
-//     fit desligado (style 'user defined'), Top = 0 (topo da área
-//     imprimível) e Left CALCULADO para centrar a imagem na horizontal
-//     sobre a mídia gravada no DevMode da própria cópia (nunca uma
-//     constante). Se a posição não puder ser calculada com segurança
-//     (sem blocos de impressão, mídia desconhecida ou imagem maior que
-//     a mídia), ela fica VERBATIM e o resultado expõe o ajuste manual
-//     no CS6 (fallback obrigatório) — posição chutada nunca é gravada.
+// Comportamento ÚNICO (decisão do Lucas, 2026-12-12, que REMOVEU por
+// completo o ajuste ÷f que dividia a escala gravada pelo fator): a
+// cópia nasce pronta para imprimir no Photoshop em TAMANHO REAL —
+// escala 100%, fit desligado (style 'user defined'), Top = 0 (topo
+// da área imprimível) e Left CALCULADO para centrar a imagem na
+// horizontal sobre a mídia gravada no DevMode da própria cópia
+// (nunca uma constante). A configuração explícita substitui inclusive
+// um estilo calculado pelo Photoshop ('centered'/'size to fit')
+// gravado na fonte: é o preço de a cópia nascer pronta — e o retrato
+// pré-ajuste no registro permite à volta restaurar o estilo original
+// byte a byte. Se a posição não puder ser calculada com segurança
+// (sem blocos de impressão, mídia desconhecida ou imagem maior que
+// a mídia), ela fica VERBATIM e o resultado expõe o ajuste manual no
+// CS6 (fallback obrigatório) — posição chutada nunca é gravada.
 //
 // Os blocos 1082 (PrintInformation — impressora/cores/prova), 1011
 // (PrintFlags — marcas booleanas) e 10000 (PrintFlagsInfo — sangria,
@@ -557,15 +552,15 @@ export function applyConversionToPsd(psd: Psd, plan: FormatConversionPlan): void
 // registro `conversion` (sourcePrintSettings) e a volta o restaura.
 
 export type PrintPrepReport = {
-  /** 'divided' = ÷f padrão; 'realSize' = opção marcada; 'none' = sem blocos. */
-  mode: 'divided' | 'realSize' | 'none';
-  /** A escala gravada foi alterada (÷f ou fixada em 100%). */
+  /** Preparação única da conversão: 'realSize' (tamanho real). */
+  mode: 'realSize';
+  /** A escala gravada foi alterada (fixada em 100%). */
   scaleAdjusted: boolean;
   scaleBefore?: number;
   scaleAfter?: number;
-  /** Opção tamanho real: a posição calculada foi gravada. */
+  /** A posição calculada foi gravada. */
   positionWritten: boolean;
-  /** Opção tamanho real: posição NÃO gravada (verbatim) — ver manualSteps. */
+  /** Posição NÃO gravada (verbatim) — ver manualSteps. */
   positionFallback: boolean;
   /** Largura da mídia usada no cálculo (mm), quando conhecida. */
   mediaWidthMm?: number;
@@ -699,48 +694,7 @@ export function readPrintMediaFromDevMode(
   return null;
 }
 
-// --- Comportamento (a): ÷f (padrão) ---
-
-/**
- * Divide a escala de impressão gravada pelo fator da conversão, nos
- * DOIS blocos que a carregam (1062 e 1083, escritos juntos pelo
- * Photoshop com o mesmo valor). Porta de segurança: só com escala
- * EXPLÍCITA — style 'user defined' (ou, sem o 1062, pagePosition
- * userDefined do 1083). Estilo calculado pelo Photoshop é preservado
- * sem tocar em nada. Posições NUNCA mudam aqui (ver cabeçalho).
- */
-export function divideStoredPrintScale(psd: Psd, factor: number): PrintPrepReport {
-  const report: PrintPrepReport = {
-    mode: 'divided',
-    scaleAdjusted: false,
-    positionWritten: false,
-    positionFallback: false,
-    warnings: [],
-  };
-  const ir = psd.imageResources;
-  if (!ir || (!ir.printScale && !ir.printStyle)) return { ...report, mode: 'none' };
-  const printScale = ir.printScale;
-  const printStyle = ir.printStyle;
-  const scaleBefore = printScale?.scale ?? printStyle?.scale;
-  report.scaleBefore = scaleBefore;
-  const isExplicitScale = (scale: unknown): scale is number =>
-    typeof scale === 'number' && Number.isFinite(scale) && scale > 0;
-  const explicit = printScale
-    ? printScale.style === 'user defined' && isExplicitScale(printScale.scale)
-    : printStyle?.pagePosition === 'PgPs.userDefined' && isExplicitScale(printStyle?.scale);
-  if (!explicit || !(factor > 0) || !Number.isFinite(factor)) return report;
-  if (printScale && isExplicitScale(printScale.scale)) {
-    printScale.scale = printScale.scale / factor;
-  }
-  if (printStyle && isExplicitScale(printStyle.scale)) {
-    printStyle.scale = printStyle.scale / factor;
-  }
-  report.scaleAdjusted = true;
-  report.scaleAfter = printScale?.scale ?? printStyle?.scale;
-  return report;
-}
-
-// --- Comportamento (b): opção "imprimir em tamanho real" ---
+// --- Preparação única: imprimir em tamanho real ---
 
 const MM_PER_INCH = 25.4;
 const POINTS_PER_INCH = 72;
@@ -940,14 +894,6 @@ export type FormatConversionRequest = {
    * bit a bit, e o arquivo resultante NÃO carrega registro novo.
    */
   restoreFrom?: SkaleeFormatConversionRecord | null;
-  /**
-   * Opção do diálogo "Converter formato…": "Preparar cópia para
-   * imprimir em tamanho real" (decisão do Lucas, 2026-12-12). Marcada,
-   * a gravação dos dados de impressão é a da opção (100%, sem fit,
-   * topo, centrada na horizontal) e tem PRECEDÊNCIA sobre o ajuste ÷f
-   * padrão. Não se aplica à volta guiada (que restaura os originais).
-   */
-  realSizePrint?: boolean;
 };
 
 export type FormatConversionResult = {
@@ -958,7 +904,7 @@ export type FormatConversionResult = {
   outputPsdPath: string;
   bytes?: Uint8Array;
   plan?: FormatConversionPlan;
-  /** Resultado do ajuste de impressão (÷f, opção tamanho real ou nenhum). */
+  /** Resultado da preparação de impressão (tamanho real). */
   printPrep?: PrintPrepReport;
 };
 
@@ -1109,21 +1055,20 @@ export async function convertPsdFormatDirect(
 
   applyConversionToPsd(psd, plan);
 
-  // Ajuste das configurações de impressão gravadas (2026-12-12): na
-  // volta, os blocos voltam do retrato do registro; na ida, a opção
-  // "tamanho real" tem precedência sobre o ÷f padrão.
+  // Preparação das configurações de impressão gravadas (2026-12-12):
+  // na volta, os blocos voltam do retrato do registro; na ida, a
+  // cópia é SEMPRE preparada em tamanho real (o ÷f foi removido por
+  // decisão do Lucas — ver o cabeçalho da seção de impressão).
   let printPrep: PrintPrepReport | undefined;
   if (request.restoreFrom) {
     if (request.restoreFrom.sourcePrintSettings) {
       restoreSourcePrintSettings(psd, request.restoreFrom.sourcePrintSettings);
     }
-  } else if (request.realSizePrint) {
+  } else {
     printPrep = applyRealSizePrintSettings(psd, {
       imageWidthMm: (plan.targetCanvas.width / plan.ppi) * MM_PER_INCH,
       ppi: plan.ppi,
     });
-  } else {
-    printPrep = divideStoredPrintScale(psd, plan.factor);
   }
 
   let outBytes: ArrayBuffer;

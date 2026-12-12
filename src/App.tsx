@@ -409,11 +409,6 @@ export default function App() {
   const [showCustomModal, setShowCustomModal] = useState(false);
   const [showConvertModal, setShowConvertModal] = useState(false);
   const [convertPaper, setConvertPaper] = useState<PaperSize>('A5');
-  // Opção do diálogo de conversão (2026-12-12): "Preparar cópia para
-  // imprimir em tamanho real" — desmarcada por padrão; quando marcada,
-  // a cópia nasce com a impressão gravada em 100%, sem ajuste à mídia,
-  // no topo e centrada na horizontal (precedência sobre o ÷f padrão).
-  const [convertRealSizePrint, setConvertRealSizePrint] = useState(false);
   const [convertOrientation, setConvertOrientation] = useState<Orientation>('portrait');
   // Piloto de montagem em folha A4 (2026-12-12): apenas abre/fecha a
   // prévia do módulo isolado features/montagem — nenhum fluxo existente
@@ -1927,7 +1922,7 @@ export default function App() {
   // da troca de formato do menu (que só muda o rótulo do papel), esta é
   // a única ação que reescala a arte de verdade. O original nunca muda.
   const handleConvertFormat = async (target: PosterFormatConfig) => {
-    const res = await editor.convertFormat(target, { realSizePrint: convertRealSizePrint });
+    const res = await editor.convertFormat(target);
     setShowConvertModal(false);
     if (res.status === 'noop') {
       setMessage('A arte já está neste formato; nenhum arquivo foi gerado.');
@@ -1936,10 +1931,7 @@ export default function App() {
     } else {
       const pp = res.printPrep;
       let printNote = '';
-      if (pp && pp.mode === 'divided' && pp.scaleAdjusted) {
-        const pct = (v?: number) => (v === undefined ? '?' : (v * 100).toFixed(2).replace('.', ','));
-        printNote = ` Escala de impressão gravada corrigida de ${pct(pp.scaleBefore)}% para ${pct(pp.scaleAfter)}% (dividida pelo fator ${res.plan.factor.toFixed(4)}), para a impressão no Photoshop sair no mesmo tamanho físico de antes.`;
-      } else if (pp && pp.mode === 'realSize' && pp.positionWritten) {
+      if (pp && pp.mode === 'realSize' && pp.positionWritten) {
         printNote = ` Impressão preparada em tamanho real: escala gravada em 100%, sem ajuste à mídia, no topo e centrada na horizontal (Esquerda ≈ ${((pp.leftMm ?? 0) / 10).toFixed(2).replace('.', ',')} cm numa folha de ${(pp.mediaWidthMm ?? 0).toFixed(0)} mm). A conferência final (abrir no CS6 a 100%, sem corte) é na homologação.`;
       } else if (pp && pp.mode === 'realSize' && pp.positionFallback) {
         printNote = ` ${pp.manualSteps ?? ''}`;
@@ -3342,10 +3334,7 @@ export default function App() {
                   className="editor-btn subtle sk-mt-10"
                   disabled={Boolean(priceWarning)}
                   title="Gera uma CÓPIA do PSD já nascida no formato escolhido (a arte é reescalada de verdade, com fator uniforme e margens centradas) e abre a cópia no editor. O PSD original nunca é alterado. Diferente da troca de formato no menu, que só muda o rótulo do papel."
-                  onClick={() => {
-                    setConvertRealSizePrint(false);
-                    setShowConvertModal(true);
-                  }}
+                  onClick={() => setShowConvertModal(true)}
                 >
                   Converter formato…
                 </button>
@@ -4088,6 +4077,9 @@ export default function App() {
               Gera uma <strong>cópia nova</strong> do PSD com a arte reescalada para o formato
               escolhido (fator uniforme, sem distorcer nem cortar; a sobra vira margem centrada)
               e abre a cópia no editor. <strong>O arquivo original nunca é alterado.</strong>
+              {' '}A cópia já nasce pronta para imprimir no Photoshop no tamanho do novo
+              formato: escala gravada em 100%, sem "ajustar à mídia", no topo da área
+              imprimível e centrada na horizontal.
             </p>
 
             <div className="sk-two-col-grid">
@@ -4138,26 +4130,6 @@ export default function App() {
                 ({fmtMm(marginY)} mm), brancas
               </div>
             </div>
-
-            {!plan.isNoop && (
-              <label className="sk-mt-10" style={{ display: 'flex', gap: 8, alignItems: 'flex-start', cursor: 'pointer' }}>
-                <input
-                  type="checkbox"
-                  checked={convertRealSizePrint}
-                  onChange={e => setConvertRealSizePrint(e.target.checked)}
-                  style={{ marginTop: 3 }}
-                />
-                <span>
-                  <strong>Preparar cópia para imprimir em tamanho real</strong>
-                  <br />
-                  Grava na cópia a impressão em 100% (sem "ajustar à mídia"), no topo da área
-                  imprimível e centrada na horizontal, para imprimir direto no Photoshop no
-                  tamanho do formato ({fmtMm(plan.targetCanvas.width)} × {fmtMm(plan.targetCanvas.height)} mm).
-                  Sem marcar, a escala de impressão gravada no arquivo é apenas dividida pelo
-                  fator da conversão, mantendo o tamanho físico da impressão de antes.
-                </span>
-              </label>
-            )}
 
             {plan.isNoop ? (
               <p className="sk-mt-10">A arte já está neste formato; nenhum arquivo será gerado.</p>

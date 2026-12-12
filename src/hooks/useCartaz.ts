@@ -1570,10 +1570,7 @@ export function useCartaz(options?: UseCartazOptions) {
      * documento corrente (D5). O original nunca é tocado; o fluxo de
      * salvamento não é usado nem alterado por este comando.
      */
-    async convertFormat(
-      targetConfig: PosterFormatConfig,
-      opts?: { realSizePrint?: boolean }
-    ) {
+    async convertFormat(targetConfig: PosterFormatConfig) {
       const d = current();
       const eligibility = getFormatConversionEligibility(d);
       if (!eligibility.ok) throw new Error(eligibility.reason);
@@ -1633,7 +1630,6 @@ export function useCartaz(options?: UseCartazOptions) {
         artworkOriginalTexts: extractArtworkOriginalTexts(artwork),
         layerAdjustments: extractLayerAdjustmentsFromArtwork(artwork),
         rolesByLayerId,
-        realSizePrint: opts?.realSizePrint === true,
       });
       if (!res.ok) {
         if (res.noop) {
