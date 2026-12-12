@@ -45,8 +45,11 @@ import { hasUnmappedTextLayersInArtwork, prepareLinkedArtworkAutomatically } fro
 import { exportDerivedPsdDirect, extractLayerAdjustmentsFromArtwork, extractArtworkPartBounds, extractArtworkPartTransforms, extractArtworkOriginalTexts } from '../features/scantech/directExport';
 import {
   computeConversionPlan,
+  computeRestorePlan,
   convertPsdFormatDirect,
+  type FormatConversionPlan,
 } from '../features/scantech/formatConversion';
+import { STANDARD_PAPER_DIMENSIONS_MM } from '../features/formatos/types';
 import type { PosterFormatConfig } from '../features/formatos/types';
 import type { SkaleeFormatConversionRecord } from '../features/scantech/skaleePsdMetadata';
 import { createOfficialDocument, fetchTemplateBuffer, getPosterModel, switchPosterModel } from '../features/psd/templateService';
@@ -115,6 +118,184 @@ export function buildRestoredPsdFileName(
   return `${stripped} ${record.fromPaper.toLowerCase()}.psd`;
 }
 
+/** Config do formato SELECIONADO no documento (o layout é a seleção). */
+export function buildSelectedFormatConfig(doc: Cartaz): PosterFormatConfig {
+  return {
+    paper: doc.layout.paper,
+    orientation: doc.layout.orientation,
+    ...(doc.layout.customWidthMm ? { customWidthMm: doc.layout.customWidthMm } : {}),
+    ...(doc.layout.customHeightMm ? { customHeightMm: doc.layout.customHeightMm } : {}),
+  };
+}
+
+/**
+ * Rótulo do formato-padrão mais próximo do canvas MEDIDO da arte (nunca
+ * presumido de nome de arquivo): compara o canvas em mm com a tabela do
+ * app nas duas orientações e aceita o papel com menor desvio máximo por
+ * eixo até 15 mm — os arquivos reais de loja desviam alguns mm do nominal
+ * (ex.: 99,82×149,86 mm é A6). Fora dessa faixa, o canvas é 'custom'.
+ */
+export function deriveCanvasPaperLabel(
+  canvas: { width: number; height: number },
+  ppi: number
+): string {
+  const safePpi = Math.max(1, ppi || 72);
+  const widthMm = (canvas.width / safePpi) * 25.4;
+  const heightMm = (canvas.height / safePpi) * 25.4;
+  let best: { paper: string; deviation: number } | null = null;
+  for (const [paper, dims] of Object.entries(STANDARD_PAPER_DIMENSIONS_MM)) {
+    const portrait = Math.max(Math.abs(widthMm - dims.width), Math.abs(heightMm - dims.height));
+    const landscape = Math.max(Math.abs(widthMm - dims.height), Math.abs(heightMm - dims.width));
+    const deviation = Math.min(portrait, landscape);
+    if (!best || deviation < best.deviation) best = { paper, deviation };
+  }
+  return best && best.deviation <= 15 ? best.paper : 'custom';
+}
+
+export type SaveFormatConversionDecision =
+  | { kind: 'none'; reason: string }
+  | {
+      kind: 'convert';
+      targetConfig: PosterFormatConfig;
+      plan: FormatConversionPlan;
+      /** Rótulo do formato real do canvas atual (origem da conversão). */
+      fromPaper: string;
+    }
+  | {
+      kind: 'restore';
+      targetConfig: PosterFormatConfig;
+      plan: FormatConversionPlan;
+      record: SkaleeFormatConversionRecord;
+    };
+
+/**
+ * Decisão do GATILHO de conversão pelo salvamento (desenho aprovado pelo
+ * Lucas, 2026-12-12) — função pura, sem efeitos:
+ * - fora: documentos clássicos, fonte inacessível ou embutida (templates),
+ *   e o Expositor A3 2×2 (modo de distribuição de impressão, não tamanho
+ *   de cartaz — selecionar Expositor nunca dispara conversão);
+ * - 'none' quando o formato selecionado É o formato real do canvas —
+ *   identificado pelo canvas MEDIDO (rótulo mais próximo + orientação),
+ *   não pelo canvas nominal da tabela: um PSD de loja em 1179×1770 px
+ *   com A6 selecionado salva exatamente como hoje, sem conversão;
+ * - 'restore' quando o documento é uma cópia convertida COM registro e o
+ *   formato selecionado é o formato de ORIGEM do registro (a volta usa a
+ *   restauração bit a bit do registro, não uma conversão nova);
+ * - 'convert' nos demais casos de divergência real.
+ */
+export function decideSaveFormatConversion(doc: Cartaz): SaveFormatConversionDecision {
+  if (doc.layout.template !== 'imported-psd') {
+    return { kind: 'none', reason: 'documento clássico: salvamento normal' };
+  }
+  const artwork = doc.layout.artwork;
+  const sourcePath = artwork?.source?.sourcePath;
+  if (!sourcePath) {
+    return { kind: 'none', reason: 'sem PSD-fonte acessível: salvamento normal' };
+  }
+  if (sourcePath.startsWith('/templates/')) {
+    return { kind: 'none', reason: 'fonte é modelo oficial embutido: salvamento normal' };
+  }
+  const targetConfig = buildSelectedFormatConfig(doc);
+  if (targetConfig.paper === 'expositor-a3-2x2') {
+    return { kind: 'none', reason: 'expositor é modo de distribuição: nunca converte no salvamento' };
+  }
+  const ppi = artwork.canvas.resolutionPpi;
+  const plan = computeConversionPlan(artwork.canvas, targetConfig, ppi);
+  if (plan.isNoop) {
+    return { kind: 'none', reason: 'canvas-alvo idêntico ao canvas atual' };
+  }
+  const record = artwork.conversion;
+  const onConvertedCopy = Boolean(
+    record &&
+      artwork.canvas.width === record.toCanvas.width &&
+      artwork.canvas.height === record.toCanvas.height
+  );
+  if (record && onConvertedCopy) {
+    const targetIsLandscape = plan.targetCanvas.width > plan.targetCanvas.height;
+    const originIsLandscape = record.fromCanvas.width > record.fromCanvas.height;
+    const customDimsMatch =
+      record.fromPaper !== 'custom' ||
+      (plan.targetCanvas.width === record.fromCanvas.width &&
+        plan.targetCanvas.height === record.fromCanvas.height);
+    if (
+      targetConfig.paper === record.fromPaper &&
+      targetIsLandscape === originIsLandscape &&
+      customDimsMatch
+    ) {
+      return { kind: 'restore', targetConfig, plan, record };
+    }
+  }
+  const canvasLabel = onConvertedCopy && record ? record.toPaper : deriveCanvasPaperLabel(artwork.canvas, ppi);
+  const canvasIsLandscape = artwork.canvas.width > artwork.canvas.height;
+  const selectedIsLandscape = targetConfig.orientation === 'landscape';
+  if (targetConfig.paper === canvasLabel && selectedIsLandscape === canvasIsLandscape) {
+    if (
+      targetConfig.paper !== 'custom' ||
+      (Math.abs(plan.targetCanvas.width - artwork.canvas.width) <= 2 &&
+        Math.abs(plan.targetCanvas.height - artwork.canvas.height) <= 2)
+    ) {
+      return { kind: 'none', reason: 'formato selecionado é o formato real do canvas' };
+    }
+  }
+  return { kind: 'convert', targetConfig, plan, fromPaper: canvasLabel };
+}
+
+/**
+ * PPI efetivo da arte após uma ampliação (fator > 1): ppi ÷ fator.
+ * Retorna o valor arredondado quando ele fica abaixo de 150 (limiar do
+ * aviso não bloqueante do desenho) e null quando não há aviso.
+ */
+export function saveConversionEffectivePpiWarning(plan: FormatConversionPlan): number | null {
+  if (plan.factor <= 1) return null;
+  const effective = plan.ppi / plan.factor;
+  return effective < 150 ? Math.round(effective) : null;
+}
+
+/**
+ * Mensagem de sucesso do salvamento COM conversão/restauração: declara o
+ * arquivo gerado, o canvas resultante, o fator e que o original não foi
+ * alterado; ampliações grandes acrescentam o aviso informativo de PPI
+ * efetivo (não bloqueante).
+ */
+export function buildSaveConversionNotice(input: {
+  kind: 'converted' | 'restored';
+  outputPath: string;
+  plan: FormatConversionPlan;
+}): string {
+  const fileName = input.outputPath.split(/[\\/]/).pop() || input.outputPath;
+  const { width, height } = input.plan.targetCanvas;
+  if (input.kind === 'restored') {
+    return `Salvo com restauração do formato original: o arquivo "${fileName}" foi gerado a partir do registro de conversão (canvas ${width}×${height} px) e é o documento atual. O PSD original e a cópia convertida não foram alterados.`;
+  }
+  const warning = saveConversionEffectivePpiWarning(input.plan);
+  const warningNote =
+    warning !== null
+      ? ` Atenção: a ampliação reduziu a resolução efetiva da arte para ≈${warning} DPI.`
+      : '';
+  return `Salvo com conversão de formato: a cópia "${fileName}" foi gerada (canvas ${width}×${height} px, fator ${input.plan.factor.toFixed(4)}) e é o documento atual. O PSD original não foi alterado.${warningNote}`;
+}
+
+export type SaveConversionSummary = {
+  kind: 'converted' | 'restored';
+  outputPath: string;
+  targetCanvas: { width: number; height: number };
+  factor: number;
+  effectivePpiWarning: number | null;
+};
+
+export type SaveCartazResult = {
+  /** Caminho do artefato gravado; null SOMENTE no salvamento abortado. */
+  path: string | null;
+  document: Cartaz;
+  autoSavedFolderName?: string;
+  /** Presente quando o salvamento disparou a conversão de formato. */
+  conversion?: SaveConversionSummary;
+  /** O usuário cancelou a confirmação da cópia: NADA foi gravado. */
+  aborted?: boolean;
+  /** Mensagem pronta para exibir (conversão/restauração ou abortamento). */
+  notice?: string;
+};
+
 export type SaveCartazOptions = {
   skipOverwriteConfirm?: boolean;
   isAutoSave?: boolean;
@@ -127,6 +308,12 @@ export type SaveCartazOptions = {
   exportPsdOnly?: boolean;
   /** Comando explícito "Salvar projeto": grava SOMENTE o documento .skcartaz. */
   saveProjectOnly?: boolean;
+  /**
+   * Suprime o gatilho de conversão de formato pelo salvamento. Usado pela
+   * edição em lote, que está FORA do escopo do gatilho (desenho aprovado
+   * em 2026-12-12: o comportamento do lote não muda).
+   */
+  suppressFormatConversion?: boolean;
 };
 
 /**
@@ -767,6 +954,168 @@ export function useCartaz(options?: UseCartazOptions) {
           : applyUnitPriceToProduct(baseDoc.product, nextUnitCents),
     };
   };
+
+  type SaveConversionRunOutcome =
+    | { status: 'done'; outputPath: string; kind: 'converted' | 'restored'; plan: FormatConversionPlan }
+    | { status: 'picker-cancelled' }
+    | { status: 'aborted'; notice: string }
+    | { status: 'none' };
+
+  /**
+   * Executa a conversão/restauração do GATILHO de salvamento: espelha os
+   * passos das ações explícitas "Converter formato…" e "Restaurar formato
+   * original" (mesma nomeação, mesma confirmação de substituição, mesmo
+   * motor) SEM alterá-las, e troca o documento corrente para o arquivo
+   * gerado. Quem chama (save) grava em seguida as edições atuais nele.
+   * No Salvar Como, o caminho é o escolhido pelo usuário no diálogo
+   * nativo (que já confirma sobrescrita); escolher o próprio PSD-fonte é
+   * recusado — o original nunca é sobrescrito por este gatilho.
+   */
+  const runSaveFormatConversion = async (
+    decision: Exclude<SaveFormatConversionDecision, { kind: 'none' }>,
+    snapshotDoc: Cartaz,
+    runOpts: { as: boolean }
+  ): Promise<SaveConversionRunOutcome> => {
+    if (snapshotDoc.layout.template !== 'imported-psd') return { status: 'none' };
+    const artwork = snapshotDoc.layout.artwork;
+    const sourcePath = artwork.source.sourcePath as string;
+    const derivedFileName =
+      decision.kind === 'restore'
+        ? buildRestoredPsdFileName(artwork.source.fileName, decision.record)
+        : buildConvertedPsdFileName(artwork.source.fileName, decision.targetConfig.paper);
+    let fileName = derivedFileName;
+    let outputPath: string;
+    if (runOpts.as) {
+      const chosen = await storage.chooseSave(derivedFileName);
+      if (!chosen) return { status: 'picker-cancelled' };
+      outputPath = forcePathExtension(chosen, 'psd');
+      fileName = outputPath.split(/[\\/]/).pop() || derivedFileName;
+      if (isSamePsdPath(outputPath, sourcePath)) {
+        throw new Error('Salvar como exige outro nome para preservar o original.');
+      }
+    } else {
+      const folderBase = pathRef.current ?? sourcePath;
+      outputPath = replacePathFileName(folderBase, fileName);
+      if (isSamePsdPath(outputPath, sourcePath)) {
+        fileName = fileName.replace(/\.psd$/i, ' (2).psd');
+        outputPath = replacePathFileName(folderBase, fileName);
+      }
+      // A MESMA confirmação das ações explícitas. Cancelar aqui cancela o
+      // salvamento inteiro, sem gravar nada (desenho aprovado).
+      if (isTauri() && (await storage.fileExists(outputPath))) {
+        const confirmed = options?.confirmAction
+          ? await options.confirmAction(
+              decision.kind === 'restore'
+                ? {
+                    title: 'O arquivo restaurado já existe',
+                    description: `O arquivo "${fileName}" já existe. Deseja substituí-lo pela nova restauração? O original e a cópia convertida não serão tocados.`,
+                    note: 'Somente o arquivo restaurado anterior é substituído. Cancelar interrompe o salvamento sem gravar nada.',
+                    confirmLabel: 'Substituir restauração',
+                    cancelLabel: 'Cancelar',
+                    tone: 'warning',
+                  }
+                : {
+                    title: 'A cópia convertida já existe',
+                    description: `O arquivo "${fileName}" já existe. Ele é uma cópia gerada por uma conversão anterior — o PSD original não será tocado. Deseja substituir a cópia?`,
+                    note: 'Somente a cópia convertida é substituída; o arquivo-fonte permanece intacto. Cancelar interrompe o salvamento sem gravar nada.',
+                    confirmLabel: 'Substituir cópia',
+                    cancelLabel: 'Cancelar',
+                    tone: 'warning',
+                  }
+            )
+          : false;
+        if (!confirmed) {
+          return {
+            status: 'aborted',
+            notice:
+              decision.kind === 'restore'
+                ? `Salvamento cancelado: o arquivo restaurado "${fileName}" já existe e foi preservado. Nenhum arquivo foi gravado.`
+                : `Salvamento cancelado: a cópia convertida "${fileName}" já existe e foi preservada. Nenhum arquivo foi gravado.`,
+          };
+        }
+      }
+    }
+
+    const rolesByLayerId = new Map<string, string>();
+    for (const part of [
+      ...artwork.priceParts,
+      ...(artwork.templateParts ?? []),
+      ...(artwork.boxParts ?? []),
+      ...(artwork.extraParts ?? []),
+    ]) {
+      if (part?.layerId && !rolesByLayerId.has(part.layerId)) {
+        rolesByLayerId.set(part.layerId, part.role);
+      }
+    }
+    const res =
+      decision.kind === 'restore'
+        ? await convertPsdFormatDirect({
+            sourcePsdPath: sourcePath,
+            outputPsdPath: outputPath,
+            mode: getPosterModel(snapshotDoc),
+            restoreFrom: decision.record,
+          })
+        : await convertPsdFormatDirect({
+            sourcePsdPath: sourcePath,
+            outputPsdPath: outputPath,
+            mode: getPosterModel(snapshotDoc),
+            targetConfig: decision.targetConfig,
+            fromPaper: decision.fromPaper,
+            ppi: artwork.canvas.resolutionPpi,
+            artworkBounds: extractArtworkPartBounds(artwork),
+            artworkTransforms: extractArtworkPartTransforms(artwork),
+            artworkOriginalTexts: extractArtworkOriginalTexts(artwork),
+            layerAdjustments: extractLayerAdjustmentsFromArtwork(artwork),
+            rolesByLayerId,
+          });
+    if (!res.ok) {
+      if (res.noop) return { status: 'none' };
+      throw new Error(
+        res.error ||
+          (decision.kind === 'restore'
+            ? 'Falha ao restaurar o formato original do cartaz.'
+            : 'Falha ao converter o formato do cartaz.')
+      );
+    }
+    const derived = await readPsdByPath(outputPath);
+    const analysis = await analyzePsd(derived.buffer, derived.name, derived.path);
+    const newArtwork = buildArtwork(analysis, analysis.suggested, analysis.templateSuggested);
+    const knownPapers = ['A6', 'A5', 'A4', 'A3', 'expositor-a3-2x2', 'custom'] as const;
+    const restoredPaper =
+      decision.kind === 'restore' &&
+      (knownPapers as readonly string[]).includes(decision.record.fromPaper)
+        ? (decision.record.fromPaper as (typeof knownPapers)[number])
+        : null;
+    const newDoc: Cartaz = {
+      ...snapshotDoc,
+      id: crypto.randomUUID(),
+      layout: {
+        template: 'imported-psd',
+        paper: restoredPaper ?? decision.targetConfig.paper,
+        orientation:
+          decision.kind === 'restore'
+            ? snapshotDoc.layout.orientation
+            : decision.targetConfig.orientation,
+        ...(decision.kind === 'convert' && decision.targetConfig.customWidthMm
+          ? { customWidthMm: decision.targetConfig.customWidthMm }
+          : {}),
+        ...(decision.kind === 'convert' && decision.targetConfig.customHeightMm
+          ? { customHeightMm: decision.targetConfig.customHeightMm }
+          : {}),
+        artwork: newArtwork,
+      },
+      metadata: { ...snapshotDoc.metadata, updatedAt: new Date().toISOString() },
+    };
+    load(newDoc, outputPath, false);
+    return {
+      status: 'done',
+      outputPath,
+      kind: decision.kind === 'restore' ? 'restored' : 'converted',
+      plan:
+        res.plan ??
+        (decision.kind === 'restore' ? computeRestorePlan(decision.record) : decision.plan),
+    };
+  };
   const posterModel: PosterTemplateModel = getPosterModel(document);
   return {
     document, price, path, dirty, revision, current, posterModel,
@@ -1087,7 +1436,7 @@ export function useCartaz(options?: UseCartazOptions) {
       if (path !== expectedPath) throw new Error('O cartaz aberto no editor mudou. Reabra-o pela pasta de ofertas antes de continuar.');
       load(d, expectedPath, true);
     },
-    async save(as = false, saveOpts?: SaveCartazOptions) {
+    async save(as = false, saveOpts?: SaveCartazOptions): Promise<SaveCartazResult | null> {
       const isAutoSave = Boolean(saveOpts?.isAutoSave);
       // Fluxos de salvamento (decisão do Lucas, 2026-12-11; regras em saveFlow.ts):
       // - 'psd' (Salvar / Salvar Como): grava SOMENTE o PSD derivado.
@@ -1134,9 +1483,12 @@ export function useCartaz(options?: UseCartazOptions) {
         }
       }
 
-      const snapshotRevision = revisionRef.current;
-      const snapshotDocId = documentRef.current.id;
-      const d = as && activePath ? duplicate(current()) : current();
+      // `let` (não `const`): o gatilho de conversão pelo salvamento pode
+      // trocar o documento corrente para a cópia convertida no meio do
+      // salvamento, e o restante do fluxo passa a operar sobre ela.
+      let snapshotRevision = revisionRef.current;
+      let snapshotDocId = documentRef.current.id;
+      let d = as && activePath ? duplicate(current()) : current();
       const updatedAt = new Date().toISOString();
       d.metadata = { ...d.metadata, updatedAt };
 
@@ -1265,6 +1617,67 @@ export function useCartaz(options?: UseCartazOptions) {
         };
       }
 
+      // GATILHO DE CONVERSÃO PELO SALVAMENTO (decisão do Lucas, 2026-12-12):
+      // Salvar/Salvar Como um PSD importado cujo formato SELECIONADO difere
+      // do formato real do canvas converte ANTES de gravar: gera a cópia
+      // convertida (ou o arquivo restaurado, na volta ao formato de origem
+      // do registro), troca o documento corrente para ela e o salvamento
+      // normal, logo abaixo, grava as edições atuais NELA. O arquivo
+      // original nunca é sobrescrito por este gatilho. Fora do gatilho:
+      // autosave (snapshot interno), "Salvar projeto" (fluxo 'project'),
+      // edição em lote (suppressFormatConversion), documentos clássicos e
+      // formato selecionado igual ao real (decisão pura em
+      // decideSaveFormatConversion).
+      let saveConversion: {
+        outputPath: string;
+        kind: 'converted' | 'restored';
+        plan: FormatConversionPlan;
+      } | null = null;
+      if (
+        flowKind === 'psd' &&
+        plan.writePsd &&
+        !isAutoSave &&
+        !saveOpts?.suppressFormatConversion
+      ) {
+        const conversionDecision = decideSaveFormatConversion(d);
+        if (conversionDecision.kind !== 'none') {
+          report(
+            30,
+            conversionDecision.kind === 'restore'
+              ? 'Restaurando o formato original do cartaz…'
+              : 'Convertendo o formato do cartaz…'
+          );
+          const outcome = await runSaveFormatConversion(conversionDecision, d, { as });
+          if (outcome.status === 'picker-cancelled') return null;
+          if (outcome.status === 'aborted') {
+            // Cancelar a substituição da cópia cancela o SALVAMENTO
+            // INTEIRO: nada foi gravado (desenho aprovado).
+            return {
+              path: null,
+              document: d,
+              autoSavedFolderName: undefined,
+              aborted: true,
+              notice: outcome.notice,
+            };
+          }
+          if (outcome.status === 'done') {
+            saveConversion = {
+              outputPath: outcome.outputPath,
+              kind: outcome.kind,
+              plan: outcome.plan,
+            };
+            activePath = outcome.outputPath;
+            // O documento corrente agora é a cópia: destino, exportação
+            // das edições e reconciliação final operam sobre ela.
+            d = current();
+            snapshotDocId = d.id;
+            snapshotRevision = revisionRef.current;
+          }
+          // outcome 'none' (o motor recusou como no-op ao reler o disco):
+          // segue o salvamento normal, sem conversão.
+        }
+      }
+
       let effectiveLibraryRoot = saveOpts?.libraryRoot ?? null;
       if (!as && !isAutoSave && !effectiveLibraryRoot) {
         try {
@@ -1274,7 +1687,7 @@ export function useCartaz(options?: UseCartazOptions) {
         }
       }
       const autoRoute =
-        !as && !isAutoSave
+        !saveConversion && !as && !isAutoSave
           ? resolveAutoSaveTargetPath({
               doc: d,
               activePath,
@@ -1289,7 +1702,11 @@ export function useCartaz(options?: UseCartazOptions) {
       const writingPsd = plan.writePsd;
       let selected: string | null = null;
       let autoSavedFolderName: string | undefined;
-      if (autoRoute?.shouldRouteToFolder && effectiveLibraryRoot) {
+      if (saveConversion) {
+        // Destino forçado: o arquivo gerado pela conversão/restauração —
+        // sem roteamento de pasta e sem novo diálogo de destino.
+        selected = saveConversion.outputPath;
+      } else if (autoRoute?.shouldRouteToFolder && effectiveLibraryRoot) {
         try {
           await storage.createFolder(effectiveLibraryRoot, autoRoute.folderName);
         } catch {
@@ -1319,7 +1736,14 @@ export function useCartaz(options?: UseCartazOptions) {
           isSamePsdPath(destPsdPath, srcPath)
       );
 
-      if (targetsSameStorePsd && options?.resolvePsdConflict && !saveOpts?.skipOverwriteConfirm) {
+      if (saveConversion) {
+        // A cópia acabou de ser gerada pelo gatilho (e a substituição dela,
+        // confirmada naquele passo): a exportação das edições atuais grava
+        // nela mesma, tendo a própria cópia como fonte — mesmo caminho
+        // autorizado, sem modal de conflito e sem a guarda de "outro nome"
+        // do Salvar Como (o caminho foi escolhido/derivado na conversão).
+        allowSamePathExport = true;
+      } else if (targetsSameStorePsd && options?.resolvePsdConflict && !saveOpts?.skipOverwriteConfirm) {
         const currentTargetName = destPsdPath.split(/[\\/]/).pop() || suggestedPsdName;
         const resolution = await options.resolvePsdConflict({
           currentFileName: currentTargetName,
@@ -1361,6 +1785,7 @@ export function useCartaz(options?: UseCartazOptions) {
         const docName = resolvedSelected.split(/[\\/]/).pop() || 'cartaz';
         const skipConfirm =
           Boolean(saveOpts?.skipOverwriteConfirm) ||
+          Boolean(saveConversion) ||
           (targetsSameStorePsd && Boolean(options?.resolvePsdConflict));
         const confirmed = skipConfirm
           ? true
@@ -1562,6 +1987,25 @@ export function useCartaz(options?: UseCartazOptions) {
       }
 
       report(100, autoSavedFolderName ? `Salvo em ${autoSavedFolderName}` : 'Salvo no computador');
+      if (saveConversion) {
+        return {
+          path: resolvedSelected,
+          document: d,
+          autoSavedFolderName,
+          conversion: {
+            kind: saveConversion.kind,
+            outputPath: saveConversion.outputPath,
+            targetCanvas: saveConversion.plan.targetCanvas,
+            factor: saveConversion.plan.factor,
+            effectivePpiWarning: saveConversionEffectivePpiWarning(saveConversion.plan),
+          },
+          notice: buildSaveConversionNotice({
+            kind: saveConversion.kind,
+            outputPath: saveConversion.outputPath,
+            plan: saveConversion.plan,
+          }),
+        };
+      }
       return { path: resolvedSelected, document: d, autoSavedFolderName };
     },
     /**

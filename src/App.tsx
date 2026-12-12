@@ -455,7 +455,12 @@ export default function App() {
   });
   const [asyncSaveState, setAsyncSaveState] = useState<AsyncSaveState>(INITIAL_ASYNC_SAVE_STATE);
   const asyncSaverRef = useRef<DebouncedAsyncSaver | null>(null);
-  const saveRequestRef = useRef<{ as: boolean; skipOverwriteConfirm: boolean; saveProjectOnly: boolean }>({
+  const saveRequestRef = useRef<{
+    as: boolean;
+    skipOverwriteConfirm: boolean;
+    saveProjectOnly: boolean;
+    suppressFormatConversion?: boolean;
+  }>({
     as: false,
     skipOverwriteConfirm: false,
     saveProjectOnly: false,
@@ -1122,6 +1127,7 @@ export default function App() {
     isAutoSave?: boolean;
     exportPsdOnly?: boolean;
     saveProjectOnly?: boolean;
+    suppressFormatConversion?: boolean;
     onProgress?: (progress: AsyncSaveProgress) => void;
   }) => {
     const saved = await editor.save(Boolean(opts.as), {
@@ -1129,21 +1135,30 @@ export default function App() {
       isAutoSave: opts.isAutoSave,
       exportPsdOnly: opts.exportPsdOnly,
       saveProjectOnly: opts.saveProjectOnly,
+      suppressFormatConversion: opts.suppressFormatConversion,
       libraryRoot: dataRef.current?.root ?? null,
       onProgress: opts.onProgress,
     });
     if (saved) {
+      if (saved.aborted) {
+        // Gatilho de conversão pelo salvamento: o usuário cancelou a
+        // substituição da cópia convertida — o salvamento inteiro foi
+        // cancelado sem gravar nada, e a mensagem explica isso.
+        setMessage(saved.notice ?? 'Salvamento cancelado: nenhum arquivo foi gravado.');
+        return false;
+      }
       if (!opts.isAutoSave) {
         setMessage(
-          saved.autoSavedFolderName
-            ? `Cartaz salvo na pasta "${saved.autoSavedFolderName}".`
-            : opts.saveProjectOnly
-            ? 'Projeto salvo no computador (.skcartaz).'
-            : 'Cartaz salvo no computador.'
+          saved.notice ??
+            (saved.autoSavedFolderName
+              ? `Cartaz salvo na pasta "${saved.autoSavedFolderName}".`
+              : opts.saveProjectOnly
+              ? 'Projeto salvo no computador (.skcartaz).'
+              : 'Cartaz salvo no computador.')
         );
       }
       // Incremental in-memory update avoids re-scanning 3,000+ files from disk on every save.
-      setData(prev => upsertLibraryEntry(prev, saved.path, saved.document));
+      if (saved.path) setData(prev => upsertLibraryEntry(prev, saved.path as string, saved.document));
       return true;
     }
     return false;
@@ -1162,6 +1177,7 @@ export default function App() {
           skipOverwriteConfirm: isAutoSave ? true : req.skipOverwriteConfirm,
           isAutoSave,
           saveProjectOnly: isAutoSave ? false : req.saveProjectOnly,
+          suppressFormatConversion: isAutoSave ? false : req.suppressFormatConversion,
           onProgress,
         });
       },
@@ -1282,18 +1298,32 @@ export default function App() {
   };
 
   // Non-blocking manual save: uses the async save pipeline so the editor stays responsive while writing
-  const save = async (as = false, skipOverwriteConfirm = false) => {
+  const save = async (
+    as = false,
+    skipOverwriteConfirm = false,
+    saveOpts?: { suppressFormatConversion?: boolean }
+  ) => {
     setError('');
     const saver = asyncSaverRef.current;
     if (!saver) {
       try {
-        return await performSaveInternal({ as, skipOverwriteConfirm, isAutoSave: false });
+        return await performSaveInternal({
+          as,
+          skipOverwriteConfirm,
+          isAutoSave: false,
+          suppressFormatConversion: saveOpts?.suppressFormatConversion,
+        });
       } catch (ex) {
         setError(String(ex));
         return false;
       }
     }
-    saveRequestRef.current = { as, skipOverwriteConfirm, saveProjectOnly: false };
+    saveRequestRef.current = {
+      as,
+      skipOverwriteConfirm,
+      saveProjectOnly: false,
+      suppressFormatConversion: saveOpts?.suppressFormatConversion,
+    };
     try {
       const ok = await saver.flush('manual');
       const finalState = saver.getState();
@@ -1342,7 +1372,10 @@ export default function App() {
   const navigateBatchEdit = async (nextIndex: number, saveCurrentFirst: boolean) => {
     if (!batchEditSession) return;
     if (saveCurrentFirst && editor.dirty) {
-      const ok = await save(false, true);
+      // A edição em lote está FORA do escopo do gatilho de conversão pelo
+      // salvamento (desenho aprovado em 2026-12-12): o salvamento do lote
+      // mantém exatamente o comportamento atual.
+      const ok = await save(false, true, { suppressFormatConversion: true });
       if (!ok) return;
     }
     if (nextIndex < 0) return;
