@@ -1181,7 +1181,7 @@ export const defaultDirectExportIo: ScantechDirectExportIo = {
   },
 };
 
-function preparePsdForWriting(psd: Psd) {
+export function preparePsdForWriting(psd: Psd) {
   psd.colorMode = 3; // ColorMode.RGB
   psd.bitsPerChannel = 8;
   const cleanLayer = (layer: Layer) => {

@@ -43,6 +43,12 @@ import { readPsdByPath, selectPsd } from '../features/psd/service';
 import { analyzePsd, buildArtwork } from '../features/psd/importer';
 import { hasUnmappedTextLayersInArtwork, prepareLinkedArtworkAutomatically } from '../features/psd/editLinkedArtwork';
 import { exportDerivedPsdDirect, extractLayerAdjustmentsFromArtwork, extractArtworkPartBounds, extractArtworkPartTransforms, extractArtworkOriginalTexts } from '../features/scantech/directExport';
+import {
+  computeConversionPlan,
+  convertPsdFormatDirect,
+} from '../features/scantech/formatConversion';
+import type { PosterFormatConfig } from '../features/formatos/types';
+import type { SkaleeFormatConversionRecord } from '../features/scantech/skaleePsdMetadata';
 import { createOfficialDocument, fetchTemplateBuffer, getPosterModel, switchPosterModel } from '../features/psd/templateService';
 import { renderCartazPreviewDataUrl } from '../components/library/PosterThumbnail';
 import { recordSaveVersion } from '../features/cartazes/saveHistory';
@@ -59,6 +65,55 @@ export type UseCartazOptions = {
   confirmAction?: (request: ConfirmDialogRequest) => Promise<boolean>;
   resolvePsdConflict?: (request: PsdConflictRequest) => Promise<PsdConflictResolution>;
 };
+
+/**
+ * Conversão de formato (2026-12-12, plano aprovado D1–D7): elegibilidade
+ * da ação "Converter formato…". Só documentos com PSD derivado e fonte
+ * acessível — documentos clássicos renderizam no papel de verdade e
+ * ficam fora do escopo, por desenho.
+ */
+export function getFormatConversionEligibility(
+  doc: Cartaz
+): { ok: true } | { ok: false; reason: string } {
+  if (doc.layout.template !== 'imported-psd') {
+    return {
+      ok: false,
+      reason: 'A conversão de formato só se aplica a cartazes de PSD importado; documentos clássicos já nascem no papel escolhido.',
+    };
+  }
+  if (!doc.layout.artwork?.source?.sourcePath) {
+    return {
+      ok: false,
+      reason: 'O PSD-fonte deste cartaz não está acessível; a conversão lê a arte do arquivo original.',
+    };
+  }
+  return { ok: true };
+}
+
+/** Nome da cópia convertida (decisão D4): sufixo " a5" (papel em minúsculas). */
+export function buildConvertedPsdFileName(sourceFileName: string, targetPaper: string): string {
+  const base = sourceFileName.replace(/\.psd$/i, '');
+  const suffix = targetPaper === 'custom' ? ' convertido' : ` ${targetPaper.toLowerCase()}`;
+  return `${base}${suffix}.psd`;
+}
+
+/**
+ * Nome do arquivo da volta guiada: troca o sufixo do formato convertido
+ * pelo do formato original (ex.: "...lata 350g a5.psd" → "...lata 350g
+ * a6.psd"). O arquivo ORIGINAL (sem sufixo) nunca é o destino — ele
+ * continua intacto em disco como referência.
+ */
+export function buildRestoredPsdFileName(
+  currentFileName: string,
+  record: SkaleeFormatConversionRecord
+): string {
+  const base = currentFileName.replace(/\.psd$/i, '');
+  const toSuffix = ` ${record.toPaper.toLowerCase()}`;
+  const stripped = base.toLowerCase().endsWith(toSuffix)
+    ? base.slice(0, base.length - toSuffix.length)
+    : base;
+  return `${stripped} ${record.fromPaper.toLowerCase()}.psd`;
+}
 
 export type SaveCartazOptions = {
   skipOverwriteConfirm?: boolean;
@@ -1508,6 +1563,188 @@ export function useCartaz(options?: UseCartazOptions) {
 
       report(100, autoSavedFolderName ? `Salvo em ${autoSavedFolderName}` : 'Salvo no computador');
       return { path: resolvedSelected, document: d, autoSavedFolderName };
+    },
+    /**
+     * Ação explícita "Converter formato…" (2026-12-12, plano D1–D7):
+     * gera uma CÓPIA do PSD já nascida no formato-alvo e a abre como
+     * documento corrente (D5). O original nunca é tocado; o fluxo de
+     * salvamento não é usado nem alterado por este comando.
+     */
+    async convertFormat(
+      targetConfig: PosterFormatConfig,
+      opts?: { realSizePrint?: boolean }
+    ) {
+      const d = current();
+      const eligibility = getFormatConversionEligibility(d);
+      if (!eligibility.ok) throw new Error(eligibility.reason);
+      if (d.layout.template !== 'imported-psd') {
+        throw new Error('A conversão de formato só se aplica a cartazes de PSD importado.');
+      }
+      const artwork = d.layout.artwork;
+      const sourcePath = artwork.source.sourcePath as string;
+      const plan = computeConversionPlan(
+        artwork.canvas,
+        targetConfig,
+        artwork.canvas.resolutionPpi
+      );
+      if (plan.isNoop) {
+        return { status: 'noop' as const, plan, outputPath: null as string | null };
+      }
+      const folderBase = pathRef.current ?? sourcePath;
+      let fileName = buildConvertedPsdFileName(artwork.source.fileName, targetConfig.paper);
+      let outputPath = replacePathFileName(folderBase, fileName);
+      if (isSamePsdPath(outputPath, sourcePath)) {
+        fileName = fileName.replace(/\.psd$/i, ' (2).psd');
+        outputPath = replacePathFileName(folderBase, fileName);
+      }
+      if (isTauri() && (await storage.fileExists(outputPath))) {
+        const confirmed = options?.confirmAction
+          ? await options.confirmAction({
+              title: 'A cópia convertida já existe',
+              description: `O arquivo "${fileName}" já existe. Ele é uma cópia gerada por uma conversão anterior — o PSD original não será tocado. Deseja substituir a cópia?`,
+              note: 'Somente a cópia convertida é substituída; o arquivo-fonte permanece intacto.',
+              confirmLabel: 'Substituir cópia',
+              cancelLabel: 'Cancelar',
+              tone: 'warning',
+            })
+          : false;
+        if (!confirmed) return { status: 'cancelled' as const, plan, outputPath };
+      }
+      const rolesByLayerId = new Map<string, string>();
+      for (const part of [
+        ...artwork.priceParts,
+        ...(artwork.templateParts ?? []),
+        ...(artwork.boxParts ?? []),
+        ...(artwork.extraParts ?? []),
+      ]) {
+        if (part?.layerId && !rolesByLayerId.has(part.layerId)) {
+          rolesByLayerId.set(part.layerId, part.role);
+        }
+      }
+      const res = await convertPsdFormatDirect({
+        sourcePsdPath: sourcePath,
+        outputPsdPath: outputPath,
+        mode: getPosterModel(d),
+        targetConfig,
+        fromPaper: d.layout.paper,
+        ppi: artwork.canvas.resolutionPpi,
+        artworkBounds: extractArtworkPartBounds(artwork),
+        artworkTransforms: extractArtworkPartTransforms(artwork),
+        artworkOriginalTexts: extractArtworkOriginalTexts(artwork),
+        layerAdjustments: extractLayerAdjustmentsFromArtwork(artwork),
+        rolesByLayerId,
+        realSizePrint: opts?.realSizePrint === true,
+      });
+      if (!res.ok) {
+        if (res.noop) {
+          return { status: 'noop' as const, plan: res.plan ?? plan, outputPath: null as string | null };
+        }
+        throw new Error(res.error || 'Falha ao converter o formato do cartaz.');
+      }
+      const derived = await readPsdByPath(outputPath);
+      const analysis = await analyzePsd(derived.buffer, derived.name, derived.path);
+      const newArtwork = buildArtwork(analysis, analysis.suggested, analysis.templateSuggested);
+      const newDoc: Cartaz = {
+        ...d,
+        id: crypto.randomUUID(),
+        layout: {
+          template: 'imported-psd',
+          paper: targetConfig.paper,
+          orientation: targetConfig.orientation,
+          ...(targetConfig.customWidthMm
+            ? { customWidthMm: targetConfig.customWidthMm }
+            : {}),
+          ...(targetConfig.customHeightMm
+            ? { customHeightMm: targetConfig.customHeightMm }
+            : {}),
+          artwork: newArtwork,
+        },
+        metadata: { ...d.metadata, updatedAt: new Date().toISOString() },
+      };
+      load(newDoc, outputPath, false);
+      return {
+        status: 'converted' as const,
+        plan: res.plan ?? plan,
+        outputPath,
+        printPrep: res.printPrep,
+      };
+    },
+    /**
+     * Volta guiada "Restaurar formato original": só existe quando o
+     * documento aberto é uma cópia convertida com registro (metadados
+     * v2). Reconstrói o PSD no canvas original com os originais DO
+     * REGISTRO (bit a bit) num arquivo novo — o original em disco e a
+     * cópia convertida permanecem intactos.
+     */
+    async restoreConvertedFormat() {
+      const d = current();
+      if (d.layout.template !== 'imported-psd') {
+        throw new Error('Este cartaz não é uma cópia convertida de PSD importado.');
+      }
+      const artwork = d.layout.artwork;
+      const record = artwork.conversion;
+      if (!record) {
+        throw new Error('Este cartaz não possui registro de conversão de formato.');
+      }
+      const sourcePath = artwork.source.sourcePath;
+      if (!sourcePath) {
+        throw new Error('O PSD convertido não está acessível para restaurar o formato.');
+      }
+      if (
+        artwork.canvas.width !== record.toCanvas.width ||
+        artwork.canvas.height !== record.toCanvas.height
+      ) {
+        throw new Error('O canvas atual não corresponde ao da cópia convertida registrada.');
+      }
+      const folderBase = pathRef.current ?? sourcePath;
+      let fileName = buildRestoredPsdFileName(artwork.source.fileName, record);
+      let outputPath = replacePathFileName(folderBase, fileName);
+      if (isSamePsdPath(outputPath, sourcePath)) {
+        fileName = fileName.replace(/\.psd$/i, ' (2).psd');
+        outputPath = replacePathFileName(folderBase, fileName);
+      }
+      if (isTauri() && (await storage.fileExists(outputPath))) {
+        const confirmed = options?.confirmAction
+          ? await options.confirmAction({
+              title: 'O arquivo restaurado já existe',
+              description: `O arquivo "${fileName}" já existe. Deseja substituí-lo pela nova restauração? O original e a cópia convertida não serão tocados.`,
+              note: 'Somente o arquivo restaurado anterior é substituído.',
+              confirmLabel: 'Substituir restauração',
+              cancelLabel: 'Cancelar',
+              tone: 'warning',
+            })
+          : false;
+        if (!confirmed) return { status: 'cancelled' as const, outputPath };
+      }
+      const res = await convertPsdFormatDirect({
+        sourcePsdPath: sourcePath,
+        outputPsdPath: outputPath,
+        mode: getPosterModel(d),
+        restoreFrom: record,
+      });
+      if (!res.ok) {
+        throw new Error(res.error || 'Falha ao restaurar o formato original.');
+      }
+      const derived = await readPsdByPath(outputPath);
+      const analysis = await analyzePsd(derived.buffer, derived.name, derived.path);
+      const newArtwork = buildArtwork(analysis, analysis.suggested, analysis.templateSuggested);
+      const knownPapers = ['A6', 'A5', 'A4', 'A3', 'expositor-a3-2x2', 'custom'] as const;
+      const restoredPaper = (knownPapers as readonly string[]).includes(record.fromPaper)
+        ? (record.fromPaper as (typeof knownPapers)[number])
+        : d.layout.paper;
+      const newDoc: Cartaz = {
+        ...d,
+        id: crypto.randomUUID(),
+        layout: {
+          template: 'imported-psd',
+          paper: restoredPaper,
+          orientation: d.layout.orientation,
+          artwork: newArtwork,
+        },
+        metadata: { ...d.metadata, updatedAt: new Date().toISOString() },
+      };
+      load(newDoc, outputPath, false);
+      return { status: 'restored' as const, outputPath };
     },
     async openSnapshot(snapshotDoc: Cartaz, filePath: string | null = null) {
       if (!await confirmDiscard()) return false;

@@ -1,3 +1,5 @@
+import type { SkaleeFormatConversionRecord } from '../scantech/skaleePsdMetadata';
+
 export type ImportedPriceRole = 'whole' | 'fraction' | 'decimal' | 'fractionRule' | 'validity';
 export type ImportedTextRole = 'category' | 'title' | 'complement' | 'packaging';
 export type ImportedBoxRole =
@@ -68,6 +70,14 @@ export type ImportedArtwork = {
   staticBackground: string; originalPreview: string;
   priceParts: ImportedPricePart[]; layers: ImportedLayerInfo[]; warnings: string[];
   provenance?: ImportedArtworkProvenance;
+  /**
+   * Registro de conversão de formato (2026-12-12): presente apenas
+   * quando o PSD aberto é uma cópia gerada por "Converter formato…" —
+   * é ele que habilita a volta guiada "Restaurar formato original".
+   * Vem dos metadados v2 do próprio arquivo (importador), nunca de
+   * inferência por nome de arquivo.
+   */
+  conversion?: SkaleeFormatConversionRecord;
   templateParts?: ImportedPricePart[];
   boxParts?: ImportedPricePart[];
   extraParts?: ImportedPricePart[];

@@ -20,7 +20,13 @@ import {
 import {
   readSkaleeMetadataFromPsd,
   readSkaleeMetadataFromXmp,
+  resolveLayerByPathId,
 } from '../src/features/scantech/skaleePsdMetadata';
+import {
+  convertPsdFormatDirect,
+  computeConversionPlan,
+  mapBoxWithPlan,
+} from '../src/features/scantech/formatConversion';
 import { resolveFontFamily, resolveFontWeight } from '../src/components/editor/importedRenderer';
 import { serialize, deserialize } from '../src/features/cartazes/serialization';
 import type { ImportedArtwork } from '../src/features/cartazes/types';
@@ -3119,4 +3125,493 @@ test('P53. Cópia compatível v1: abre com restauração, edita e reexporta pela
 
   // O PSD v2 original nunca foi tocado pelo fluxo da cópia.
   assert.equal(sha256(bytesV2), hashV2, 'P53: bytes do PSD v2 intactos ao fim do fluxo');
+});
+
+// ============================================================================
+// P54–P59 — Conversão de formato A6→A5 (plano aprovado 2026-12-12)
+// Ação explícita "Converter formato…": gera uma CÓPIA em canvas novo
+// (A5 @300dpi = 1748×2480), fator uniforme min(fx, fy) com a arte
+// centrada, registro `conversion` nos metadados v2 e volta exata pelo
+// registro. O original nunca é tocado (IO em memória nestes testes).
+// ============================================================================
+
+const A5_TARGET_CFG = { paper: 'A5' as const, orientation: 'portrait' as const };
+
+function fixtureDocArtwork(): ImportedArtwork {
+  const doc = deserialize(readFileSync(FIXTURE_SKCARTAZ, 'utf8'));
+  if (doc.layout.template !== 'imported-psd') throw new Error('template PSD esperado');
+  return doc.layout.artwork;
+}
+
+function conversionMapsFromArtwork(artwork: ImportedArtwork) {
+  const rolesByLayerId = new Map<string, string>();
+  for (const group of [artwork.priceParts, artwork.templateParts, artwork.boxParts, artwork.extraParts]) {
+    for (const part of group ?? []) rolesByLayerId.set(part.layerId, part.role);
+  }
+  return {
+    layerAdjustments: extractLayerAdjustmentsFromArtwork(artwork),
+    artworkBounds: extractArtworkPartBounds(artwork),
+    artworkTransforms: extractArtworkPartTransforms(artwork),
+    artworkOriginalTexts: extractArtworkOriginalTexts(artwork),
+    rolesByLayerId,
+  };
+}
+
+async function convertFixtureToA5() {
+  const artwork = fixtureDocArtwork();
+  const sourceBytes = readFileSync(FIXTURE_PSD);
+  const written = new Map<string, Uint8Array>();
+  const result = await convertPsdFormatDirect(
+    {
+      sourcePsdBuffer: toArrayBuffer(sourceBytes),
+      outputPsdPath: 'C:/fake/achocolatado a5.psd',
+      mode: artwork.posterModel ?? 'caixa',
+      targetConfig: A5_TARGET_CFG,
+      fromPaper: 'A6',
+      ppi: 300,
+      ...conversionMapsFromArtwork(artwork),
+    },
+    {
+      readSourcePsd: async () => { throw new Error('buffer fornecido'); },
+      writeOutputPsd: async (path: string, _sourcePath: string, outBytes: Uint8Array) => {
+        written.set(path, outBytes);
+      },
+    } as any
+  );
+  assert.equal(result.ok, true, result.ok ? '' : result.error);
+  const bytes = written.get('C:/fake/achocolatado a5.psd');
+  assert.ok(bytes && bytes.length > 0, 'a cópia convertida deve ser gravada');
+  assert.deepEqual(bytes, result.bytes, 'os bytes gravados são os bytes retornados');
+  return { artwork, result, bytes: bytes! };
+}
+
+test('P54. Conversão A6→A5 (Achocolatado real): canvas exato 1748×2480, DPI preservado, glifos × f ±2px (T1/T2)', { skip: !HAS_FIXTURE }, async () => {
+  const { artwork, result, bytes } = await convertFixtureToA5();
+  const plan = result.plan!;
+  assert.ok(Math.abs(plan.factor - 2480 / 1770) < 0.0001, `P54: fator = fy (${plan.factor})`);
+  assert.equal(plan.offsetX, 48, 'P54: margem lateral de 48px (D1)');
+  assert.equal(plan.offsetY, 0, 'P54: sem margem vertical (D1)');
+
+  // T1 — canvas exato e DPI do documento preservado (D2/D3).
+  const converted = readExported(bytes);
+  assert.equal(converted.width, 1748, 'P54/T1: largura exata do canvas A5 @300dpi');
+  assert.equal(converted.height, 2480, 'P54/T1: altura exata do canvas A5 @300dpi');
+  assert.equal(
+    (converted as any).imageResources?.resolutionInfo?.horizontalResolution,
+    300,
+    'P54/T1: resolutionInfo preserva os 300 dpi do documento'
+  );
+
+  // T2 — a caixa do glifo (TySh rasterizada) de cada parte de texto real
+  // da cópia é f × caixa original + offset, com desvio ≤ 2px por aresta.
+  const source = readPsd(toArrayBuffer(readFileSync(FIXTURE_PSD)), { throwForMissingFeatures: false });
+  let checked = 0;
+  let maxDev = 0;
+  for (const group of [artwork.priceParts, artwork.templateParts, artwork.boxParts]) {
+    for (const part of group ?? []) {
+      if (part.layerId.startsWith('__virtual')) continue;
+      const srcLayer = resolveLayerByPathId(source.children, part.layerId);
+      const dstLayer = resolveLayerByPathId(converted.children, part.layerId);
+      if (!srcLayer?.text || !dstLayer?.text) continue;
+      const srcGlyph = layerGlyphBox(source, srcLayer);
+      const dstGlyph = layerGlyphBox(converted, dstLayer);
+      assert.ok(srcGlyph && dstGlyph, `P54/T2 ${part.role}: glifos devem existir`);
+      const expected = mapBoxWithPlan(srcGlyph!, plan);
+      for (const edge of ['left', 'top', 'right', 'bottom'] as const) {
+        const dev = Math.abs(dstGlyph![edge] - expected[edge]);
+        if (dev > maxDev) maxDev = dev;
+        assert.ok(
+          dev <= 2,
+          `P54/T2 ${part.role} (${part.layerId}): aresta ${edge} esperada ${expected[edge]}, obtida ${dstGlyph![edge]} (desvio ${dev}px)`
+        );
+      }
+      checked++;
+    }
+  }
+  assert.ok(checked >= 5, `P54/T2: partes de texto conferidas (${checked})`);
+  console.log(`[P54] canvas 1748×2480 @300dpi; ${checked} partes de texto com glifo × f (desvio máx. ${maxDev}px)`);
+});
+
+test('P55. Conversão: razão de tinta vírgula÷inteiro preservada (T3)', { skip: !HAS_FIXTURE }, async () => {
+  const { artwork, bytes } = await convertFixtureToA5();
+  const source = readPsd(toArrayBuffer(readFileSync(FIXTURE_PSD)), { throwForMissingFeatures: false });
+  const converted = readExported(bytes);
+  const wholeId = artwork.priceParts.find(p => p.role === 'whole')!.layerId;
+  const decimalId = artwork.priceParts.find(p => p.role === 'decimal')!.layerId;
+  // A tinta é medida sobre o GLIFO TySh rasterizado pela referência de
+  // produção (layerGlyphBox), dos DOIS lados: o bitmap GRAVADO no PSD da
+  // loja diverge da geometria TySh da própria camada (a vírgula gravada
+  // pelo Photoshop mede o dobro da altura do glifo — bitmap 0,2945 ×
+  // glifo 0,1455), então comparar bitmap gravado × bitmap re-renderizado
+  // mediria essa divergência pré-existente, não a conversão. A geometria
+  // convertida é a mesma conferida caixa a caixa no P54.
+  const ratioOf = (psd: Psd) => {
+    const wholeGlyph = layerGlyphBox(psd, resolveLayerByPathId(psd.children, wholeId)!)!;
+    const decGlyph = layerGlyphBox(psd, resolveLayerByPathId(psd.children, decimalId)!)!;
+    assert.ok(wholeGlyph && decGlyph, 'P55: glifos do inteiro e da vírgula devem existir');
+    return {
+      area: decGlyph.count / wholeGlyph.count,
+      height: (decGlyph.bottom - decGlyph.top) / (wholeGlyph.bottom - wholeGlyph.top),
+    };
+  };
+  const before = ratioOf(source);
+  const after = ratioOf(converted);
+  console.log(
+    `[P55] tinta vírgula÷inteiro (glifo TySh) — área ${before.area.toFixed(4)} → ${after.area.toFixed(4)}; altura ${before.height.toFixed(4)} → ${after.height.toFixed(4)}`
+  );
+  assert.ok(
+    Math.abs(after.area - before.area) <= 0.01,
+    `P55/T3: razão de área preservada (antes ${before.area.toFixed(4)}, depois ${after.area.toFixed(4)})`
+  );
+  assert.ok(
+    Math.abs(after.height - before.height) <= 0.02,
+    `P55/T3: razão de altura preservada (antes ${before.height.toFixed(4)}, depois ${after.height.toFixed(4)})`
+  );
+});
+
+test('P56. Conversão: cópia reimporta consistente e 5 ciclos de exportação sem deriva (T5/T8)', { skip: !HAS_FIXTURE }, async () => {
+  const { bytes } = await convertFixtureToA5();
+
+  // T8 — a cópia reimporta com proveniência skalee, TODAS as partes dos
+  // metadados restauradas, nenhuma obsoleta/ausente, e o registro de
+  // conversão presente no artwork (é ele que habilita a volta guiada).
+  const meta = readSkaleeMetadataFromPsd(readExported(bytes));
+  assert.equal(meta.status, 'ok', 'P56/T8: metadados da cópia legíveis');
+  const { artwork: convertedArtwork } = await reimportArtwork(bytes, 'achocolatado a5.psd');
+  assert.equal(convertedArtwork.provenance?.kind, 'skalee', 'P56/T8: proveniência skalee');
+  assert.deepEqual(convertedArtwork.provenance?.staleLayerIds, [], 'P56/T8: nenhuma parte obsoleta');
+  if (meta.status === 'ok') {
+    for (const stored of meta.metadata.parts) {
+      assert.ok(
+        convertedArtwork.provenance!.restoredLayerIds.includes(stored.layerId),
+        `P56/T8: parte ${stored.layerId} restaurada na reimportação`
+      );
+    }
+    assert.ok(meta.metadata.conversion, 'P56/T8: registro de conversão nos metadados');
+    assert.equal(meta.metadata.conversion!.toPaper, 'A5');
+  }
+  assert.ok(convertedArtwork.conversion, 'P56/T8: artwork carrega o registro de conversão');
+
+  // T5 — 5 ciclos exportar → reimportar a partir da cópia convertida:
+  // canvas estável em A5 e geometria/tinta sem deriva (régua do P9).
+  const opts = {
+    posterModel: 'caixa', whole: '8', fraction: '95', hasBoxPrice: true,
+    boxQuantity: 12, boxWhole: '107', boxFraction: '40',
+  };
+  let currentBytes = bytes;
+  let currentArtwork = convertedArtwork;
+  let firstExport: Psd | null = null;
+  let firstFractionA = 0;
+  for (let cycle = 1; cycle <= 5; cycle++) {
+    const out = await exportFromArtwork(currentArtwork, currentBytes, `C:/fake/p56-e${cycle}.psd`, opts);
+    const exported = readExported(out);
+    assert.equal(exported.width, 1748, `P56/T5 ciclo ${cycle}: canvas continua A5`);
+    assert.equal(exported.height, 2480, `P56/T5 ciclo ${cycle}: canvas continua A5`);
+    if (cycle === 1) {
+      firstExport = exported;
+      firstFractionA = findLayerDeep(exported, '95').text!.transform![0];
+    } else {
+      assertChainStable(`P56 E1×E${cycle}`, firstExport!, exported, ['8', '95', ', ', '350G']);
+      const fractionA = findLayerDeep(exported, '95').text!.transform![0];
+      assert.ok(
+        Math.abs(fractionA - firstFractionA) <= 0.6,
+        `P56/T5 ciclo ${cycle}: componente a da fração sem deriva (E1=${firstFractionA.toFixed(4)} E${cycle}=${fractionA.toFixed(4)})`
+      );
+    }
+    if (cycle < 5) {
+      const next = await reimportArtwork(out, `p56-e${cycle}.psd`);
+      currentArtwork = next.artwork;
+      currentBytes = out;
+    }
+  }
+  console.log('[P56] cópia consistente (T8) e 5 ciclos estáveis em 1748×2480 (T5)');
+});
+
+test('P57. Conversão: ajustes manuais preservados — só dx/dy × f, escala/rotação intactos (T7)', { skip: !HAS_FIXTURE }, async () => {
+  const { result, bytes } = await convertFixtureToA5();
+  const f = result.plan!.factor;
+  const meta = readSkaleeMetadataFromPsd(readExported(bytes));
+  assert.equal(meta.status, 'ok');
+  if (meta.status !== 'ok') return;
+
+  // Inteiro (camada 11): rotação intencional de 180° e scaleX 1,66 do
+  // documento real NÃO podem ser normalizados pela conversão.
+  const whole = meta.metadata.parts.find(p => p.layerId === '11');
+  assert.ok(whole?.adjustment, 'P57: ajuste do inteiro presente nos metadados da cópia');
+  assert.equal(whole!.adjustment!.rotation, 180, 'P57/T7: rotação manual de 180° intacta');
+  assert.equal(whole!.adjustment!.scaleX, 1.66, 'P57/T7: scaleX manual intacto');
+  assert.equal(whole!.adjustment!.dx, Math.round(-173 * f), 'P57/T7: dx reescalado por f');
+  assert.equal(whole!.adjustment!.dy, Math.round(-12 * f), 'P57/T7: dy reescalado por f');
+
+  // Vírgula da faixa virtual: o ajuste manual ×2,5 do Lucas continua 2,5
+  // sobre a nova base — a conversão não o zera nem o "corrige".
+  const boxDecimal = (meta.metadata.virtualParts ?? []).find(p => p.layerId === '__virtual_box_decimal__');
+  assert.ok(boxDecimal?.adjustment, 'P57: ajuste da vírgula virtual presente');
+  assert.equal(boxDecimal!.adjustment!.scale, 2.5, 'P57/T7: scale manual ×2,5 preservado');
+  assert.equal(boxDecimal!.adjustment!.scaleX, 2.5, 'P57/T7: scaleX manual ×2,5 preservado');
+  assert.equal(boxDecimal!.adjustment!.dx, Math.round(-15 * f), 'P57/T7: dx da vírgula reescalado');
+  assert.equal(boxDecimal!.adjustment!.dy, Math.round(-41 * f), 'P57/T7: dy da vírgula reescalado');
+
+  // E a reimportação devolve os mesmos ajustes ao documento.
+  const { artwork: reArtwork } = await reimportArtwork(bytes, 'achocolatado a5.psd');
+  const reWhole = reArtwork.priceParts.find(p => p.role === 'whole');
+  assert.equal(reWhole?.adjustments?.rotation, 180, 'P57/T7: rotação restaurada na reimportação');
+  const reBoxDecimal = (reArtwork.boxParts ?? []).find(p => p.role === 'boxDecimal');
+  assert.equal(reBoxDecimal?.adjustments?.scale, 2.5, 'P57/T7: ×2,5 restaurado na reimportação');
+  console.log(`[P57] ajustes preservados com f=${f.toFixed(4)} (rotação 180°, scaleX 1,66, vírgula ×2,5)`);
+});
+
+test('P58. Conversão: cópia compatível v1 da cópia convertida omite o registro e restaura (T8)', { skip: !HAS_FIXTURE }, async () => {
+  const { bytes } = await convertFixtureToA5();
+  const { artwork: convertedArtwork } = await reimportArtwork(bytes, 'achocolatado a5.psd');
+  const metaV2 = readSkaleeMetadataFromPsd(readExported(bytes));
+  assert.equal(metaV2.status, 'ok');
+
+  const rV1 = await exportDerivedPsdDirect(
+    {
+      ...appPayloadFromArtwork(convertedArtwork, bytesToAb(bytes), 'C:/fake/p58-copia-v1.psd', {
+        posterModel: 'caixa', whole: '8', fraction: '95', hasBoxPrice: true,
+        boxQuantity: 12, boxWhole: '107', boxFraction: '40',
+      }),
+      metadataVersion: 1,
+    } as any
+  );
+  assert.equal(rV1.ok, true, rV1.ok ? '' : rV1.error);
+  const metaV1 = readSkaleeMetadataFromPsd(readExported(rV1.bytes!));
+  assert.equal(metaV1.status, 'ok', 'P58/T8: a cópia v1 é legível');
+  if (metaV1.status === 'ok' && metaV2.status === 'ok') {
+    assert.equal(metaV1.metadata.version, 1, 'P58/T8: bloco da cópia é versão 1');
+    assert.equal(metaV1.metadata.conversion, undefined, 'P58/T8: cópia v1 NÃO carrega o registro de conversão (D7)');
+    assert.equal(metaV1.metadata.expansion, undefined, 'P58/T8: cópia v1 NÃO carrega o registro de expansão');
+    const wholeId = convertedArtwork.priceParts.find(p => p.role === 'whole')!.layerId;
+    const fromV2 = metaV2.metadata.parts.find(p => p.layerId === wholeId);
+    const fromV1 = metaV1.metadata.parts.find(p => p.layerId === wholeId);
+    assert.ok(fromV2 && fromV1, 'P58/T8: inteiro presente nos dois blocos');
+    assert.deepEqual(fromV1!.originalBounds, fromV2!.originalBounds, 'P58/T8: originais (convertidos) idênticos');
+    assert.deepEqual(fromV1!.originalTransform, fromV2!.originalTransform, 'P58/T8: transforms originais idênticos');
+  }
+  const { artwork: v1Artwork } = await reimportArtwork(rV1.bytes!, 'p58-copia-v1.psd');
+  assert.equal(v1Artwork.provenance?.kind, 'skalee', 'P58/T8: a cópia v1 abre COM restauração');
+  assert.equal(v1Artwork.conversion, undefined, 'P58/T8: sem registro, a volta guiada não é oferecida na cópia v1');
+  console.log('[P58] cópia v1 da convertida: sem registro de conversão, com restauração de geometria');
+});
+
+test('P59. Conversão Scantech (Sukita real): converte sem criar rodapé de vencimento (T10)', { skip: !HAS_SUKITA }, async () => {
+  const { artwork, bytes } = await artworkFromPsdFile(SUKITA_PSD, 'REFRIGERANTE_SUKITA_SABORES_2L.psd');
+  const written = new Map<string, Uint8Array>();
+  const result = await convertPsdFormatDirect(
+    {
+      sourcePsdBuffer: bytesToAb(bytes),
+      outputPsdPath: 'C:/fake/sukita a5.psd',
+      mode: 'oferta',
+      targetConfig: A5_TARGET_CFG,
+      fromPaper: 'A6',
+      ppi: artwork.canvas.resolutionPpi,
+      ...conversionMapsFromArtwork(artwork),
+    },
+    {
+      readSourcePsd: async () => { throw new Error('buffer fornecido'); },
+      writeOutputPsd: async (path: string, _sourcePath: string, outBytes: Uint8Array) => {
+        written.set(path, outBytes);
+      },
+    } as any
+  );
+  assert.equal(result.ok, true, result.ok ? '' : result.error);
+  const converted = readExported(written.get('C:/fake/sukita a5.psd')!);
+  assert.equal(converted.width, 1748, 'P59/T10: canvas A5');
+  assert.equal(converted.height, 2480, 'P59/T10: canvas A5');
+
+  const texts: string[] = [];
+  const walk = (layers?: Layer[]): void => {
+    for (const layer of layers ?? []) {
+      if (layer.text?.text) texts.push(layer.text.text);
+      walk(layer.children);
+    }
+  };
+  walk(converted.children);
+  assert.ok(
+    !texts.some(t => /^VENCIMENTO\b/.test(t.trim())),
+    'P59/T10: nenhum rodapé "VENCIMENTO …" pode ser criado pela conversão'
+  );
+  const validity = texts.find(t => t.includes('OFERTA VÁLIDA ATÉ'));
+  assert.ok(validity, 'P59/T10: a linha solta de validade do modelo Scantech continua presente, apenas reescalada');
+  const meta = readSkaleeMetadataFromPsd(converted);
+  assert.equal(meta.status, 'ok');
+  assert.ok(meta.status === 'ok' && meta.metadata.conversion, 'P59/T10: registro de conversão presente');
+  console.log(`[P59] Sukita convertido para 1748×2480; linha de validade preservada ("${validity}"), sem rodapé criado`);
+});
+
+// ============================================================================
+// P60–P61 — Ajuste de impressão da conversão (2026-12-12, decisão do
+// Lucas): ÷f padrão e opção "imprimir em tamanho real", sobre o fixture
+// REAL (que carrega 1062/1082/1083/1085/1011/10000 do Photoshop).
+// ============================================================================
+
+/** Extrator cru de image resource (cabeçalho PSD de 26 B). */
+function rawPsdResource(bytes: Uint8Array, wantedId: number): Uint8Array | null {
+  const buf = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let p = 26;
+  const colorModeLen = buf.readUInt32BE(p);
+  p += 4 + colorModeLen;
+  const resourcesLen = buf.readUInt32BE(p);
+  p += 4;
+  const resourcesEnd = p + resourcesLen;
+  while (p < resourcesEnd) {
+    if (buf.toString('ascii', p, p + 4) !== '8BIM') break;
+    const id = buf.readUInt16BE(p + 4);
+    let q = p + 6;
+    const nameLen = buf[q];
+    const nameField = 1 + nameLen;
+    q += nameField + (nameField % 2);
+    const size = buf.readUInt32BE(q);
+    q += 4;
+    if (id === wantedId) return new Uint8Array(buf.subarray(q, q + size));
+    p = q + size + (size % 2 === 1 ? 1 : 0);
+  }
+  return null;
+}
+
+async function restoreFromConvertedBytes(convertedBytes: Uint8Array, outPath: string) {
+  const meta = readSkaleeMetadataFromPsd(readExported(convertedBytes));
+  assert.equal(meta.status, 'ok', 'metadados da cópia legíveis para a volta');
+  if (meta.status !== 'ok') throw new Error('sem metadados');
+  const record = meta.metadata.conversion;
+  assert.ok(record, 'registro de conversão presente');
+  const written = new Map<string, Uint8Array>();
+  const volta = await convertPsdFormatDirect(
+    {
+      sourcePsdBuffer: bytesToAb(convertedBytes),
+      outputPsdPath: outPath,
+      mode: 'caixa',
+      restoreFrom: record!,
+    },
+    {
+      readSourcePsd: async () => { throw new Error('buffer fornecido'); },
+      writeOutputPsd: async (path: string, _sourcePath: string, outBytes: Uint8Array) => {
+        written.set(path, outBytes);
+      },
+    } as any
+  );
+  assert.equal(volta.ok, true, volta.ok ? '' : volta.error);
+  const bytes = written.get(outPath);
+  assert.ok(bytes, 'arquivo restaurado gravado');
+  return bytes!;
+}
+
+const FIXTURE_PRINT_SCALE = 1.3994910717010498;
+const F_REAL = 2480 / 1770;
+
+test('P60. Conversão (÷f): escala gravada 139,95% ÷ f no fixture real; arte impressa no mesmo tamanho físico; volta byte a byte', { skip: !HAS_FIXTURE }, async () => {
+  const fixtureBytes = new Uint8Array(readFileSync(FIXTURE_PSD));
+  const { result, bytes } = await convertFixtureToA5();
+  const pp = result.printPrep!;
+  assert.equal(pp.mode, 'divided', 'P60: sem a opção, o comportamento é o ÷f');
+  assert.equal(pp.scaleAdjusted, true);
+  assert.ok(Math.abs((pp.scaleBefore ?? 0) - FIXTURE_PRINT_SCALE) < 1e-12, `P60: antes = ${pp.scaleBefore}`);
+  assert.ok(Math.abs((pp.scaleAfter ?? 0) - FIXTURE_PRINT_SCALE / F_REAL) < 1e-12, `P60: depois = ${pp.scaleAfter}`);
+
+  const converted = readExported(bytes);
+  const ps = converted.imageResources?.printScale;
+  assert.equal(ps?.style, 'user defined');
+  assert.ok(Math.abs((ps?.scale ?? 0) - FIXTURE_PRINT_SCALE / F_REAL) < 1e-6, 'P60: 1062 gravado = 139,95% ÷ f (float32)');
+  assert.equal(ps?.x, 1.25, 'P60: posição x preservada');
+  assert.equal(ps?.y, 0, 'P60: posição y preservada');
+  const st = converted.imageResources?.printStyle;
+  assert.ok(Math.abs((st?.scale ?? 0) - FIXTURE_PRINT_SCALE / F_REAL) < 1e-9, 'P60: 1083 gravado = mesma divisão (double)');
+  assert.equal(st?.left?.value, 90, 'P60: Left preservado');
+  assert.equal(st?.top?.value, 0);
+
+  // Tamanho físico da ARTE impressa (canvas × escala gravada), antes × depois
+  const mmPerPx = 25.4 / 300;
+  const beforeW = 1179 * mmPerPx * FIXTURE_PRINT_SCALE;
+  const beforeH = 1770 * mmPerPx * FIXTURE_PRINT_SCALE;
+  const afterW = 1652 * mmPerPx * (FIXTURE_PRINT_SCALE / F_REAL);
+  const afterH = 2480 * mmPerPx * (FIXTURE_PRINT_SCALE / F_REAL);
+  assert.ok(Math.abs(afterW - beforeW) <= 0.5, `P60: largura da arte ${beforeW.toFixed(3)} → ${afterW.toFixed(3)} mm`);
+  assert.ok(Math.abs(afterH - beforeH) <= 0.5, `P60: altura da arte ${beforeH.toFixed(3)} → ${afterH.toFixed(3)} mm`);
+  console.log(`[P60] ÷f: ${(FIXTURE_PRINT_SCALE * 100).toFixed(2)}% → ${((FIXTURE_PRINT_SCALE / F_REAL) * 100).toFixed(4)}%; arte ${beforeW.toFixed(2)}×${beforeH.toFixed(2)} → ${afterW.toFixed(2)}×${afterH.toFixed(2)} mm`);
+
+  // O fixture em disco segue intacto, com os 139,95% dele
+  const fixtureNow = readPsd(toArrayBuffer(readFileSync(FIXTURE_PSD)), { throwForMissingFeatures: false });
+  assert.equal(fixtureNow.imageResources?.printScale?.scale, FIXTURE_PRINT_SCALE, 'P60: original intocado');
+
+  // Volta guiada: TODOS os blocos de impressão byte a byte como no fixture
+  const restoredBytes = await restoreFromConvertedBytes(bytes, 'C:/fake/achocolatado a6.psd');
+  for (const id of [1062, 1082, 1083, 1085, 1011, 10000]) {
+    const a = rawPsdResource(fixtureBytes, id);
+    const b = rawPsdResource(restoredBytes, id);
+    assert.ok(a && b, `P60: bloco ${id} presente nos dois`);
+    assert.ok(Buffer.from(a!).equals(Buffer.from(b!)), `P60: bloco ${id} byte a byte (${a!.length} B)`);
+  }
+  console.log('[P60] volta: 1062/1082/1083/1085/1011/10000 byte a byte iguais ao fixture');
+});
+
+test('P61. Conversão (opção tamanho real): 100%, sem fit, topo e Left calculado em folha A4; original intacto; volta byte a byte', { skip: !HAS_FIXTURE }, async () => {
+  const fixtureBytes = new Uint8Array(readFileSync(FIXTURE_PSD));
+  const artwork = fixtureDocArtwork();
+  const written = new Map<string, Uint8Array>();
+  const result = await convertPsdFormatDirect(
+    {
+      sourcePsdBuffer: toArrayBuffer(readFileSync(FIXTURE_PSD)),
+      outputPsdPath: 'C:/fake/achocolatado a5 real.psd',
+      mode: artwork.posterModel ?? 'caixa',
+      targetConfig: A5_TARGET_CFG,
+      fromPaper: 'A6',
+      ppi: 300,
+      realSizePrint: true,
+      ...conversionMapsFromArtwork(artwork),
+    },
+    {
+      readSourcePsd: async () => { throw new Error('buffer fornecido'); },
+      writeOutputPsd: async (path: string, _sourcePath: string, outBytes: Uint8Array) => {
+        written.set(path, outBytes);
+      },
+    } as any
+  );
+  assert.equal(result.ok, true, result.ok ? '' : result.error);
+  const bytes = written.get('C:/fake/achocolatado a5 real.psd')!;
+  const pp = result.printPrep!;
+  assert.equal(pp.mode, 'realSize');
+  assert.equal(pp.positionWritten, true, 'P61: posição calculada foi gravada (sem fallback)');
+  assert.equal(pp.positionFallback, false);
+  assert.equal(pp.mediaWidthMm, 210, 'P61: mídia A4 lida do DevMode do próprio arquivo');
+  const imageWidthMm = (1748 / 300) * 25.4; // 147,9963 mm
+  const expectedLeftMm = (210 - imageWidthMm) / 2; // 31,0019 mm
+  assert.ok(Math.abs((pp.leftMm ?? 0) - expectedLeftMm) < 1e-6, `P61: Left calculado = ${pp.leftMm} mm`);
+  assert.equal(pp.scaleAfter, 1);
+
+  const converted = readExported(bytes);
+  assert.equal(converted.width, 1748);
+  assert.equal(converted.height, 2480);
+  const ps = converted.imageResources?.printScale;
+  assert.equal(ps?.style, 'user defined', 'P61: fit desligado (estilo explícito)');
+  assert.equal(ps?.scale, 1, 'P61: escala gravada = 100%');
+  assert.equal(ps?.y, 0, 'P61: topo (y = 0)');
+  assert.ok(Math.abs((ps?.x ?? 0) - expectedLeftMm / 25.4) < 1e-6, 'P61: x = Left calculado em polegadas');
+  const st = converted.imageResources?.printStyle;
+  assert.equal(st?.pagePosition, 'PgPs.userDefined');
+  assert.ok(Math.abs((st?.scale ?? 0) - 1) < 1e-12, 'P61: Scl do 1083 = 100%');
+  assert.equal(st?.top?.value, 0, 'P61: Top = 0');
+  assert.ok(Math.abs((st?.left?.value ?? 0) - (expectedLeftMm / 25.4) * 72) < 0.05, 'P61: Left do 1083 em pontos');
+  assert.equal(st?.left?.units, 'Distance');
+  assert.equal(
+    converted.imageResources?.printInformation?.printerName,
+    'EPSON L14150',
+    'P61: os demais dados de impressão são preservados'
+  );
+  const devA = rawPsdResource(fixtureBytes, 1085);
+  const devB = rawPsdResource(bytes, 1085);
+  assert.ok(devA && devB && Buffer.from(devA).equals(Buffer.from(devB)), 'P61: DevMode byte a byte (só lido)');
+  console.log(`[P61] tamanho real: 100%, Left = ${expectedLeftMm.toFixed(2)} mm (${((expectedLeftMm / 25.4) * 72).toFixed(2)} pt) em folha A4; imagem 1748×2480 = ${(imageWidthMm).toFixed(2)}×210,00 mm`);
+
+  const fixtureNow = readPsd(toArrayBuffer(readFileSync(FIXTURE_PSD)), { throwForMissingFeatures: false });
+  assert.equal(fixtureNow.imageResources?.printScale?.scale, FIXTURE_PRINT_SCALE, 'P61: original continua com 139,95%');
+
+  const restoredBytes = await restoreFromConvertedBytes(bytes, 'C:/fake/achocolatado a6 real.psd');
+  for (const id of [1062, 1083]) {
+    const a = rawPsdResource(fixtureBytes, id);
+    const b = rawPsdResource(restoredBytes, id);
+    assert.ok(a && b && Buffer.from(a).equals(Buffer.from(b)), `P61: volta da cópia COM a opção restaura o bloco ${id} byte a byte`);
+  }
+  console.log('[P61] volta: 1062/1083 byte a byte iguais ao fixture');
 });

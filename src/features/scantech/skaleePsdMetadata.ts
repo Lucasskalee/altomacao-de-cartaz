@@ -135,6 +135,112 @@ export type SkaleeExpansionRecord = {
   box: number;
 };
 
+/**
+ * Registro de conversão de formato (2026-12-12, plano A6→A5 aprovado com
+ * as decisões D1–D7). Gravado na CÓPIA convertida pela ação explícita
+ * "Converter formato…": o retrato PRÉ-conversão (canvas de origem e os
+ * originais de cada parte como estavam antes da reescala) que permite a
+ * volta guiada "Restaurar formato original" SEM recomputar fator — os
+ * valores voltam do registro, bit a bit. Os originais da cópia em si
+ * (parts[]) já são os CONVERTIDOS, consistentes com o canvas novo.
+ *
+ * Campo opcional de v2, como `expansion`: builds que não o conhecem o
+ * ignoram e restauram os originais convertidos normalmente (degradação
+ * segura, sem bump de versão). A cópia compatível v1 o OMITE, como já
+ * omite `expansion`. Escopo honesto da "volta exata": canvas, originais,
+ * transforms, ajustes e textos voltam exatos (vêm do registro); bitmaps
+ * raster passam por duas interpolações — e o arquivo original nunca foi
+ * tocado, continua sendo a referência em disco.
+ */
+/**
+ * Retrato dos blocos de impressão do Photoshop gravados no PSD-fonte
+ * (image resources 1062 PrintScale e 1083 PrintStyle), capturado ANTES
+ * de qualquer ajuste de impressão da conversão (2026-12-12 — decisão do
+ * Lucas: a conversão ajusta a escala de impressão gravada; a opção
+ * "tamanho real" a substitui pela configuração de 100%). É ele que
+ * permite à volta guiada restaurar os blocos de impressão EXATAMENTE
+ * como os originais (os valores voltam do registro, e a serialização do
+ * ag-psd sobre os mesmos valores reproduz os mesmos bytes — a
+ * preservação byte a byte dos blocos não ajustados já era o
+ * comportamento provado da exportação normal). `null` = o bloco NÃO
+ * existia na fonte (a restauração o remove da cópia, se presente).
+ * Os demais blocos (1082, 1085, 1011, 10000) nunca são ajustados e
+ * viajam verbatim pela leitura/escrita — não precisam de retrato.
+ */
+export type SkaleePrintScaleSnapshot = {
+  style: string;
+  x: number;
+  y: number;
+  scale: number;
+};
+
+export type SkaleeUnitsValueSnapshot = {
+  value: number;
+  units: string;
+};
+
+export type SkaleePrintStyleSnapshot = {
+  caption?: boolean;
+  calibrationBars?: boolean;
+  registrationMarks?: boolean;
+  cornerCropMarks?: boolean;
+  centerCropMarks?: boolean;
+  labels?: boolean;
+  negative?: boolean;
+  emulsionDown?: boolean;
+  interpolate?: boolean;
+  backgroundColor?: { r: number; g: number; b: number };
+  border?: SkaleeUnitsValueSnapshot;
+  bleed?: SkaleeUnitsValueSnapshot;
+  resolution?: SkaleeUnitsValueSnapshot;
+  vectorData?: boolean;
+  pagePosition?: string;
+  left?: SkaleeUnitsValueSnapshot;
+  top?: SkaleeUnitsValueSnapshot;
+  scale?: number;
+  cropWhenPrinting?: boolean;
+  cropRect?: { top: number; left: number; bottom: number; right: number };
+};
+
+export type SkaleeSourcePrintSettings = {
+  printScale: SkaleePrintScaleSnapshot | null;
+  printStyle: SkaleePrintStyleSnapshot | null;
+};
+
+export type SkaleeFormatConversionRecord = {
+  /** Rótulo do formato de origem (ex.: 'A6'). */
+  fromPaper: string;
+  /** Rótulo do formato-alvo (ex.: 'A5'). */
+  toPaper: string;
+  fromCanvas: { width: number; height: number };
+  toCanvas: { width: number; height: number };
+  ppi: number;
+  /** Fator uniforme aplicado na conversão (min(fx, fy) — decisão D1). */
+  factor: number;
+  /** Deslocamento de centralização aplicado (decisão D1). */
+  offsetX: number;
+  offsetY: number;
+  convertedAt: string;
+  /** Originais PRÉ-conversão, no mesmo formato das partes gravadas. */
+  sourceOriginals: Array<{
+    layerId: string;
+    role: string;
+    originalBounds: SkaleeBox;
+    originalTransform: SkaleeTransform6 | null;
+    originalText: string | null;
+    adjustment: SkaleeStoredAdjustment | null;
+  }>;
+  /** Partes virtuais PRÉ-conversão (faixa da caixa), quando existiam. */
+  sourceVirtualParts?: SkaleeVirtualPart[];
+  /**
+   * Blocos de impressão PRÉ-conversão (1062/1083), quando a fonte tinha
+   * ao menos um deles. Ausente em registros gravados por builds
+   * anteriores ao ajuste de impressão: nesses, os blocos da cópia já
+   * são os originais verbatim (nada foi ajustado) e a volta os mantém.
+   */
+  sourcePrintSettings?: SkaleeSourcePrintSettings;
+};
+
 export type SkaleePsdMetadata = {
   app: 'skalee-cartaz';
   version: number;
@@ -150,6 +256,12 @@ export type SkaleePsdMetadata = {
   virtualParts?: SkaleeVirtualPart[];
   /** Expansão horizontal aplicada nesta exportação (v2, opcional). */
   expansion?: SkaleeExpansionRecord;
+  /**
+   * Conversão de formato que gerou este arquivo (v2, opcional) — só
+   * existe em cópias produzidas por "Converter formato…"; exportações
+   * comuns nunca o gravam.
+   */
+  conversion?: SkaleeFormatConversionRecord;
 };
 
 export type SkaleeMetadataReadResult =
@@ -336,6 +448,72 @@ function embedInXmp(existingXmp: string | undefined, payload: string): string {
  * montado para gravação. Partes cuja camada não é encontrada no PSD final
  * são omitidas (não há final contra o qual conferir na reimportação).
  */
+/** Cópia profunda do registro de conversão (sem aliasing com o chamador). */
+export function cloneSkaleeConversionRecord(
+  record: SkaleeFormatConversionRecord
+): SkaleeFormatConversionRecord {
+  return {
+    fromPaper: record.fromPaper,
+    toPaper: record.toPaper,
+    fromCanvas: { ...record.fromCanvas },
+    toCanvas: { ...record.toCanvas },
+    ppi: record.ppi,
+    factor: record.factor,
+    offsetX: record.offsetX,
+    offsetY: record.offsetY,
+    convertedAt: record.convertedAt,
+    sourceOriginals: record.sourceOriginals.map(entry => ({
+      layerId: entry.layerId,
+      role: entry.role,
+      originalBounds: { ...entry.originalBounds },
+      originalTransform: entry.originalTransform ? [...entry.originalTransform] : null,
+      originalText: entry.originalText,
+      adjustment: entry.adjustment ? { ...entry.adjustment } : null,
+    })),
+    ...(record.sourceVirtualParts && record.sourceVirtualParts.length > 0
+      ? {
+          sourceVirtualParts: record.sourceVirtualParts.map(part => ({
+            ...part,
+            bounds: { ...part.bounds },
+            adjustment: part.adjustment ? { ...part.adjustment } : null,
+          })),
+        }
+      : {}),
+    ...(record.sourcePrintSettings
+      ? { sourcePrintSettings: cloneSkaleeSourcePrintSettings(record.sourcePrintSettings) }
+      : {}),
+  };
+}
+
+/** Cópia profunda do retrato de impressão (valores JSON-seguros). */
+export function cloneSkaleeSourcePrintSettings(
+  snapshot: SkaleeSourcePrintSettings
+): SkaleeSourcePrintSettings {
+  return {
+    printScale: snapshot.printScale ? { ...snapshot.printScale } : null,
+    printStyle: snapshot.printStyle
+      ? {
+          ...snapshot.printStyle,
+          ...(snapshot.printStyle.backgroundColor
+            ? { backgroundColor: { ...snapshot.printStyle.backgroundColor } }
+            : {}),
+          ...(snapshot.printStyle.border
+            ? { border: { ...snapshot.printStyle.border } }
+            : {}),
+          ...(snapshot.printStyle.bleed ? { bleed: { ...snapshot.printStyle.bleed } } : {}),
+          ...(snapshot.printStyle.resolution
+            ? { resolution: { ...snapshot.printStyle.resolution } }
+            : {}),
+          ...(snapshot.printStyle.left ? { left: { ...snapshot.printStyle.left } } : {}),
+          ...(snapshot.printStyle.top ? { top: { ...snapshot.printStyle.top } } : {}),
+          ...(snapshot.printStyle.cropRect
+            ? { cropRect: { ...snapshot.printStyle.cropRect } }
+            : {}),
+        }
+      : null,
+  };
+}
+
 export function buildSkaleePsdMetadata(
   psd: Psd,
   input: {
@@ -343,6 +521,13 @@ export function buildSkaleePsdMetadata(
     originals: Iterable<SkaleeOriginalEntry>;
     virtualParts?: SkaleeVirtualPart[];
     expansion?: SkaleeExpansionRecord | null;
+    /**
+     * Registro de conversão de formato (ação "Converter formato…").
+     * Só é gravado na semântica v2+, como `expansion`: a cópia
+     * compatível v1 o omite (a geometria final das partes já incorpora
+     * a conversão; a build antiga apenas não oferece a volta guiada).
+     */
+    conversion?: SkaleeFormatConversionRecord | null;
     /**
      * Versão do bloco a gravar (correção 2026-12-11, Ponto 3 — "Exportar
      * cópia compatível (v1)"). O padrão é a versão corrente
@@ -397,6 +582,10 @@ export function buildSkaleePsdMetadata(
           },
         }
       : {}),
+    // Idem para o registro de conversão de formato: v2+ apenas.
+    ...(input.conversion && metadataVersion >= 2
+      ? { conversion: cloneSkaleeConversionRecord(input.conversion) }
+      : {}),
   };
 }
 
@@ -411,6 +600,8 @@ export function attachSkaleeMetadataToPsd(
     originals: Iterable<SkaleeOriginalEntry>;
     virtualParts?: SkaleeVirtualPart[];
     expansion?: SkaleeExpansionRecord | null;
+    /** Registro de conversão de formato (ver buildSkaleePsdMetadata). */
+    conversion?: SkaleeFormatConversionRecord | null;
     /** Ver buildSkaleePsdMetadata: grava o bloco como v1 compatível. */
     version?: 1 | 2;
   }
@@ -506,7 +697,112 @@ export function parseSkaleeMetadataJson(raw: unknown): SkaleeMetadataReadResult 
       return { status: 'incompatible', reason: 'registro de expansão de metadados inválido' };
     }
   }
+  if (meta.conversion !== undefined && !isValidConversionRecord(meta.conversion)) {
+    // Degradação deliberada e DIFERENTE da do `expansion`: um registro de
+    // conversão malformado custa apenas a volta guiada ao formato
+    // original — ele NÃO pode derrubar a restauração de geometria (F-02)
+    // do bloco inteiro. O campo é descartado e o restante segue válido.
+    delete meta.conversion;
+  }
+  if (
+    meta.conversion &&
+    meta.conversion.sourcePrintSettings !== undefined &&
+    !isValidSourcePrintSettings(meta.conversion.sourcePrintSettings)
+  ) {
+    // Mesma filosofia, um nível abaixo: um retrato de impressão
+    // malformado custa apenas a restauração exata dos blocos de
+    // impressão na volta — o registro (e a volta de geometria) segue.
+    delete meta.conversion.sourcePrintSettings;
+  }
   return { status: 'ok', metadata: meta as SkaleePsdMetadata };
+}
+
+function isValidSourcePrintSettings(value: unknown): value is SkaleeSourcePrintSettings {
+  if (!value || typeof value !== 'object') return false;
+  const snapshot = value as Partial<SkaleeSourcePrintSettings>;
+  const isFiniteNumber = (v: unknown): v is number =>
+    typeof v === 'number' && Number.isFinite(v);
+  const isUnitsValue = (v: unknown): boolean =>
+    Boolean(v) &&
+    typeof v === 'object' &&
+    isFiniteNumber((v as SkaleeUnitsValueSnapshot).value) &&
+    typeof (v as SkaleeUnitsValueSnapshot).units === 'string';
+  if (snapshot.printScale !== null) {
+    const ps = snapshot.printScale as Partial<SkaleePrintScaleSnapshot> | undefined;
+    if (
+      !ps ||
+      typeof ps !== 'object' ||
+      typeof ps.style !== 'string' ||
+      !isFiniteNumber(ps.x) ||
+      !isFiniteNumber(ps.y) ||
+      !isFiniteNumber(ps.scale)
+    ) {
+      return false;
+    }
+  }
+  if (snapshot.printStyle !== null) {
+    const st = snapshot.printStyle as Partial<SkaleePrintStyleSnapshot> | undefined;
+    if (!st || typeof st !== 'object') return false;
+    if (st.scale !== undefined && !isFiniteNumber(st.scale)) return false;
+    if (st.pagePosition !== undefined && typeof st.pagePosition !== 'string') return false;
+    if (st.left !== undefined && !isUnitsValue(st.left)) return false;
+    if (st.top !== undefined && !isUnitsValue(st.top)) return false;
+    if (st.border !== undefined && !isUnitsValue(st.border)) return false;
+    if (st.bleed !== undefined && !isUnitsValue(st.bleed)) return false;
+    if (st.resolution !== undefined && !isUnitsValue(st.resolution)) return false;
+  }
+  return true;
+}
+
+function isValidConversionRecord(value: unknown): value is SkaleeFormatConversionRecord {
+  if (!value || typeof value !== 'object') return false;
+  const record = value as Partial<SkaleeFormatConversionRecord>;
+  const isCanvas = (canvas: unknown): canvas is { width: number; height: number } =>
+    Boolean(canvas) &&
+    typeof canvas === 'object' &&
+    typeof (canvas as { width?: unknown }).width === 'number' &&
+    Number.isFinite((canvas as { width: number }).width) &&
+    (canvas as { width: number }).width > 0 &&
+    typeof (canvas as { height?: unknown }).height === 'number' &&
+    Number.isFinite((canvas as { height: number }).height) &&
+    (canvas as { height: number }).height > 0;
+  if (
+    typeof record.fromPaper !== 'string' ||
+    typeof record.toPaper !== 'string' ||
+    !isCanvas(record.fromCanvas) ||
+    !isCanvas(record.toCanvas) ||
+    typeof record.ppi !== 'number' ||
+    !Number.isFinite(record.ppi) ||
+    record.ppi <= 0 ||
+    typeof record.factor !== 'number' ||
+    !Number.isFinite(record.factor) ||
+    record.factor <= 0 ||
+    typeof record.offsetX !== 'number' ||
+    !Number.isFinite(record.offsetX) ||
+    typeof record.offsetY !== 'number' ||
+    !Number.isFinite(record.offsetY) ||
+    typeof record.convertedAt !== 'string' ||
+    !Array.isArray(record.sourceOriginals)
+  ) {
+    return false;
+  }
+  for (const entry of record.sourceOriginals) {
+    if (
+      !entry ||
+      typeof entry.layerId !== 'string' ||
+      !isValidBox(entry.originalBounds) ||
+      !isValidTransform(entry.originalTransform)
+    ) {
+      return false;
+    }
+  }
+  if (record.sourceVirtualParts !== undefined) {
+    if (!Array.isArray(record.sourceVirtualParts)) return false;
+    for (const part of record.sourceVirtualParts) {
+      if (!part || typeof part.layerId !== 'string' || !isValidBox(part.bounds)) return false;
+    }
+  }
+  return true;
 }
 
 export function readSkaleeMetadataFromXmp(

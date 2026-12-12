@@ -4,6 +4,7 @@ import { normalizeValidityTransform, resolveFontFamily, resolveFontWeight } from
 import {
   checkSkaleePartConsistency,
   readSkaleeMetadataFromPsd,
+  type SkaleeFormatConversionRecord,
   type SkaleeMetadataReadResult,
   type SkaleeStoredAdjustment,
 } from '../scantech/skaleePsdMetadata';
@@ -745,6 +746,10 @@ export function buildArtwork(
     staleLayerIds: [],
     notes: [],
   };
+  // Registro de conversão de formato (2026-12-12): se este PSD é uma
+  // cópia de "Converter formato…", o registro viaja para o artwork e
+  // habilita a volta guiada no editor. Não interfere na restauração.
+  let conversionRecord: SkaleeFormatConversionRecord | undefined;
   const provenanceWarnings: string[] = [];
   const applyStoredAdjustment = (
     part: ImportedPricePart,
@@ -766,6 +771,7 @@ export function buildArtwork(
   };
   if (analysis.skaleeMetadata?.status === 'ok') {
     const stored = analysis.skaleeMetadata.metadata;
+    if (stored.conversion) conversionRecord = stored.conversion;
     const consistency = checkSkaleePartConsistency(analysis.psd, stored);
     const storedByLayerId = new Map(stored.parts.map(part => [part.layerId, part]));
     const restoredLayerIds: string[] = [];
@@ -868,6 +874,7 @@ export function buildArtwork(
         : analysis.layers,
     warnings,
     provenance,
+    ...(conversionRecord ? { conversion: conversionRecord } : {}),
     templateParts,
     ...(boxParts.length > 0 ? { boxParts } : {}),
     ...(extraParts.length > 0 ? { extraParts } : {}),

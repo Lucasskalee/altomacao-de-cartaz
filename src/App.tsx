@@ -76,6 +76,7 @@ import { expandExpositorToA3Posters } from './features/formatos/expositor';
 import { priceToCents } from './features/cartazes/validation';
 import { isTauri } from '@tauri-apps/api/core';
 import { exportDerivedPsdDirect, extractLayerAdjustmentsFromArtwork, extractArtworkPartBounds, extractArtworkPartTransforms, extractArtworkOriginalTexts } from './features/scantech/directExport';
+import { computeConversionPlan } from './features/scantech/formatConversion';
 import { fetchTemplateBuffer, isQuickEditNoAutoSaveModel } from './features/psd/templateService';
 import { chooseSave } from './features/cartazes/storage';
 import { openInPhotoshop } from './features/psd/service';
@@ -395,6 +396,14 @@ export default function App() {
   const [showHistoryModal, setShowHistoryModal] = useState(false);
   const [showShortcutsModal, setShowShortcutsModal] = useState(false);
   const [showCustomModal, setShowCustomModal] = useState(false);
+  const [showConvertModal, setShowConvertModal] = useState(false);
+  const [convertPaper, setConvertPaper] = useState<PaperSize>('A5');
+  // Opção do diálogo de conversão (2026-12-12): "Preparar cópia para
+  // imprimir em tamanho real" — desmarcada por padrão; quando marcada,
+  // a cópia nasce com a impressão gravada em 100%, sem ajuste à mídia,
+  // no topo e centrada na horizontal (precedência sobre o ÷f padrão).
+  const [convertRealSizePrint, setConvertRealSizePrint] = useState(false);
+  const [convertOrientation, setConvertOrientation] = useState<Orientation>('portrait');
   const [showCanvasGrid, setShowCanvasGrid] = useState(false);
   const [lockPriceGroup, setLockPriceGroup] = useState(false);
   const [canvasMarqueeMode, setCanvasMarqueeMode] = useState(false);
@@ -1898,6 +1907,47 @@ export default function App() {
     }
   };
 
+  // Conversão de formato (2026-12-12, plano D1–D7): ação explícita que
+  // gera uma CÓPIA do PSD no formato-alvo e a abre no editor. Diferente
+  // da troca de formato do menu (que só muda o rótulo do papel), esta é
+  // a única ação que reescala a arte de verdade. O original nunca muda.
+  const handleConvertFormat = async (target: PosterFormatConfig) => {
+    const res = await editor.convertFormat(target, { realSizePrint: convertRealSizePrint });
+    setShowConvertModal(false);
+    if (res.status === 'noop') {
+      setMessage('A arte já está neste formato; nenhum arquivo foi gerado.');
+    } else if (res.status === 'cancelled') {
+      setMessage('Conversão cancelada: a cópia existente foi preservada.');
+    } else {
+      const pp = res.printPrep;
+      let printNote = '';
+      if (pp && pp.mode === 'divided' && pp.scaleAdjusted) {
+        const pct = (v?: number) => (v === undefined ? '?' : (v * 100).toFixed(2).replace('.', ','));
+        printNote = ` Escala de impressão gravada corrigida de ${pct(pp.scaleBefore)}% para ${pct(pp.scaleAfter)}% (dividida pelo fator ${res.plan.factor.toFixed(4)}), para a impressão no Photoshop sair no mesmo tamanho físico de antes.`;
+      } else if (pp && pp.mode === 'realSize' && pp.positionWritten) {
+        printNote = ` Impressão preparada em tamanho real: escala gravada em 100%, sem ajuste à mídia, no topo e centrada na horizontal (Esquerda ≈ ${((pp.leftMm ?? 0) / 10).toFixed(2).replace('.', ',')} cm numa folha de ${(pp.mediaWidthMm ?? 0).toFixed(0)} mm). A conferência final (abrir no CS6 a 100%, sem corte) é na homologação.`;
+      } else if (pp && pp.mode === 'realSize' && pp.positionFallback) {
+        printNote = ` ${pp.manualSteps ?? ''}`;
+      }
+      const warningsNote =
+        pp && pp.warnings.length > 0 ? ` Atenção: ${pp.warnings.join(' ')}` : '';
+      setMessage(
+        `Cópia convertida gerada e aberta: ${res.outputPath} — canvas ${res.plan.targetCanvas.width}×${res.plan.targetCanvas.height}px, fator uniforme ${res.plan.factor.toFixed(4)}. O PSD original não foi alterado.${printNote}${warningsNote}`
+      );
+    }
+  };
+
+  const handleRestoreConvertedFormat = async () => {
+    const res = await editor.restoreConvertedFormat();
+    if (res.status === 'cancelled') {
+      setMessage('Restauração cancelada: o arquivo restaurado existente foi preservado.');
+    } else {
+      setMessage(
+        `Formato original restaurado em: ${res.outputPath} — geometria e textos voltaram do registro de conversão; o original e a cópia convertida não foram alterados.`
+      );
+    }
+  };
+
   const handleOpenProductQueueItem = async (entry: ProductQueueHistoryEntry) => {
     setShowHistoryModal(false);
     setShowSaveHistoryPanel(false);
@@ -2057,6 +2107,23 @@ export default function App() {
                 </div>
                 {activeFormat.paper === 'expositor-a3-2x2' && <span className="sk-format-active-label">Ativo</span>}
               </button>
+
+              {imported && (
+                <button
+                  type="button"
+                  className="sk-format-option"
+                  onClick={() => {
+                    setShowFormatMenu(false);
+                    setShowConvertModal(true);
+                  }}
+                  title="A troca acima muda só o rótulo do papel (prévia e folha). Para gerar o PSD neste tamanho, com a arte reescalada, use a conversão de formato."
+                >
+                  <div>
+                    <div>Converter formato do PSD…</div>
+                    <div className="sk-format-option-sub">Gera uma cópia com a arte reescalada para o novo tamanho</div>
+                  </div>
+                </button>
+              )}
 
               <div className="sk-format-dropdown-heading" style={{ marginTop: 8 }}>Segurança da Impressora</div>
               <label className={`sk-format-sheet-card ${printerSheetA4 ? 'is-checked' : ''}`}>
@@ -3125,6 +3192,33 @@ export default function App() {
                 Exportar cópia compatível (v1)
               </button>
 
+              {imported && (
+                <button
+                  type="button"
+                  className="editor-btn subtle sk-mt-10"
+                  disabled={Boolean(priceWarning)}
+                  title="Gera uma CÓPIA do PSD já nascida no formato escolhido (a arte é reescalada de verdade, com fator uniforme e margens centradas) e abre a cópia no editor. O PSD original nunca é alterado. Diferente da troca de formato no menu, que só muda o rótulo do papel."
+                  onClick={() => {
+                    setConvertRealSizePrint(false);
+                    setShowConvertModal(true);
+                  }}
+                >
+                  Converter formato…
+                </button>
+              )}
+
+              {imported && poster.artwork?.conversion && (
+                <button
+                  type="button"
+                  className="editor-btn subtle sk-mt-10"
+                  disabled={Boolean(priceWarning)}
+                  title="Este cartaz é uma cópia convertida. Restaura o formato original a partir do registro de conversão gravado no arquivo (geometria e textos exatos), gerando um arquivo novo — o original e esta cópia não são alterados."
+                  onClick={() => run(handleRestoreConvertedFormat)}
+                >
+                  Restaurar formato original ({poster.artwork.conversion.fromPaper})
+                </button>
+              )}
+
               <button
                 type="button"
                 className="editor-btn outline-blue sk-full-width-btn sk-mt-10"
@@ -3810,6 +3904,129 @@ export default function App() {
         />
       </Suspense>
     )}
+
+    {/* Modal de Conversão de Formato (2026-12-12): prévia numérica antes
+        de qualquer escrita — canvas atual medido, canvas-alvo, fator
+        uniforme e margens resultantes (plano A6→A5, seção 3.1). */}
+    {showConvertModal && imported && poster.artwork && (() => {
+      const art = poster.artwork;
+      const targetConfig: PosterFormatConfig = {
+        paper: convertPaper,
+        orientation: convertOrientation,
+      };
+      const plan = computeConversionPlan(art.canvas, targetConfig, art.canvas.resolutionPpi);
+      const pxToMm = (px: number) => (px / Math.max(1, art.canvas.resolutionPpi)) * 25.4;
+      const fmtMm = (px: number) => pxToMm(px).toFixed(2).replace('.', ',');
+      const marginX = (plan.targetCanvas.width - plan.scaledWidth) / 2;
+      const marginY = (plan.targetCanvas.height - plan.scaledHeight) / 2;
+      return (
+        <div
+          className="modal-backdrop"
+          onMouseDown={e => {
+            if (e.target === e.currentTarget) setShowConvertModal(false);
+          }}
+        >
+          <div className="panel modal sk-lib-modal" role="dialog" aria-modal="true" aria-label="Converter formato do PSD">
+            <h2>Converter formato do PSD</h2>
+            <p>
+              Gera uma <strong>cópia nova</strong> do PSD com a arte reescalada para o formato
+              escolhido (fator uniforme, sem distorcer nem cortar; a sobra vira margem centrada)
+              e abre a cópia no editor. <strong>O arquivo original nunca é alterado.</strong>
+            </p>
+
+            <div className="sk-two-col-grid">
+              {(['A6', 'A5', 'A4', 'A3'] as PaperSize[]).map(paper => (
+                <button
+                  key={paper}
+                  type="button"
+                  className={`editor-btn ${convertPaper === paper ? 'primary' : 'secondary'}`}
+                  onClick={() => setConvertPaper(paper)}
+                >
+                  {paper} ({paper === 'A6' ? '105 × 148' : paper === 'A5' ? '148 × 210' : paper === 'A4' ? '210 × 297' : '297 × 420'} mm)
+                </button>
+              ))}
+            </div>
+            <div className="sk-two-col-grid sk-mt-10">
+              <button
+                type="button"
+                className={`editor-btn ${convertOrientation === 'portrait' ? 'primary' : 'secondary'}`}
+                onClick={() => setConvertOrientation('portrait')}
+              >
+                Vertical
+              </button>
+              <button
+                type="button"
+                className={`editor-btn ${convertOrientation === 'landscape' ? 'primary' : 'secondary'}`}
+                onClick={() => setConvertOrientation('landscape')}
+              >
+                Horizontal
+              </button>
+            </div>
+
+            <div className="sk-mt-10" style={{ lineHeight: 1.7 }}>
+              <div>
+                Canvas atual: <strong className="sk-tabular">{art.canvas.width} × {art.canvas.height} px</strong>
+                {' '}({fmtMm(art.canvas.width)} × {fmtMm(art.canvas.height)} mm a {art.canvas.resolutionPpi} dpi)
+              </div>
+              <div>
+                Canvas-alvo: <strong className="sk-tabular">{plan.targetCanvas.width} × {plan.targetCanvas.height} px</strong>
+              </div>
+              <div>
+                Fator uniforme: <strong className="sk-tabular">{plan.factor.toFixed(4)}</strong>
+                {' · '}Arte resultante: <strong className="sk-tabular">{plan.scaledWidth} × {plan.scaledHeight} px</strong>
+                {' '}({fmtMm(plan.scaledWidth)} × {fmtMm(plan.scaledHeight)} mm)
+              </div>
+              <div>
+                Margens: <strong className="sk-tabular">{marginX} px</strong> de cada lado
+                ({fmtMm(marginX)} mm) · <strong className="sk-tabular">{marginY} px</strong> em cima/embaixo
+                ({fmtMm(marginY)} mm), brancas
+              </div>
+            </div>
+
+            {!plan.isNoop && (
+              <label className="sk-mt-10" style={{ display: 'flex', gap: 8, alignItems: 'flex-start', cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={convertRealSizePrint}
+                  onChange={e => setConvertRealSizePrint(e.target.checked)}
+                  style={{ marginTop: 3 }}
+                />
+                <span>
+                  <strong>Preparar cópia para imprimir em tamanho real</strong>
+                  <br />
+                  Grava na cópia a impressão em 100% (sem "ajustar à mídia"), no topo da área
+                  imprimível e centrada na horizontal, para imprimir direto no Photoshop no
+                  tamanho do formato ({fmtMm(plan.targetCanvas.width)} × {fmtMm(plan.targetCanvas.height)} mm).
+                  Sem marcar, a escala de impressão gravada no arquivo é apenas dividida pelo
+                  fator da conversão, mantendo o tamanho físico da impressão de antes.
+                </span>
+              </label>
+            )}
+
+            {plan.isNoop ? (
+              <p className="sk-mt-10">A arte já está neste formato; nenhum arquivo será gerado.</p>
+            ) : (
+              <div className="sk-two-col-grid sk-mt-10">
+                <button
+                  type="button"
+                  className="editor-btn primary"
+                  onClick={() => run(() => handleConvertFormat(targetConfig))}
+                >
+                  Gerar cópia convertida
+                </button>
+                <button
+                  type="button"
+                  className="editor-btn secondary"
+                  onClick={() => setShowConvertModal(false)}
+                >
+                  Cancelar
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      );
+    })()}
 
     {/* Modal de Formato Personalizado */}
     {showCustomModal && (
