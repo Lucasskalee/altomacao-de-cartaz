@@ -77,6 +77,17 @@ import { priceToCents } from './features/cartazes/validation';
 import { isTauri } from '@tauri-apps/api/core';
 import { exportDerivedPsdDirect, extractLayerAdjustmentsFromArtwork, extractArtworkPartBounds, extractArtworkPartTransforms, extractArtworkOriginalTexts } from './features/scantech/directExport';
 import { computeConversionPlan } from './features/scantech/formatConversion';
+import { MontagemPreview } from './components/montagem/MontagemPreview';
+import {
+  exportMontagemPsd,
+  buildMontagemFileName,
+  type MontagemExportResult,
+} from './features/montagem/exportMontagem';
+import {
+  exportCalibrationSheetPsd,
+  buildCalibrationSheetFileName,
+} from './features/montagem/calibration';
+import type { MountingState, PrintableArea } from './features/montagem/types';
 import { fetchTemplateBuffer, isQuickEditNoAutoSaveModel } from './features/psd/templateService';
 import { chooseSave } from './features/cartazes/storage';
 import { openInPhotoshop } from './features/psd/service';
@@ -404,6 +415,10 @@ export default function App() {
   // no topo e centrada na horizontal (precedência sobre o ÷f padrão).
   const [convertRealSizePrint, setConvertRealSizePrint] = useState(false);
   const [convertOrientation, setConvertOrientation] = useState<Orientation>('portrait');
+  // Piloto de montagem em folha A4 (2026-12-12): apenas abre/fecha a
+  // prévia do módulo isolado features/montagem — nenhum fluxo existente
+  // (impressão, Condutor, conversão, salvamento) participa dele.
+  const [showMontagem, setShowMontagem] = useState(false);
   const [showCanvasGrid, setShowCanvasGrid] = useState(false);
   const [lockPriceGroup, setLockPriceGroup] = useState(false);
   const [canvasMarqueeMode, setCanvasMarqueeMode] = useState(false);
@@ -1937,6 +1952,135 @@ export default function App() {
     }
   };
 
+  // Piloto "A6 no topo da folha A4" (2026-12-12, plano aprovado):
+  // exporta a montagem do módulo isolado features/montagem como um PSD
+  // A4 NOVO (<nome>-montagem-a4.psd), via diálogo de salvar. O PSD
+  // original nunca é alterado; a geometria vem inteira do
+  // MountingState exibido na prévia (identidade prévia × exportação).
+  const handleExportMontagem = async (
+    montageState: MountingState,
+    area: PrintableArea
+  ): Promise<MontagemExportResult> => {
+    const d = editor.current();
+    const artwork = d.layout.template === 'imported-psd' ? d.layout.artwork : undefined;
+    const sourcePath = artwork?.source?.sourcePath ?? null;
+    if (!artwork || !sourcePath) {
+      return {
+        ok: false,
+        error: 'A montagem precisa do PSD-fonte do cartaz importado (cartazes clássicos ficam fora do piloto).',
+        outputPsdPath: '',
+        printableAreaValidated: area.validated,
+      };
+    }
+    const suggestedName = buildMontagemFileName(artwork.source.fileName);
+    let chosenPath: string | null = null;
+    if (isTauri()) {
+      chosenPath = await chooseSave(suggestedName);
+      if (!chosenPath) {
+        return {
+          ok: false,
+          error: 'Exportação da montagem cancelada.',
+          outputPsdPath: '',
+          printableAreaValidated: area.validated,
+        };
+      }
+      if (!chosenPath.toLowerCase().endsWith('.psd')) {
+        chosenPath = chosenPath.replace(/\.[^.]+$/, '') + '.psd';
+      }
+      if (isSamePsdPath(chosenPath, sourcePath)) {
+        return {
+          ok: false,
+          error:
+            'Exportação cancelada: o destino é o próprio PSD original, que a montagem nunca sobrescreve. Escolha outro nome ou pasta.',
+          outputPsdPath: chosenPath,
+          printableAreaValidated: area.validated,
+        };
+      }
+    } else {
+      chosenPath = replacePathFileName(editor.path ?? sourcePath, suggestedName);
+      if (isSamePsdPath(chosenPath, sourcePath)) {
+        chosenPath = replacePathFileName(
+          chosenPath,
+          suggestedName.replace(/\.psd$/i, ' (2).psd')
+        );
+      }
+    }
+    const res = await exportMontagemPsd({
+      sourcePsdPath: sourcePath,
+      outputPsdPath: chosenPath,
+      state: montageState,
+      printableArea: area,
+    });
+    if (res.ok) {
+      if (!isTauri() && res.bytes) {
+        const blob = new Blob([res.bytes], { type: 'image/vnd.adobe.photoshop' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = suggestedName;
+        a.click();
+        URL.revokeObjectURL(url);
+      }
+      setMessage(
+        `Montagem em folha A4 exportada: ${res.outputPsdPath} — imprima a 100%, sem "Ajustar à mídia". O PSD original não foi alterado.` +
+          (res.areaWarning ? ` Atenção: exportação de teste — ${res.areaWarning}.` : '')
+      );
+    }
+    return res;
+  };
+
+  // Folha de calibração do piloto de montagem: PSD novo com réguas e
+  // referências internas mensuráveis, para o operador medir as margens
+  // reais da impressora com a régua e salvá-las na prévia de montagem.
+  const handleExportCalibrationSheet = async (): Promise<{ ok: boolean; message: string }> => {
+    const d = editor.current();
+    const artwork = d.layout.template === 'imported-psd' ? d.layout.artwork : undefined;
+    const ppi = artwork?.canvas.resolutionPpi ?? 300;
+    const sourcePath = artwork?.source?.sourcePath ?? undefined;
+    const fileName = buildCalibrationSheetFileName();
+    let outputPath: string | null = null;
+    if (isTauri()) {
+      outputPath = await chooseSave(fileName);
+      if (!outputPath) return { ok: false, message: 'Exportação da folha de calibração cancelada.' };
+      if (!outputPath.toLowerCase().endsWith('.psd')) {
+        outputPath = outputPath.replace(/\.[^.]+$/, '') + '.psd';
+      }
+      if (sourcePath && isSamePsdPath(outputPath, sourcePath)) {
+        return {
+          ok: false,
+          message: 'Exportação cancelada: o destino é o próprio PSD original, que nunca é sobrescrito.',
+        };
+      }
+    } else {
+      outputPath = replacePathFileName(editor.path ?? sourcePath ?? fileName, fileName);
+    }
+    const res = await exportCalibrationSheetPsd({
+      sourcePsdPath: sourcePath,
+      outputPsdPath: outputPath,
+      ppi,
+    });
+    if (!res.ok) {
+      return { ok: false, message: res.error ?? 'Falha ao exportar a folha de calibração.' };
+    }
+    if (!isTauri() && res.bytes) {
+      const blob = new Blob([res.bytes], { type: 'image/vnd.adobe.photoshop' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fileName;
+      a.click();
+      URL.revokeObjectURL(url);
+    }
+    let message =
+      `Folha de calibração exportada: ${res.outputPsdPath}. Imprima a 100%, sem "Ajustar à mídia", ` +
+      'meça com a régua onde a tinta começa em cada lado (ou a distância da moldura interna à borda) e salve as margens na prévia de montagem.';
+    if (res.printPrep?.positionFallback && res.printPrep.manualSteps) {
+      message += ` ${res.printPrep.manualSteps}`;
+    }
+    setMessage(message);
+    return { ok: true, message };
+  };
+
   const handleRestoreConvertedFormat = async () => {
     const res = await editor.restoreConvertedFormat();
     if (res.status === 'cancelled') {
@@ -3207,6 +3351,18 @@ export default function App() {
                 </button>
               )}
 
+              {imported && (
+                <button
+                  type="button"
+                  className="editor-btn subtle sk-mt-10"
+                  disabled={Boolean(priceWarning)}
+                  title="Piloto: posiciona a arte numa folha A4 (preset 'A6 no topo da folha A4', com seletor A6/A5) numa prévia interativa e exporta a montagem como um PSD A4 separado, pronto para imprimir a 100%. O PSD original nunca é alterado."
+                  onClick={() => setShowMontagem(true)}
+                >
+                  Montar em folha A4…
+                </button>
+              )}
+
               {imported && poster.artwork?.conversion && (
                 <button
                   type="button"
@@ -4027,6 +4183,33 @@ export default function App() {
         </div>
       );
     })()}
+
+    {/* Modal do piloto de montagem em folha A4 (2026-12-12): prévia
+        interativa + exportação da montagem em PSD separado. Módulo
+        isolado (features/montagem); não toca no DOM de impressão
+        (.print-only/.print-page), em window.print(), no Condutor, na
+        conversão nem nos fluxos de salvamento. */}
+    {showMontagem && imported && poster.artwork && (
+      <div
+        className="modal-backdrop"
+        onMouseDown={e => {
+          if (e.target === e.currentTarget) setShowMontagem(false);
+        }}
+      >
+        <MontagemPreview
+          artLabel={poster.artwork.source.fileName}
+          artNaturalPx={{
+            width: poster.artwork.canvas.width,
+            height: poster.artwork.canvas.height,
+          }}
+          ppi={poster.artwork.canvas.resolutionPpi}
+          artImageUrl={poster.artwork.originalPreview}
+          onExport={handleExportMontagem}
+          onExportCalibrationSheet={handleExportCalibrationSheet}
+          onClose={() => setShowMontagem(false)}
+        />
+      </div>
+    )}
 
     {/* Modal de Formato Personalizado */}
     {showCustomModal && (

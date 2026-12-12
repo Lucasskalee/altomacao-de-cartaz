@@ -15,6 +15,7 @@ import './boxPrice.test';
 import './saveFlow.test';
 import './priceExpansion.test';
 import './formatConversion.test';
+import './montagem.test';
 import assert from 'node:assert/strict';
 import { createDocument, duplicate, serialize, deserialize } from '../src/features/cartazes/serialization';
 import { priceToCents, fileName, MAX_DOCUMENT_CHARS } from '../src/features/cartazes/validation';
