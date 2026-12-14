@@ -7892,3 +7892,558 @@ header:not(.sk-header){height:78px;padding:0 36px;background:#101b33;color:white
 
 
 
+
+/* ==========================================================================
+   ETAPA 1 — INTERFACE DO EDITOR (2026-12-14, somente layout)
+   Barra do documento fixa (D1) + rolagem própria do formulário + prévia fixa.
+   Escopo restrito à tela do editor: as regras só se aplicam quando o
+   .editor-workspace-wrap está montado (via :has) e apenas em tela (@media
+   screen) — impressão, biblioteca e demais seções ficam intactas.
+   Nenhum comportamento de dados muda: PosterView não é remontado; só muda
+   QUEM rola (a coluna do formulário, e não mais a página).
+   ========================================================================== */
+@media screen {
+  /* Conteúdo principal vira coluna flex só com o editor montado:
+     notificações e o fieldset ocupam a altura sem números fixos. */
+  .sk-main-content:has(.editor-workspace-wrap) {
+    display: flex !important;
+    flex-direction: column;
+  }
+
+  .sk-main-content:has(.editor-workspace-wrap) > .notifications {
+    flex: 0 0 auto;
+  }
+
+  .sk-main-content:has(.editor-workspace-wrap) > .workspace {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex !important;
+    flex-direction: column;
+  }
+
+  /* Envoltório do editor: barra do lote e barra do documento (D1) ficam
+     fixas acima das colunas, fora de qualquer rolagem. */
+  .editor-workspace-wrap {
+    flex: 1 1 auto;
+    min-height: 0;
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .editor-workspace-wrap > .sk-batch-bar,
+  .editor-workspace-wrap > .editor-document-bar {
+    flex: 0 0 auto;
+  }
+
+  /* A grade ocupa exatamente a altura restante; as colunas não esticam a
+     página — cada painel administra a própria rolagem. */
+  .editor-workspace-wrap > .editor-layout {
+    flex: 1 1 auto;
+    min-height: 0;
+    align-items: stretch;
+  }
+
+  /* Coluna do formulário: rolagem vertical própria até o último campo.
+     O foco por teclado rola o campo para dentro desta coluna (comportamento
+     nativo do navegador sobre o ancestral rolável mais próximo). */
+  .editor-layout > .editor-panel-form {
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-gutter: stable;
+  }
+
+  /* Coluna da prévia: fixa em relação à rolagem do formulário. Os blocos
+     acima/abaixo do canvas (cabeçalho, controles, salvar rápido, fila) têm
+     altura natural garantida; quem absorve a falta de altura é a área do
+     canvas, que já possui rolagem interna própria. */
+  .editor-layout > .editor-panel-preview {
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-gutter: stable;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .editor-layout > .editor-panel-preview > * {
+    flex: 0 0 auto;
+  }
+
+  .editor-layout > .editor-panel-preview > .editor-canvas-wrap {
+    flex: 1 1 auto;
+    min-height: 0;
+    align-items: flex-start;
+    justify-content: flex-start;
+  }
+
+  /* Centralização segura do cartaz: as margens automáticas centralizam
+     quando há espaço e viram zero quando a arte é maior que a área — a
+     rolagem interna do canvas alcança a arte inteira, sem corte no topo.
+     A arte NÃO muda de tamanho: só muda quem a enquadra. */
+  .editor-layout > .editor-panel-preview > .editor-canvas-wrap > * {
+    margin: auto;
+  }
+
+  /* Janela menor (empilhado): formulário e prévia dividem a altura e cada
+     um rola por dentro — sem rolagem horizontal da página e sem espremer
+     o cartaz. */
+  @media (max-width: 1024px) {
+    .editor-workspace-wrap > .editor-layout {
+      grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+    }
+  }
+}
+
+/* ==========================================================================
+   ETAPA 2 — INTERFACE DO EDITOR (2026-12-14, somente layout/interação)
+   Barra fina de ícones à direita + gaveta sobreposta (Camadas/Texto/
+   Histórico). Escopo restrito à tela do editor (@media screen + contexto
+   .editor-workspace-wrap), como na Etapa 1. A gaveta é SOBREPOSTA à prévia:
+   abrir/fechar painéis nunca redimensiona nem desloca a arte. A Etapa 1
+   (barra do documento fixa, rolagem própria do formulário, prévia estável)
+   fica intacta.
+   ========================================================================== */
+@media screen {
+  /* A grade ganha a terceira coluna da barra de ícones (52 px, linguagem
+     visual da barra de navegação recolhida de 64 px) e vira o contexto de
+     posicionamento da gaveta sobreposta. */
+  .editor-workspace-wrap > .editor-layout {
+    position: relative;
+    grid-template-columns: 430px minmax(0, 1fr) 52px;
+  }
+
+  /* --- Barra fina de ícones ------------------------------------------- */
+  .editor-side-rail {
+    background: #0b121e;
+    border-left: 1px solid #162032;
+    border-radius: 10px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    padding: 10px 0;
+    min-height: 0;
+    overflow-y: auto;
+    z-index: 31;
+  }
+
+  .editor-side-rail-btn {
+    width: 44px;
+    padding: 7px 0 5px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 3px;
+    background: transparent;
+    border: 0;
+    border-left: 3px solid transparent;
+    color: #94a3b8;
+    cursor: pointer;
+    font: inherit;
+  }
+
+  .editor-side-rail-btn:hover {
+    color: #e2e8f0;
+  }
+
+  .editor-side-rail-btn.is-active {
+    color: #ffffff;
+    border-left-color: #2868e9;
+    background: rgba(40, 104, 233, 0.18);
+  }
+
+  .editor-side-rail-label {
+    font-size: 8.5px;
+    font-weight: 700;
+    letter-spacing: 0.01em;
+    text-transform: uppercase;
+    line-height: 1;
+    white-space: nowrap;
+  }
+
+  /* --- Gaveta sobreposta ------------------------------------------------ */
+  .editor-side-drawer {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    right: 52px;
+    width: min(320px, calc(100% - 52px));
+    background: #ffffff;
+    color: #0f172a;
+    border-left: 1px solid #e2e8f0;
+    border-radius: 10px 0 0 10px;
+    box-shadow: -12px 0 36px rgba(15, 23, 42, 0.18);
+    z-index: 30;
+    display: none;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .editor-side-drawer.is-open {
+    display: flex;
+    animation: skSaveHistorySlideIn 0.16s ease-out;
+  }
+
+  .editor-side-drawer:focus {
+    outline: none;
+  }
+
+  .editor-side-panel {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    flex: 1 1 auto;
+  }
+
+  /* Especificidade reforçada de propósito: a regra legada global
+     `header:not(.sk-header)` (altura 78px, fundo #101b33) atingiria este
+     <header>; o seletor com a gaveta vence e neutraliza a altura fixa. */
+  .editor-side-drawer .editor-side-panel-head {
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 8px;
+    height: auto;
+    padding: 12px 14px 10px;
+    border-bottom: 1px solid #e2e8f0;
+    background: #f8fafc;
+    color: #0f172a;
+    flex: 0 0 auto;
+  }
+
+  .editor-side-panel-head h3 {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 700;
+    color: #0f172a;
+  }
+
+  .editor-side-panel-count {
+    background: #e8eef9;
+    color: #243f70;
+    border-radius: 999px;
+    padding: 1px 8px;
+    font-size: 11px;
+    font-weight: 700;
+  }
+
+  .editor-side-panel-close {
+    margin-left: auto;
+    background: transparent;
+    border: 0;
+    color: #64748b;
+    cursor: pointer;
+    font-size: 13px;
+    line-height: 1;
+    padding: 6px;
+    border-radius: 6px;
+  }
+
+  .editor-side-panel-close:hover {
+    background: #e8eef9;
+    color: #0f172a;
+  }
+
+  .editor-side-panel-hint {
+    margin: 0;
+    padding: 10px 14px;
+    font-size: 12px;
+    line-height: 1.5;
+    color: #64748b;
+    border-bottom: 1px solid #eef1f5;
+    flex: 0 0 auto;
+  }
+
+  .editor-side-panel-empty {
+    padding: 14px;
+    font-size: 13px;
+    line-height: 1.6;
+    color: #64748b;
+    margin: 0;
+  }
+
+  /* --- Painel Camadas --------------------------------------------------- */
+  .editor-layers-list {
+    list-style: none;
+    margin: 0;
+    padding: 6px;
+    overflow-y: auto;
+    min-height: 0;
+    flex: 1 1 auto;
+  }
+
+  .editor-layer-row {
+    display: flex;
+    align-items: stretch;
+    gap: 2px;
+    border-radius: 8px;
+    padding: 2px;
+  }
+
+  .editor-layer-row:hover {
+    background: #f1f5fb;
+  }
+
+  .editor-layer-row.is-selected {
+    background: #e8eef9;
+    box-shadow: inset 0 0 0 1px #b9cdf5;
+  }
+
+  .editor-layer-eye {
+    flex: 0 0 auto;
+    width: 32px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: transparent;
+    border: 0;
+    border-radius: 6px;
+    color: #475569;
+    cursor: pointer;
+  }
+
+  .editor-layer-eye:hover {
+    background: #dde7f7;
+  }
+
+  .editor-layer-row.is-hidden-part .editor-layer-eye {
+    color: #b45309;
+  }
+
+  .editor-layer-name {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    background: transparent;
+    border: 0;
+    border-radius: 6px;
+    padding: 7px 8px;
+    color: #172038;
+    font: inherit;
+    font-size: 13px;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .editor-layer-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .editor-layer-row.is-hidden-part .editor-layer-label {
+    color: #94a3b8;
+    font-style: italic;
+  }
+
+  .editor-layer-group {
+    flex: 0 0 auto;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.03em;
+    text-transform: uppercase;
+    background: #fef3c7;
+    color: #92400e;
+    border-radius: 999px;
+    padding: 1px 7px;
+  }
+
+  /* --- Painel Texto ----------------------------------------------------- */
+  .editor-text-body {
+    padding: 12px 14px;
+    overflow-y: auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .editor-text-part-name {
+    margin: 0;
+    font-size: 13px;
+    font-weight: 700;
+    color: #243f70;
+    overflow-wrap: anywhere;
+  }
+
+  .editor-text-field {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    font-size: 12px;
+    font-weight: 700;
+    color: #475569;
+  }
+
+  .editor-text-field .editor-input {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .editor-text-color-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .editor-text-adjust {
+    border: 1px solid #e2e8f0;
+    border-radius: 10px;
+    padding: 10px 12px 12px;
+    margin: 0;
+  }
+
+  .editor-text-adjust legend {
+    font-size: 12px;
+    font-weight: 700;
+    color: #475569;
+    padding: 0 4px;
+  }
+
+  .editor-text-adjust-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+
+  .editor-text-adjust-actions {
+    display: flex;
+    gap: 8px;
+    margin-top: 12px;
+    flex-wrap: wrap;
+  }
+
+  /* --- Histórico embutido na gaveta (D2) -------------------------------- */
+  .editor-side-drawer .sk-save-history-embedded-wrap {
+    height: 100%;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .editor-side-drawer .sk-save-history-drawer.sk-save-history-embedded {
+    width: 100%;
+    height: 100%;
+    border-left: none;
+    border-radius: 0;
+    box-shadow: none;
+    animation: none;
+  }
+
+  /* --- Janela menor (empilhado, ≤1024 px): a barra sai do fluxo da grade
+     e vira sobreposta à direita; a gaveta continua sobreposta, sem
+     espremer o cartaz. (O recolhimento responsivo completo é a Etapa 3;
+     aqui só se garante o mesmo comportamento validado da Etapa 1.) --- */
+  @media (max-width: 1024px) {
+    .editor-workspace-wrap > .editor-layout {
+      grid-template-columns: 1fr;
+    }
+
+    .editor-side-rail {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      right: 0;
+      width: 52px;
+    }
+
+    .editor-side-drawer {
+      right: 52px;
+    }
+  }
+
+  /* --- Tema escuro: mesmos tons da gaveta do SaveHistoryPanel --------- */
+  [data-theme="dark"] .editor-side-drawer {
+    background: #0f172a;
+    color: #f1f5f9;
+    border-left-color: #1e2d45;
+    box-shadow: -12px 0 36px rgba(0, 0, 0, 0.45);
+  }
+
+  [data-theme="dark"] .editor-side-drawer .editor-side-panel-head {
+    background: #0b1222;
+    border-bottom-color: #1e2d45;
+    color: #f1f5f9;
+  }
+
+  [data-theme="dark"] .editor-side-panel-head h3 {
+    color: #f1f5f9;
+  }
+
+  [data-theme="dark"] .editor-side-panel-count {
+    background: rgba(37, 99, 235, 0.2);
+    color: #93c5fd;
+  }
+
+  [data-theme="dark"] .editor-side-panel-close {
+    color: #cbd5e1;
+  }
+
+  [data-theme="dark"] .editor-side-panel-close:hover {
+    background: #1d2e4c;
+    color: #ffffff;
+  }
+
+  [data-theme="dark"] .editor-side-panel-hint {
+    color: #94a3b8;
+    border-bottom-color: #1e2d45;
+  }
+
+  [data-theme="dark"] .editor-side-panel-empty {
+    color: #94a3b8;
+  }
+
+  [data-theme="dark"] .editor-layer-row:hover {
+    background: #131f35;
+  }
+
+  [data-theme="dark"] .editor-layer-row.is-selected {
+    background: rgba(37, 99, 235, 0.18);
+    box-shadow: inset 0 0 0 1px #3b82f6;
+  }
+
+  [data-theme="dark"] .editor-layer-eye {
+    color: #cbd5e1;
+  }
+
+  [data-theme="dark"] .editor-layer-eye:hover {
+    background: #1d2e4c;
+  }
+
+  [data-theme="dark"] .editor-layer-row.is-hidden-part .editor-layer-eye {
+    color: #fbbf24;
+  }
+
+  [data-theme="dark"] .editor-layer-name {
+    color: #f1f5f9;
+  }
+
+  [data-theme="dark"] .editor-layer-row.is-hidden-part .editor-layer-label {
+    color: #64748b;
+  }
+
+  [data-theme="dark"] .editor-layer-group {
+    background: rgba(245, 158, 11, 0.16);
+    color: #fbbf24;
+  }
+
+  [data-theme="dark"] .editor-text-part-name {
+    color: #93c5fd;
+  }
+
+  [data-theme="dark"] .editor-text-field {
+    color: #94a3b8;
+  }
+
+  [data-theme="dark"] .editor-text-adjust {
+    border-color: #1e2d45;
+  }
+
+  [data-theme="dark"] .editor-text-adjust legend {
+    color: #94a3b8;
+  }
+}
