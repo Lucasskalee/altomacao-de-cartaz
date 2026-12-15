@@ -1758,7 +1758,7 @@ test('layout fixo do sidebar: sk-sidebar usa position fixed 100vh com z-index el
   );
 });
 
-test('atalhos Salvar (Ctrl+S) e Salvar Como (Ctrl+Shift+S) e botões abaixo da prévia', async () => {
+test('atalhos Salvar (Ctrl+S) e Salvar Como (Ctrl+Shift+S) concentrados na barra do documento', async () => {
   const { getEditorSaveShortcutAction } = await import('../src/features/cartazes/keyboard');
   const fs = await import('node:fs');
 
@@ -1788,7 +1788,10 @@ test('atalhos Salvar (Ctrl+S) e Salvar Como (Ctrl+Shift+S) e botões abaixo da p
 
   const appSource = fs.readFileSync('src/App.tsx', 'utf-8');
   assert.ok(appSource.includes('getEditorSaveShortcutAction(e, section)'));
-  assert.ok(appSource.includes('sk-preview-save-bar'));
+  // Etapa 3 da interface (autorizada pelo Lucas em 2026-12-14): a faixa
+  // duplicada de Salvar/Salvar Como abaixo da prévia foi removida; as duas
+  // ações vivem só na barra do documento, com as mesmas dicas de atalho.
+  assert.ok(!appSource.includes('sk-preview-save-bar'));
   assert.ok(appSource.includes('data-shortcut-tip="Atalho: Ctrl+Shift+S"'));
   assert.ok(appSource.includes('data-shortcut-tip="Atalho: Ctrl+S"'));
 

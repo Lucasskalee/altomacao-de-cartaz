@@ -32,6 +32,8 @@ import {
   getUnionPartBounds,
   hasInvertedPsdPriceParts,
   importedPriceWarning,
+  isBoxPriceGroupRole,
+  isPriceGroupRole,
   isVirtualBoxLayerId,
   normalizeRotationDeg,
   repairInvertedPsdArtwork,
@@ -471,7 +473,88 @@ export default function App() {
     formatLabel: string;
     copies: number;
   } | null>(null);
-  const [showSaveHistoryPanel, setShowSaveHistoryPanel] = useState(false);
+  // Etapa 2 da interface: painéis laterais do editor (Camadas/Texto/Histórico)
+  // — um por vez (D3), todos começam recolhidos. O painel Histórico é o
+  // SaveHistoryPanel de sempre: showSaveHistoryPanel/setShowSaveHistoryPanel
+  // seguem existindo como acesso derivado ao estado da gaveta, para que
+  // nenhum chamador atual mude (botão Versões, Alt+H, guardas de atalho).
+  const [activeSidePanel, setActiveSidePanel] = useState<'layers' | 'text' | 'history' | null>(null);
+  const showSaveHistoryPanel = activeSidePanel === 'history';
+  const setShowSaveHistoryPanel = useCallback(
+    (value: boolean | ((prev: boolean) => boolean)) => {
+      setActiveSidePanel(prev => {
+        const prevOpen = prev === 'history';
+        const nextOpen = typeof value === 'function' ? value(prevOpen) : value;
+        if (nextOpen) return 'history';
+        return prev === 'history' ? null : prev;
+      });
+    },
+    []
+  );
+  const toggleSidePanel = useCallback((panel: 'layers' | 'text' | 'history') => {
+    setActiveSidePanel(prev => (prev === panel ? null : panel));
+  }, []);
+  const sideDrawerRef = useRef<HTMLDivElement | null>(null);
+  const sideRailButtonRefs = useRef<
+    Partial<Record<'layers' | 'text' | 'history', HTMLButtonElement | null>>
+  >({});
+  const prevSidePanelRef = useRef<'layers' | 'text' | 'history' | null>(null);
+  const layerRowRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  // Etapa 3 da interface: "Encaixar inteiro" por padrão na prévia + zoom
+  // manual da PRÉVIA. É só escala de exibição: não altera as dimensões do
+  // documento, a escala de impressão nem o PSD. A área útil do canvas é
+  // medida por ResizeObserver; trocar de cartaz volta ao Encaixar inteiro.
+  const previewObserverRef = useRef<ResizeObserver | null>(null);
+  const [previewAvail, setPreviewAvail] = useState<{ w: number; h: number } | null>(null);
+  const [previewFitMode, setPreviewFitMode] = useState(true);
+  const [previewZoom, setPreviewZoom] = useState(1);
+
+  useEffect(() => {
+    setPreviewFitMode(true);
+    setPreviewZoom(1);
+  }, [editor.document.id]);
+
+  // Callback ref: observa a área do canvas assim que ela monta (e a cada
+  // remontagem), sem depender da ordem dos efeitos — a medição alimenta o
+  // Encaixar inteiro e reage a qualquer mudança de tamanho da área.
+  const canvasWrapCallbackRef = useCallback((el: HTMLDivElement | null) => {
+    previewObserverRef.current?.disconnect();
+    previewObserverRef.current = null;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const update = () => {
+      const rect = el.getBoundingClientRect();
+      const cs = window.getComputedStyle(el);
+      const w =
+        rect.width -
+        parseFloat(cs.paddingLeft) -
+        parseFloat(cs.paddingRight) -
+        parseFloat(cs.borderLeftWidth) -
+        parseFloat(cs.borderRightWidth);
+      const h =
+        rect.height -
+        parseFloat(cs.paddingTop) -
+        parseFloat(cs.paddingBottom) -
+        parseFloat(cs.borderTopWidth) -
+        parseFloat(cs.borderBottomWidth);
+      setPreviewAvail(prev =>
+        prev && Math.abs(prev.w - w) < 1 && Math.abs(prev.h - h) < 1 ? prev : { w, h }
+      );
+    };
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    previewObserverRef.current = ro;
+  }, []);
+
+  const applyPreviewZoom = useCallback((factor: number) => {
+    setPreviewFitMode(false);
+    setPreviewZoom(z => Math.min(4, Math.max(0.25, Number((z * factor).toFixed(3)))));
+  }, []);
+
+  const fitPreviewEntirely = useCallback(() => {
+    setPreviewFitMode(true);
+    setPreviewZoom(1);
+  }, []);
   const [saveVersions, setSaveVersions] = useState<SaveHistoryEntry[]>([]);
   const [loadingSaveVersions, setLoadingSaveVersions] = useState(false);
 
@@ -588,12 +671,40 @@ export default function App() {
       else if (showFormatMenu) setShowFormatMenu(false);
       else if (showCustomModal) setShowCustomModal(false);
       else if (confirmationModal) setConfirmationModal(null);
+      else if (activeSidePanel) setActiveSidePanel(null);
       else if (canvasMarqueeMode) setCanvasMarqueeMode(false);
       else if (selectedPartKeys.length > 0) setSelectedPartKeys([]);
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [showShortcutsModal, showFormatMenu, showCustomModal, confirmationModal, canvasMarqueeMode, selectedPartKeys.length]);
+  }, [showShortcutsModal, showFormatMenu, showCustomModal, confirmationModal, activeSidePanel, canvasMarqueeMode, selectedPartKeys.length]);
+
+  // Etapa 2: foco são das gavetas laterais — ao abrir, o foco entra na
+  // gaveta; ao fechar, se o foco se perder com a desmontagem do conteúdo,
+  // ele volta ao botão da barra de ícones daquele painel.
+  useEffect(() => {
+    const prev = prevSidePanelRef.current;
+    prevSidePanelRef.current = activeSidePanel;
+    if (activeSidePanel) {
+      sideDrawerRef.current?.focus();
+    } else if (prev) {
+      const active = document.activeElement;
+      const focusLost =
+        !active ||
+        active === document.body ||
+        (sideDrawerRef.current != null && sideDrawerRef.current.contains(active));
+      if (focusLost) {
+        sideRailButtonRefs.current[prev]?.focus();
+      }
+    }
+  }, [activeSidePanel]);
+
+  // Painel Camadas aberto: a linha da camada selecionada na arte rola para
+  // dentro da vista da lista (sincronia prévia → painel também visual).
+  useEffect(() => {
+    if (activeSidePanel !== 'layers' || !selectedPartKey) return;
+    layerRowRefs.current[selectedPartKey]?.scrollIntoView({ block: 'nearest' });
+  }, [activeSidePanel, selectedPartKey]);
 
   const activeFormat: PosterFormatConfig = {
     paper: editor.document.layout.paper || 'A5',
@@ -664,6 +775,24 @@ export default function App() {
   const [isSurgicalOpen, setIsSurgicalOpen] = useState(false);
   const editorQueueItems = conductorQueue.filter(item => item.sourceType === 'editor');
   const poster: Poster = posterFromDocument(editor.document, editor.price);
+  // Etapa 3: caixa de exibição da página na prévia. A proporção é a do
+  // formato (ou a do painel do Expositor, como no PosterView); o encaixe
+  // usa a maior escala que cabe na área medida, sem recorte nem distorção,
+  // e o zoom manual multiplica essa escala (a área rola para navegar).
+  const previewFitSize = (() => {
+    if (!previewAvail || previewAvail.w <= 0 || previewAvail.h <= 0) return null;
+    const dims = getFormatDimensionsMm(activeFormat);
+    const wMm = poster.expositorPanel ? 297 : dims.width;
+    const hMm = poster.expositorPanel ? 420 : dims.height;
+    const ratio = wMm / hMm;
+    let w = Math.min(previewAvail.w, previewAvail.h * ratio);
+    let h = w / ratio;
+    if (!previewFitMode) {
+      w *= previewZoom;
+      h *= previewZoom;
+    }
+    return { w: Math.max(1, Math.floor(w)), h: Math.max(1, Math.floor(h)) };
+  })();
   // Plano de expansão das superfícies numéricas e de teclado do editor
   // (correção 2026-12-11, Ponto 1): o mesmo cálculo da prévia e da
   // interação no canvas (computeExpansionPlanForPrice), para os pivôs
@@ -2820,7 +2949,7 @@ export default function App() {
         ) : (
           <div className="editor-layout">
           {/* Coluna 1: Painel de Propriedades Organizado */}
-          <section className="editor-panel" aria-label="Propriedades da oferta">
+          <section className="editor-panel editor-panel-form" aria-label="Propriedades da oferta">
             <div className="sk-editor-panel-head">
               <h2>Editar Oferta</h2>
               <p>Preencha os campos abaixo para atualizar instantaneamente o cartaz.</p>
@@ -3449,7 +3578,7 @@ export default function App() {
           </section>
 
           {/* Coluna 2: Hero Preview Proporcional Real */}
-          <section className="editor-panel" aria-label="Prévia visual do cartaz">
+          <section className="editor-panel editor-panel-preview" aria-label="Prévia visual do cartaz">
             <div className="editor-preview-heading">
               <div>
                 <h2>Pré-visualização do Cartaz</h2>
@@ -3460,8 +3589,46 @@ export default function App() {
               <span className="sk-preview-meta">
                 {imported ? 'Arte PSD Editável' : 'Modelo Clássico'}
               </span>
+              <div className="sk-preview-zoom" role="group" aria-label="Zoom da prévia">
+                <button
+                  type="button"
+                  className={`editor-btn subtle sk-canvas-tool-btn ${previewFitMode ? 'is-active' : ''}`}
+                  onClick={fitPreviewEntirely}
+                  aria-pressed={previewFitMode}
+                  title="Mostrar a página inteira na prévia, na maior escala que couber, sem recortar nem distorcer (só visual — não muda o documento nem a impressão)"
+                >
+                  Encaixar inteiro
+                </button>
+                <button
+                  type="button"
+                  className="editor-btn subtle sk-canvas-tool-btn"
+                  onClick={() => applyPreviewZoom(1 / 1.25)}
+                  disabled={!previewFitMode && previewZoom <= 0.25}
+                  aria-label="Reduzir o zoom da prévia"
+                  title="Reduzir o zoom da prévia"
+                >
+                  −
+                </button>
+                <span className="sk-preview-zoom-value sk-tabular" aria-label="Zoom atual da prévia">
+                  {previewFitMode ? '100%' : `${Math.round(previewZoom * 100)}%`}
+                </span>
+                <button
+                  type="button"
+                  className="editor-btn subtle sk-canvas-tool-btn"
+                  onClick={() => applyPreviewZoom(1.25)}
+                  disabled={!previewFitMode && previewZoom >= 4}
+                  aria-label="Ampliar o zoom da prévia"
+                  title="Ampliar o zoom da prévia (a área da prévia rola para navegar)"
+                >
+                  +
+                </button>
+              </div>
             </div>
 
+            {/* Etapa 3: palco da prévia — canvas à esquerda (flexível) e a
+                barra de ajustes da camada na LATERAL (order visual via CSS),
+                liberando a altura que os controles ocupavam acima da arte. */}
+            <div className="editor-preview-stage">
             {imported && editableParts.length > 0 && (
               <div className="sk-canvas-toolbar" role="toolbar" aria-label="Ajuste direto de camadas na arte">
                 <div className="sk-canvas-toolbar-left">
@@ -3874,7 +4041,15 @@ export default function App() {
               </div>
             )}
 
-            <div className="editor-canvas-wrap">
+            <div className="editor-canvas-wrap" ref={canvasWrapCallbackRef}>
+              <div
+                className="editor-poster-fitbox"
+                style={
+                  previewFitSize
+                    ? { width: previewFitSize.w, height: previewFitSize.h }
+                    : undefined
+                }
+              >
               <PosterView
                 poster={poster}
                 formatConfig={activeFormat}
@@ -3901,41 +4076,487 @@ export default function App() {
                 onUpdatePartAdjustment={imported ? editor.updatePartAdjustment : undefined}
                 onUpdateMultiplePartAdjustments={imported ? editor.updateMultiplePartAdjustments : undefined}
               />
+              </div>
+            </div>
             </div>
 
-            <div className="sk-preview-save-bar" role="group" aria-label="Ações rápidas de salvamento">
-              <button
-                type="button"
-                className="editor-btn primary sk-preview-save-btn sk-has-shortcut-tip"
-                onClick={() => { void save(false, false); }}
-                title="Salvar alterações no cartaz atual (Ctrl+S)"
-                data-shortcut-tip="Atalho: Ctrl+S"
-              >
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z" />
-                  <polyline points="17 21 17 13 7 13 7 21" />
-                  <polyline points="7 3 7 8 15 8" />
-                </svg>
-                <span>{asyncSaveState.phase === 'saving' ? 'Salvando…' : 'Salvar'}</span>
-                <kbd className="sk-btn-kbd">Ctrl+S</kbd>
-              </button>
-              <button
-                type="button"
-                className="editor-btn subtle sk-preview-save-btn sk-has-shortcut-tip"
-                onClick={() => { void save(true, false); }}
-                title="Salvar uma cópia com outro nome (Ctrl+Shift+S)"
-                data-shortcut-tip="Atalho: Ctrl+Shift+S"
-              >
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M17 21H5a2 2 0 0 1-2-2V7" />
-                  <path d="M19 17H9a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7l5 5v7a2 2 0 0 1-2 2z" />
-                  <polyline points="16 3 16 8 21 8" />
-                </svg>
-                <span>Salvar Como</span>
-                <kbd className="sk-btn-kbd">Ctrl+Shift+S</kbd>
-              </button>
-            </div>
+            {/* Etapa 3: a faixa duplicada de Salvar/Salvar Como abaixo da arte foi
+                removida — as duas ações vivem só na barra do documento, com os
+                mesmos atalhos (Ctrl+S / Ctrl+Shift+S). */}
           </section>
+
+          {/* Etapa 2: barra fina de ícones à direita (Camadas/Texto/Histórico).
+              Um painel por vez (D3); todos começam recolhidos. A gaveta é
+              sobreposta à prévia — abrir/fechar nunca redimensiona a arte. */}
+          <nav className="editor-side-rail" aria-label="Painéis laterais do editor">
+            <button
+              type="button"
+              className={`editor-side-rail-btn ${activeSidePanel === 'layers' ? 'is-active' : ''}`}
+              ref={el => {
+                sideRailButtonRefs.current.layers = el;
+              }}
+              onClick={() => toggleSidePanel('layers')}
+              aria-pressed={activeSidePanel === 'layers'}
+              aria-expanded={activeSidePanel === 'layers'}
+              aria-controls="editor-side-drawer"
+              title="Camadas — listar, selecionar e mostrar/ocultar as camadas da arte"
+            >
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M12 3 3 8l9 5 9-5-9-5Z" />
+                <path d="M3 13l9 5 9-5" />
+              </svg>
+              <span className="editor-side-rail-label">Camadas</span>
+            </button>
+            <button
+              type="button"
+              className={`editor-side-rail-btn ${activeSidePanel === 'text' ? 'is-active' : ''}`}
+              ref={el => {
+                sideRailButtonRefs.current.text = el;
+              }}
+              onClick={() => toggleSidePanel('text')}
+              aria-pressed={activeSidePanel === 'text'}
+              aria-expanded={activeSidePanel === 'text'}
+              aria-controls="editor-side-drawer"
+              title="Texto — editar o texto, a cor e os ajustes da camada selecionada"
+            >
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M5 6V4h14v2" />
+                <path d="M12 4v16" />
+                <path d="M9 20h6" />
+              </svg>
+              <span className="editor-side-rail-label">Texto</span>
+            </button>
+            <button
+              type="button"
+              className={`editor-side-rail-btn ${activeSidePanel === 'history' ? 'is-active' : ''}`}
+              ref={el => {
+                sideRailButtonRefs.current.history = el;
+              }}
+              onClick={() => toggleSidePanel('history')}
+              aria-pressed={activeSidePanel === 'history'}
+              aria-expanded={activeSidePanel === 'history'}
+              aria-controls="editor-side-drawer"
+              title="Histórico — versões salvas deste cartaz (mesma gaveta do botão Versões e do Alt+H)"
+            >
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+                <path d="M3 3v5h5" />
+                <path d="M12 7v5l4 2" />
+              </svg>
+              <span className="editor-side-rail-label">Histórico</span>
+            </button>
+          </nav>
+
+          <div
+            id="editor-side-drawer"
+            ref={sideDrawerRef}
+            tabIndex={-1}
+            className={`editor-side-drawer ${activeSidePanel ? 'is-open' : ''}`}
+            role="region"
+            aria-label={
+              activeSidePanel === 'layers'
+                ? 'Painel de camadas'
+                : activeSidePanel === 'text'
+                  ? 'Painel de texto'
+                  : activeSidePanel === 'history'
+                    ? 'Painel de histórico'
+                    : 'Painéis laterais do editor'
+            }
+          >
+            {activeSidePanel === 'layers' && (
+              <div className="editor-side-panel editor-layers-panel">
+                <header className="editor-side-panel-head">
+                  <h3>Camadas</h3>
+                  {editableParts.length > 0 && (
+                    <span className="editor-side-panel-count sk-tabular">{editableParts.length}</span>
+                  )}
+                  <button
+                    type="button"
+                    className="editor-side-panel-close"
+                    onClick={() => setActiveSidePanel(null)}
+                    aria-label="Fechar painel de camadas"
+                    title="Fechar (Esc)"
+                  >
+                    ✕
+                  </button>
+                </header>
+                {imported && editableParts.length > 0 ? (
+                  <>
+                    <p className="editor-side-panel-hint">
+                      Clique seleciona a camada na arte (Ctrl+clique soma à seleção). O olho
+                      mostra/oculta a camada na prévia e no PSD.
+                      {lockPriceGroup
+                        ? ' Com "Preço junto" ativo, as camadas do preço e da caixa se movem em bloco, como na arte.'
+                        : ''}
+                    </p>
+                    <ul className="editor-layers-list" role="listbox" aria-multiselectable="true" aria-label="Camadas da arte">
+                      {editableParts.map(part => {
+                        const key = getPartKey(part);
+                        const isSelected = selectedPartKeys.includes(key);
+                        const groupLabel = isPriceGroupRole(part.role)
+                          ? 'Preço'
+                          : isBoxPriceGroupRole(part.role)
+                            ? 'Caixa'
+                            : null;
+                        return (
+                          <li key={key}>
+                            <div
+                              ref={el => {
+                                layerRowRefs.current[key] = el;
+                              }}
+                              className={`editor-layer-row ${isSelected ? 'is-selected' : ''} ${
+                                part.hidden ? 'is-hidden-part' : ''
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                className="editor-layer-eye"
+                                onClick={() =>
+                                  editor.updatePartProperty(key, { hidden: !part.hidden })
+                                }
+                                aria-pressed={!part.hidden}
+                                aria-label={
+                                  part.hidden
+                                    ? `Mostrar camada ${getPartDisplayLabel(part)}`
+                                    : `Ocultar camada ${getPartDisplayLabel(part)}`
+                                }
+                                title={
+                                  part.hidden
+                                    ? 'Mostrar esta camada na arte'
+                                    : 'Ocultar esta camada na arte e no PSD'
+                                }
+                              >
+                                {part.hidden ? (
+                                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                    <path d="M3 3l18 18" />
+                                    <path d="M10.6 5.1A9.8 9.8 0 0 1 12 5c6.5 0 10 7 10 7a17.4 17.4 0 0 1-3.2 3.9" />
+                                    <path d="M6.6 6.9A16.7 16.7 0 0 0 2 12s3.5 7 10 7c1.5 0 2.9-.4 4.1-1" />
+                                    <path d="M9.9 9.9a3 3 0 0 0 4.2 4.2" />
+                                  </svg>
+                                ) : (
+                                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                    <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z" />
+                                    <circle cx="12" cy="12" r="3" />
+                                  </svg>
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                className="editor-layer-name"
+                                role="option"
+                                aria-selected={isSelected}
+                                onClick={e => {
+                                  if (e.ctrlKey || e.metaKey) {
+                                    setSelectedPartKeys(prev =>
+                                      prev.includes(key)
+                                        ? prev.filter(k => k !== key)
+                                        : [...prev, key]
+                                    );
+                                  } else {
+                                    setSelectedPartKeys([key]);
+                                  }
+                                }}
+                                title={getPartDisplayLabel(part)}
+                              >
+                                <span className="editor-layer-label">{getPartDisplayLabel(part)}</span>
+                                {groupLabel && (
+                                  <span
+                                    className="editor-layer-group"
+                                    title="Camada do conjunto travado — com 'Preço junto' ativo ela se move junto com o conjunto, como já acontece na arte"
+                                  >
+                                    {groupLabel}
+                                  </span>
+                                )}
+                              </button>
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </>
+                ) : (
+                  <p className="editor-side-panel-empty">
+                    As camadas editáveis aparecem em cartazes importados de PSD. Este cartaz usa o
+                    modelo clássico — os textos dele são editados no formulário à esquerda.
+                  </p>
+                )}
+              </div>
+            )}
+
+            {activeSidePanel === 'text' && (
+              <div className="editor-side-panel editor-text-panel">
+                <header className="editor-side-panel-head">
+                  <h3>Texto</h3>
+                  <button
+                    type="button"
+                    className="editor-side-panel-close"
+                    onClick={() => setActiveSidePanel(null)}
+                    aria-label="Fechar painel de texto"
+                    title="Fechar (Esc)"
+                  >
+                    ✕
+                  </button>
+                </header>
+                {selectedParts.length === 1 && selectedPart && selectedPartAdj && selectedPartKey ? (
+                  <div className="editor-text-body">
+                    <p className="editor-text-part-name" title={getPartDisplayLabel(selectedPart)}>
+                      {getPartDisplayLabel(selectedPart)}
+                    </p>
+                    {isTextEditablePart(selectedPart) && (
+                      <label className="editor-text-field">
+                        <span>Texto</span>
+                        <input
+                          type="text"
+                          className="editor-input"
+                          value={getSelectedPartInlineText(selectedPart)}
+                          onChange={e =>
+                            handleSelectedPartInlineTextChange(selectedPart, e.target.value)
+                          }
+                          placeholder="Digite o texto do elemento…"
+                        />
+                      </label>
+                    )}
+                    {selectedPart.role !== 'extraGraphic' && (
+                      <div className="editor-text-field">
+                        <span>Cor</span>
+                        <div className="editor-text-color-row">
+                          <input
+                            type="color"
+                            className="sk-nudge-color-input"
+                            value={normalizeColorForPicker(selectedPart.customColor || selectedPart.color)}
+                            onChange={e =>
+                              editor.updatePartProperty(selectedPartKey, {
+                                customColor: e.target.value,
+                              })
+                            }
+                            aria-label="Cor do elemento selecionado"
+                          />
+                          {selectedPart.customColor && (
+                            <button
+                              type="button"
+                              className="editor-btn subtle"
+                              onClick={() =>
+                                editor.updatePartProperty(selectedPartKey, { customColor: null })
+                              }
+                              title="Restaurar cor original do elemento"
+                            >
+                              ↺ Restaurar cor
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                    <div className="editor-text-field">
+                      <span>Visibilidade</span>
+                      <button
+                        type="button"
+                        className={`editor-btn subtle ${selectedPart.hidden ? 'is-active' : ''}`}
+                        onClick={() =>
+                          editor.updatePartProperty(selectedPartKey, {
+                            hidden: !selectedPart.hidden,
+                          })
+                        }
+                        title={
+                          selectedPart.hidden
+                            ? 'Mostrar este elemento novamente na arte'
+                            : 'Ocultar este elemento na arte e no PSD'
+                        }
+                      >
+                        {selectedPart.hidden ? 'Mostrar na arte' : 'Ocultar da arte'}
+                      </button>
+                    </div>
+                    <fieldset className="editor-text-adjust">
+                      <legend>Ajustes da camada</legend>
+                      <div className="editor-text-adjust-grid">
+                        <label className="editor-text-field" title="Deslocamento horizontal">
+                          <span>X</span>
+                          <input
+                            type="number"
+                            className="editor-input sk-tabular"
+                            value={selectedPartAdj.dx}
+                            onChange={e =>
+                              editor.updatePartAdjustment(selectedPartKey, {
+                                ...selectedPartAdj,
+                                dx: Number(e.target.value) || 0,
+                              })
+                            }
+                          />
+                        </label>
+                        <label className="editor-text-field" title="Deslocamento vertical">
+                          <span>Y</span>
+                          <input
+                            type="number"
+                            className="editor-input sk-tabular"
+                            value={selectedPartAdj.dy}
+                            onChange={e =>
+                              editor.updatePartAdjustment(selectedPartKey, {
+                                ...selectedPartAdj,
+                                dy: Number(e.target.value) || 0,
+                              })
+                            }
+                          />
+                        </label>
+                        <label className="editor-text-field" title="Tamanho proporcional da camada">
+                          <span>Tam %</span>
+                          <input
+                            type="number"
+                            min={40}
+                            max={250}
+                            step={5}
+                            className="editor-input sk-tabular"
+                            value={Math.round(selectedPartAdj.scale * 100)}
+                            onChange={e => {
+                              const pct = Math.max(40, Math.min(250, Number(e.target.value) || 100));
+                              editor.updatePartAdjustment(selectedPartKey, {
+                                ...selectedPartAdj,
+                                scale: Number((pct / 100).toFixed(2)),
+                              });
+                            }}
+                          />
+                        </label>
+                        <label className="editor-text-field" title="Largura independente (achatar/esticar na horizontal)">
+                          <span>Larg %</span>
+                          <input
+                            type="number"
+                            min={30}
+                            max={250}
+                            step={5}
+                            className="editor-input sk-tabular"
+                            value={Math.round((selectedPartAdj.scaleX ?? 1) * 100)}
+                            onChange={e => {
+                              const pct = Math.max(30, Math.min(250, Number(e.target.value) || 100));
+                              editor.updatePartAdjustment(selectedPartKey, {
+                                ...selectedPartAdj,
+                                scaleX: Number((pct / 100).toFixed(2)),
+                              });
+                            }}
+                          />
+                        </label>
+                        <label className="editor-text-field" title="Altura independente (achatar/esticar na vertical)">
+                          <span>Alt %</span>
+                          <input
+                            type="number"
+                            min={30}
+                            max={250}
+                            step={5}
+                            className="editor-input sk-tabular"
+                            value={Math.round((selectedPartAdj.scaleY ?? 1) * 100)}
+                            onChange={e => {
+                              const pct = Math.max(30, Math.min(250, Number(e.target.value) || 100));
+                              editor.updatePartAdjustment(selectedPartKey, {
+                                ...selectedPartAdj,
+                                scaleY: Number((pct / 100).toFixed(2)),
+                              });
+                            }}
+                          />
+                        </label>
+                        <label className="editor-text-field" title="Rotação em graus (-180° a 180°)">
+                          <span>Rot °</span>
+                          <input
+                            type="number"
+                            min={-180}
+                            max={180}
+                            step={1}
+                            className="editor-input sk-tabular"
+                            value={Math.round(selectedPartAdj.rotation ?? 0)}
+                            onChange={e => {
+                              const raw = Number(e.target.value);
+                              editor.updatePartAdjustment(selectedPartKey, {
+                                ...selectedPartAdj,
+                                rotation: normalizeRotationDeg(Number.isFinite(raw) ? raw : 0),
+                              });
+                            }}
+                          />
+                        </label>
+                      </div>
+                      <div className="editor-text-adjust-actions">
+                        <button
+                          type="button"
+                          className="editor-btn subtle"
+                          onClick={() => {
+                            if (!poster.artwork) return;
+                            const centeredDx = computeHorizontalCenterDx(selectedPart, poster.artwork);
+                            editor.updatePartAdjustment(selectedPartKey, {
+                              ...selectedPartAdj,
+                              dx: centeredDx,
+                            });
+                          }}
+                          title="Centralizar horizontalmente na arte"
+                        >
+                          Centralizar
+                        </button>
+                        <button
+                          type="button"
+                          className="editor-btn subtle"
+                          onClick={() => editor.resetPartAdjustments(selectedPartKey)}
+                          title="Restaurar posição e tamanho originais desta camada"
+                        >
+                          Resetar
+                        </button>
+                      </div>
+                    </fieldset>
+                  </div>
+                ) : selectedParts.length > 1 ? (
+                  <div className="editor-text-body">
+                    <p className="editor-side-panel-empty">
+                      {selectedParts.length} camadas selecionadas. Os ajustes em conjunto ficam na
+                      barra acima da arte; aqui dá para resetar o conjunto inteiro.
+                    </p>
+                    <button
+                      type="button"
+                      className="editor-btn subtle"
+                      onClick={() => {
+                        const batch: Record<string, null> = {};
+                        for (const p of activeTransformParts) {
+                          batch[getPartKey(p)] = null;
+                        }
+                        editor.updateMultiplePartAdjustments(batch);
+                      }}
+                      title="Restaurar posição e tamanho originais das camadas selecionadas"
+                    >
+                      Resetar ajustes do conjunto
+                    </button>
+                  </div>
+                ) : (
+                  <div className="editor-text-body">
+                    <p className="editor-side-panel-empty">
+                      Selecione uma camada na arte ou no painel Camadas para editar aqui o texto, a
+                      cor e os ajustes dela — os mesmos controles da barra acima da arte.
+                    </p>
+                    <button
+                      type="button"
+                      className="editor-btn subtle"
+                      onClick={() => setActiveSidePanel('layers')}
+                    >
+                      Abrir Camadas
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* D2: a gaveta Histórico é o SaveHistoryPanel de sempre, embutido —
+                botão Versões, Alt+H e o ícone Histórico abrem esta mesma gaveta. */}
+            <SaveHistoryPanel
+              isOpen={showSaveHistoryPanel}
+              onClose={() => setShowSaveHistoryPanel(false)}
+              versions={saveVersions}
+              loading={loadingSaveVersions}
+              currentDocument={editor.document}
+              activePath={editor.path}
+              dirty={editor.dirty}
+              isSaving={asyncSaveState.phase === 'saving'}
+              onRestoreVersion={handleRestoreSaveVersion}
+              onDeleteVersion={handleDeleteSaveVersion}
+              onClearHistory={handleClearSaveHistory}
+              onSaveCurrentNow={async () => {
+                await save(false, false);
+              }}
+              onOpenQueueItem={handleOpenProductQueueItem}
+              onAddQueueItemToConductor={handleAddProductQueueItemToConductor}
+              presentation="embedded"
+            />
+          </div>
         </div>
         )}
       </div>
@@ -4372,25 +4993,8 @@ export default function App() {
       onResolve={resolvePsdConflictModal}
     />
 
-    {/* Painel de Histórico de Salvamento e Fila de Produtos */}
-    <SaveHistoryPanel
-      isOpen={showSaveHistoryPanel}
-      onClose={() => setShowSaveHistoryPanel(false)}
-      versions={saveVersions}
-      loading={loadingSaveVersions}
-      currentDocument={editor.document}
-      activePath={editor.path}
-      dirty={editor.dirty}
-      isSaving={asyncSaveState.phase === 'saving'}
-      onRestoreVersion={handleRestoreSaveVersion}
-      onDeleteVersion={handleDeleteSaveVersion}
-      onClearHistory={handleClearSaveHistory}
-      onSaveCurrentNow={async () => {
-        await save(false, false);
-      }}
-      onOpenQueueItem={handleOpenProductQueueItem}
-      onAddQueueItemToConductor={handleAddProductQueueItemToConductor}
-    />
+    {/* O painel de Histórico de Salvamento vive agora na gaveta lateral do
+        editor (Etapa 2/D2) — ver o SaveHistoryPanel embutido no editor-layout. */}
 
     {/* Modal de Histórico (Fila de Produtos + Impressões) */}
     <PrintHistoryModal

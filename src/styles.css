@@ -7892,3 +7892,827 @@ header:not(.sk-header){height:78px;padding:0 36px;background:#101b33;color:white
 
 
 
+
+/* ==========================================================================
+   ETAPA 1 — INTERFACE DO EDITOR (2026-12-14, somente layout)
+   Barra do documento fixa (D1) + rolagem própria do formulário + prévia fixa.
+   Escopo restrito à tela do editor: as regras só se aplicam quando o
+   .editor-workspace-wrap está montado (via :has) e apenas em tela (@media
+   screen) — impressão, biblioteca e demais seções ficam intactas.
+   Nenhum comportamento de dados muda: PosterView não é remontado; só muda
+   QUEM rola (a coluna do formulário, e não mais a página).
+   ========================================================================== */
+@media screen {
+  /* Conteúdo principal vira coluna flex só com o editor montado:
+     notificações e o fieldset ocupam a altura sem números fixos. */
+  .sk-main-content:has(.editor-workspace-wrap) {
+    display: flex !important;
+    flex-direction: column;
+  }
+
+  .sk-main-content:has(.editor-workspace-wrap) > .notifications {
+    flex: 0 0 auto;
+  }
+
+  .sk-main-content:has(.editor-workspace-wrap) > .workspace {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex !important;
+    flex-direction: column;
+  }
+
+  /* Envoltório do editor: barra do lote e barra do documento (D1) ficam
+     fixas acima das colunas, fora de qualquer rolagem. */
+  .editor-workspace-wrap {
+    flex: 1 1 auto;
+    min-height: 0;
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .editor-workspace-wrap > .sk-batch-bar,
+  .editor-workspace-wrap > .editor-document-bar {
+    flex: 0 0 auto;
+  }
+
+  /* A grade ocupa exatamente a altura restante; as colunas não esticam a
+     página — cada painel administra a própria rolagem. */
+  .editor-workspace-wrap > .editor-layout {
+    flex: 1 1 auto;
+    min-height: 0;
+    align-items: stretch;
+  }
+
+  /* Coluna do formulário: rolagem vertical própria até o último campo.
+     O foco por teclado rola o campo para dentro desta coluna (comportamento
+     nativo do navegador sobre o ancestral rolável mais próximo). */
+  .editor-layout > .editor-panel-form {
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-gutter: stable;
+  }
+
+  /* Coluna da prévia: fixa em relação à rolagem do formulário. Os blocos
+     acima/abaixo do canvas (cabeçalho, controles, salvar rápido, fila) têm
+     altura natural garantida; quem absorve a falta de altura é a área do
+     canvas, que já possui rolagem interna própria. */
+  .editor-layout > .editor-panel-preview {
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-gutter: stable;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .editor-layout > .editor-panel-preview > * {
+    flex: 0 0 auto;
+  }
+
+  .editor-layout > .editor-panel-preview > .editor-canvas-wrap {
+    flex: 1 1 auto;
+    min-height: 0;
+    align-items: flex-start;
+    justify-content: flex-start;
+  }
+
+  /* Centralização segura do cartaz: as margens automáticas centralizam
+     quando há espaço e viram zero quando a arte é maior que a área — a
+     rolagem interna do canvas alcança a arte inteira, sem corte no topo.
+     A arte NÃO muda de tamanho: só muda quem a enquadra. */
+  .editor-layout > .editor-panel-preview > .editor-canvas-wrap > * {
+    margin: auto;
+  }
+
+  /* Janela menor (empilhado): formulário e prévia dividem a altura e cada
+     um rola por dentro — sem rolagem horizontal da página e sem espremer
+     o cartaz. */
+  @media (max-width: 1024px) {
+    .editor-workspace-wrap > .editor-layout {
+      grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+    }
+  }
+}
+
+/* ==========================================================================
+   ETAPA 2 — INTERFACE DO EDITOR (2026-12-14, somente layout/interação)
+   Barra fina de ícones à direita + gaveta sobreposta (Camadas/Texto/
+   Histórico). Escopo restrito à tela do editor (@media screen + contexto
+   .editor-workspace-wrap), como na Etapa 1. A gaveta é SOBREPOSTA à prévia:
+   abrir/fechar painéis nunca redimensiona nem desloca a arte. A Etapa 1
+   (barra do documento fixa, rolagem própria do formulário, prévia estável)
+   fica intacta.
+   ========================================================================== */
+@media screen {
+  /* A grade ganha a terceira coluna da barra de ícones (52 px, linguagem
+     visual da barra de navegação recolhida de 64 px) e vira o contexto de
+     posicionamento da gaveta sobreposta. */
+  .editor-workspace-wrap > .editor-layout {
+    position: relative;
+    grid-template-columns: 430px minmax(0, 1fr) 52px;
+  }
+
+  /* --- Barra fina de ícones ------------------------------------------- */
+  .editor-side-rail {
+    background: #0b121e;
+    border-left: 1px solid #162032;
+    border-radius: 10px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    padding: 10px 0;
+    min-height: 0;
+    overflow-y: auto;
+    z-index: 31;
+  }
+
+  .editor-side-rail-btn {
+    width: 44px;
+    padding: 7px 0 5px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 3px;
+    background: transparent;
+    border: 0;
+    border-left: 3px solid transparent;
+    color: #94a3b8;
+    cursor: pointer;
+    font: inherit;
+  }
+
+  .editor-side-rail-btn:hover {
+    color: #e2e8f0;
+  }
+
+  .editor-side-rail-btn.is-active {
+    color: #ffffff;
+    border-left-color: #2868e9;
+    background: rgba(40, 104, 233, 0.18);
+  }
+
+  .editor-side-rail-label {
+    font-size: 8.5px;
+    font-weight: 700;
+    letter-spacing: 0.01em;
+    text-transform: uppercase;
+    line-height: 1;
+    white-space: nowrap;
+  }
+
+  /* --- Gaveta sobreposta ------------------------------------------------ */
+  .editor-side-drawer {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    right: 52px;
+    width: min(320px, calc(100% - 52px));
+    background: #ffffff;
+    color: #0f172a;
+    border-left: 1px solid #e2e8f0;
+    border-radius: 10px 0 0 10px;
+    box-shadow: -12px 0 36px rgba(15, 23, 42, 0.18);
+    z-index: 30;
+    display: none;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .editor-side-drawer.is-open {
+    display: flex;
+    animation: skSaveHistorySlideIn 0.16s ease-out;
+  }
+
+  .editor-side-drawer:focus {
+    outline: none;
+  }
+
+  .editor-side-panel {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    flex: 1 1 auto;
+  }
+
+  /* Especificidade reforçada de propósito: a regra legada global
+     `header:not(.sk-header)` (altura 78px, fundo #101b33) atingiria este
+     <header>; o seletor com a gaveta vence e neutraliza a altura fixa. */
+  .editor-side-drawer .editor-side-panel-head {
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 8px;
+    height: auto;
+    padding: 12px 14px 10px;
+    border-bottom: 1px solid #e2e8f0;
+    background: #f8fafc;
+    color: #0f172a;
+    flex: 0 0 auto;
+  }
+
+  .editor-side-panel-head h3 {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 700;
+    color: #0f172a;
+  }
+
+  .editor-side-panel-count {
+    background: #e8eef9;
+    color: #243f70;
+    border-radius: 999px;
+    padding: 1px 8px;
+    font-size: 11px;
+    font-weight: 700;
+  }
+
+  .editor-side-panel-close {
+    margin-left: auto;
+    background: transparent;
+    border: 0;
+    color: #64748b;
+    cursor: pointer;
+    font-size: 13px;
+    line-height: 1;
+    padding: 6px;
+    border-radius: 6px;
+  }
+
+  .editor-side-panel-close:hover {
+    background: #e8eef9;
+    color: #0f172a;
+  }
+
+  .editor-side-panel-hint {
+    margin: 0;
+    padding: 10px 14px;
+    font-size: 12px;
+    line-height: 1.5;
+    color: #64748b;
+    border-bottom: 1px solid #eef1f5;
+    flex: 0 0 auto;
+  }
+
+  .editor-side-panel-empty {
+    padding: 14px;
+    font-size: 13px;
+    line-height: 1.6;
+    color: #64748b;
+    margin: 0;
+  }
+
+  /* --- Painel Camadas --------------------------------------------------- */
+  .editor-layers-list {
+    list-style: none;
+    margin: 0;
+    padding: 6px;
+    overflow-y: auto;
+    min-height: 0;
+    flex: 1 1 auto;
+  }
+
+  .editor-layer-row {
+    display: flex;
+    align-items: stretch;
+    gap: 2px;
+    border-radius: 8px;
+    padding: 2px;
+  }
+
+  .editor-layer-row:hover {
+    background: #f1f5fb;
+  }
+
+  .editor-layer-row.is-selected {
+    background: #e8eef9;
+    box-shadow: inset 0 0 0 1px #b9cdf5;
+  }
+
+  .editor-layer-eye {
+    flex: 0 0 auto;
+    width: 32px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: transparent;
+    border: 0;
+    border-radius: 6px;
+    color: #475569;
+    cursor: pointer;
+  }
+
+  .editor-layer-eye:hover {
+    background: #dde7f7;
+  }
+
+  .editor-layer-row.is-hidden-part .editor-layer-eye {
+    color: #b45309;
+  }
+
+  .editor-layer-name {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    background: transparent;
+    border: 0;
+    border-radius: 6px;
+    padding: 7px 8px;
+    color: #172038;
+    font: inherit;
+    font-size: 13px;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .editor-layer-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .editor-layer-row.is-hidden-part .editor-layer-label {
+    color: #94a3b8;
+    font-style: italic;
+  }
+
+  .editor-layer-group {
+    flex: 0 0 auto;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.03em;
+    text-transform: uppercase;
+    background: #fef3c7;
+    color: #92400e;
+    border-radius: 999px;
+    padding: 1px 7px;
+  }
+
+  /* --- Painel Texto ----------------------------------------------------- */
+  .editor-text-body {
+    padding: 12px 14px;
+    overflow-y: auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .editor-text-part-name {
+    margin: 0;
+    font-size: 13px;
+    font-weight: 700;
+    color: #243f70;
+    overflow-wrap: anywhere;
+  }
+
+  .editor-text-field {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    font-size: 12px;
+    font-weight: 700;
+    color: #475569;
+  }
+
+  .editor-text-field .editor-input {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .editor-text-color-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .editor-text-adjust {
+    border: 1px solid #e2e8f0;
+    border-radius: 10px;
+    padding: 10px 12px 12px;
+    margin: 0;
+  }
+
+  .editor-text-adjust legend {
+    font-size: 12px;
+    font-weight: 700;
+    color: #475569;
+    padding: 0 4px;
+  }
+
+  .editor-text-adjust-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+
+  .editor-text-adjust-actions {
+    display: flex;
+    gap: 8px;
+    margin-top: 12px;
+    flex-wrap: wrap;
+  }
+
+  /* --- Histórico embutido na gaveta (D2) -------------------------------- */
+  .editor-side-drawer .sk-save-history-embedded-wrap {
+    height: 100%;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .editor-side-drawer .sk-save-history-drawer.sk-save-history-embedded {
+    width: 100%;
+    height: 100%;
+    border-left: none;
+    border-radius: 0;
+    box-shadow: none;
+    animation: none;
+  }
+
+  /* --- Janela menor (empilhado, ≤1024 px): a barra sai do fluxo da grade
+     e vira sobreposta à direita; a gaveta continua sobreposta, sem
+     espremer o cartaz. (O recolhimento responsivo completo é a Etapa 3;
+     aqui só se garante o mesmo comportamento validado da Etapa 1.) --- */
+  @media (max-width: 1024px) {
+    .editor-workspace-wrap > .editor-layout {
+      grid-template-columns: 1fr;
+    }
+
+    .editor-side-rail {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      right: 0;
+      width: 52px;
+    }
+
+    .editor-side-drawer {
+      right: 52px;
+    }
+  }
+
+  /* --- Tema escuro: mesmos tons da gaveta do SaveHistoryPanel --------- */
+  [data-theme="dark"] .editor-side-drawer {
+    background: #0f172a;
+    color: #f1f5f9;
+    border-left-color: #1e2d45;
+    box-shadow: -12px 0 36px rgba(0, 0, 0, 0.45);
+  }
+
+  [data-theme="dark"] .editor-side-drawer .editor-side-panel-head {
+    background: #0b1222;
+    border-bottom-color: #1e2d45;
+    color: #f1f5f9;
+  }
+
+  [data-theme="dark"] .editor-side-panel-head h3 {
+    color: #f1f5f9;
+  }
+
+  [data-theme="dark"] .editor-side-panel-count {
+    background: rgba(37, 99, 235, 0.2);
+    color: #93c5fd;
+  }
+
+  [data-theme="dark"] .editor-side-panel-close {
+    color: #cbd5e1;
+  }
+
+  [data-theme="dark"] .editor-side-panel-close:hover {
+    background: #1d2e4c;
+    color: #ffffff;
+  }
+
+  [data-theme="dark"] .editor-side-panel-hint {
+    color: #94a3b8;
+    border-bottom-color: #1e2d45;
+  }
+
+  [data-theme="dark"] .editor-side-panel-empty {
+    color: #94a3b8;
+  }
+
+  [data-theme="dark"] .editor-layer-row:hover {
+    background: #131f35;
+  }
+
+  [data-theme="dark"] .editor-layer-row.is-selected {
+    background: rgba(37, 99, 235, 0.18);
+    box-shadow: inset 0 0 0 1px #3b82f6;
+  }
+
+  [data-theme="dark"] .editor-layer-eye {
+    color: #cbd5e1;
+  }
+
+  [data-theme="dark"] .editor-layer-eye:hover {
+    background: #1d2e4c;
+  }
+
+  [data-theme="dark"] .editor-layer-row.is-hidden-part .editor-layer-eye {
+    color: #fbbf24;
+  }
+
+  [data-theme="dark"] .editor-layer-name {
+    color: #f1f5f9;
+  }
+
+  [data-theme="dark"] .editor-layer-row.is-hidden-part .editor-layer-label {
+    color: #64748b;
+  }
+
+  [data-theme="dark"] .editor-layer-group {
+    background: rgba(245, 158, 11, 0.16);
+    color: #fbbf24;
+  }
+
+  [data-theme="dark"] .editor-text-part-name {
+    color: #93c5fd;
+  }
+
+  [data-theme="dark"] .editor-text-field {
+    color: #94a3b8;
+  }
+
+  [data-theme="dark"] .editor-text-adjust {
+    border-color: #1e2d45;
+  }
+
+  [data-theme="dark"] .editor-text-adjust legend {
+    color: #94a3b8;
+  }
+}
+
+/* ==========================================================================
+   ETAPA 3 — INTERFACE DO EDITOR (2026-12-14, somente layout)
+   Motivação (teste do Lucas no Windows, build das Etapas 1 e 2): o A5 não
+   aparecia inteiro na prévia — sobrava espaço nas laterais enquanto os
+   controles acima da arte e a faixa duplicada de Salvar/Salvar Como abaixo
+   dela consumiam a altura. Mudanças, todas restritas à tela do editor
+   (@media screen + contexto .editor-workspace-wrap), sem tocar em dados,
+   salvamento, exportação, impressão ou Condutor:
+   1) A faixa .sk-preview-save-bar foi removida do JSX — Salvar e Salvar
+      Como vivem só na barra do documento (Ctrl+S / Ctrl+Shift+S).
+   2) A barra de ajustes da camada (.sk-canvas-toolbar) saiu de cima da
+      arte e virou COLUNA LATERAL dentro do palco da prévia.
+   3) A página é exibida em "Encaixar inteiro" por padrão: a caixa
+      .editor-poster-fitbox é dimensionada pelo App (maior escala que cabe
+      na área medida, proporção intacta) e o PosterView a preenche — é só
+      escala de exibição; o zoom manual amplia a caixa e a área rola.
+   4) Em janela ≤1024 px, com um painel aberto, a gaveta ENCAIXA na grade
+      (fora da área da arte) em vez de sobrepor a prévia: a área do canvas
+      encolhe e o Encaixar inteiro recalcula — a página continua inteira,
+      sem ocultar o preço. Em janela normal, a gaveta sobreposta da
+      Etapa 2 permanece.
+   Extensões declaradas sobre as Etapas 1 e 2: o palco
+   (.editor-preview-stage) substitui o .editor-canvas-wrap como filho
+   flexível direto do painel da prévia (as regras da Etapa 1 para o filho
+   direto deixam de se aplicar ao canvas, que passa a ser neto); a gaveta
+   ganha o modo encaixado apenas ≤1024 px e apenas quando aberta.
+   ========================================================================== */
+@media screen {
+  /* --- Palco da prévia: canvas flexível + ajustes na lateral ---------- */
+  .editor-layout > .editor-panel-preview > .editor-preview-stage {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    gap: 12px;
+    align-items: stretch;
+  }
+
+  .editor-preview-stage > .editor-canvas-wrap {
+    order: 1;
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 0;
+    align-items: flex-start;
+    justify-content: flex-start;
+    /* Respiro menor que os 24 px herdados: a área útil é da página. */
+    padding: 14px;
+  }
+
+  /* Centralização segura, como na Etapa 1: margens automáticas centram a
+     caixa quando ela é menor que a área e viram zero quando o zoom manual
+     a faz maior — a rolagem interna do canvas alcança a página inteira. */
+  .editor-poster-fitbox {
+    margin: auto;
+    flex: 0 0 auto;
+  }
+
+  /* O PosterView recebe tamanho fixo em px no estilo inline (444/560);
+     dentro da caixa de encaixe ele preenche 100% — a proporção da caixa é
+     a da página, então não há distorção, e o canvas interno (object-fit:
+     contain, mapeamento por getBoundingClientRect) acompanha a escala. */
+  .editor-poster-fitbox > .poster {
+    width: 100% !important;
+    height: 100% !important;
+    max-width: none !important;
+  }
+
+  /* --- Barra de ajustes da camada como coluna lateral ----------------- */
+  .editor-preview-stage > .sk-canvas-toolbar {
+    order: 2;
+    flex: 0 0 238px;
+    flex-direction: column;
+    flex-wrap: nowrap;
+    align-items: stretch;
+    justify-content: flex-start;
+    margin-bottom: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .editor-preview-stage .sk-canvas-toolbar-left {
+    flex-direction: column;
+    flex-wrap: nowrap;
+    align-items: stretch;
+  }
+
+  .editor-preview-stage .sk-canvas-select {
+    width: 100%;
+  }
+
+  .editor-preview-stage .sk-nudge-group {
+    flex-direction: column;
+    flex-wrap: nowrap;
+    align-items: stretch;
+    gap: 6px;
+  }
+
+  .editor-preview-stage .sk-nudge-field {
+    justify-content: space-between;
+  }
+
+  .editor-preview-stage .sk-canvas-hint {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+  }
+
+  /* --- Controles de zoom da prévia (cabeçalho do painel) -------------- */
+  .editor-panel-preview > .editor-preview-heading {
+    flex-wrap: wrap;
+    gap: 8px 12px;
+  }
+
+  .sk-preview-zoom {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .sk-preview-zoom-value {
+    font-size: 12px;
+    font-weight: 700;
+    color: #475569;
+    min-width: 42px;
+    text-align: center;
+  }
+
+  [data-theme="dark"] .sk-preview-zoom-value {
+    color: #cbd5e1;
+  }
+
+  /* --- Janela pequena (≤1024 px): respiro compacto e divisão a favor
+     da prévia. Extensão declarada da Etapa 1: no empilhado, a linha do
+     formulário fica com o mínimo utilizável (ele rola por dentro e o foco
+     por teclado continua alcançando todos os campos) e a prévia fica com
+     o restante — é a área onde a página precisa caber inteira. --------- */
+  @media (max-width: 1024px) {
+    .editor-workspace-wrap > .editor-layout {
+      grid-template-rows: minmax(110px, 0.55fr) minmax(0, 1fr);
+    }
+
+    /* Cabeçalho da prévia compacto: com o painel estreito, título, linha
+       de formato, selo e zoom empilhavam em ~130 px e estrangulavam o
+       palco. A linha de formato e o selo são informativos duplicados (o
+       formato é escolhido no formulário) e somem só nesta faixa; título
+       e zoom ficam numa linha só. */
+    .editor-layout > .editor-panel-preview {
+      padding: 12px;
+    }
+
+    .editor-panel-preview > .editor-preview-heading {
+      margin-bottom: 6px;
+      padding-bottom: 6px;
+      flex-wrap: nowrap;
+    }
+
+    .editor-preview-heading h2 {
+      font-size: 13.5px;
+      white-space: nowrap;
+    }
+
+    .editor-preview-heading p,
+    .editor-preview-heading .sk-preview-meta {
+      display: none;
+    }
+
+    .sk-preview-zoom {
+      margin-left: auto;
+    }
+
+    .sk-preview-zoom .sk-canvas-tool-btn {
+      padding: 3px 7px !important;
+      font-size: 11px !important;
+    }
+
+    .editor-preview-stage > .editor-canvas-wrap {
+      padding: 10px;
+    }
+  }
+
+  /* --- Janela pequena (≤1024 px): gaveta encaixada, fora da arte ------ */
+  @media (max-width: 1024px) {
+    .editor-workspace-wrap > .editor-layout:has(> .editor-side-drawer.is-open) {
+      grid-template-columns: minmax(0, 1fr) min(260px, 38%);
+      grid-template-rows: minmax(110px, 0.55fr) minmax(0, 1fr);
+      padding-right: 52px;
+    }
+
+    /* Com a gaveta encaixada o painel da prévia estreita a ponto de o
+       grupo de zoom (Encaixar + −/%/+) transbordar para baixo da gaveta
+       e esconder o botão "+". Só neste estado, o botão Encaixar vira
+       ícone (o nome acessível e a dica de ferramenta continuam sendo
+       "Encaixar inteiro") e os respiros do grupo apertam — todos os
+       controles seguem alcançáveis numa linha só. */
+    .editor-workspace-wrap
+      > .editor-layout:has(> .editor-side-drawer.is-open)
+      .sk-preview-zoom {
+      gap: 4px;
+    }
+
+    .editor-workspace-wrap
+      > .editor-layout:has(> .editor-side-drawer.is-open)
+      .sk-preview-zoom
+      button[aria-pressed] {
+      /* !important para vencer o font-size fixo de .sk-canvas-tool-btn */
+      font-size: 0 !important;
+      padding: 3px 6px !important;
+    }
+
+    .editor-workspace-wrap
+      > .editor-layout:has(> .editor-side-drawer.is-open)
+      .sk-preview-zoom
+      button[aria-pressed]::after {
+      content: '⤢';
+      font-size: 13px;
+      line-height: 1;
+    }
+
+    /* Alternativa compacta com a gaveta encaixada: a coluna lateral de
+       ajustes sai do palco para a página ganhar a largura inteira da
+       coluna da prévia — os mesmos ajustes continuam a um clique, no
+       painel Texto da barra de ícones (Etapa 2), e a coluna volta quando
+       o painel fecha. */
+    .editor-workspace-wrap
+      > .editor-layout:has(> .editor-side-drawer.is-open)
+      .editor-preview-stage
+      > .sk-canvas-toolbar {
+      display: none;
+    }
+
+    .editor-workspace-wrap
+      > .editor-layout:has(> .editor-side-drawer.is-open)
+      > .editor-panel-form {
+      grid-column: 1;
+      grid-row: 1;
+    }
+
+    .editor-workspace-wrap
+      > .editor-layout:has(> .editor-side-drawer.is-open)
+      > .editor-panel-preview {
+      grid-column: 1;
+      grid-row: 2;
+    }
+
+    .editor-workspace-wrap
+      > .editor-layout:has(> .editor-side-drawer.is-open)
+      > .editor-side-drawer {
+      position: relative;
+      top: auto;
+      right: auto;
+      bottom: auto;
+      grid-column: 2;
+      grid-row: 1 / -1;
+      width: auto;
+      height: auto;
+      border: 1px solid #e2e8f0;
+      border-radius: 10px;
+      box-shadow: none;
+      animation: none;
+    }
+
+    [data-theme="dark"]
+      .editor-workspace-wrap
+      > .editor-layout:has(> .editor-side-drawer.is-open)
+      > .editor-side-drawer {
+      border-color: #1e2d45;
+    }
+  }
+}

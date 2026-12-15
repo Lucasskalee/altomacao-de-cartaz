@@ -34,6 +34,12 @@ export interface SaveHistoryPanelProps {
   onOpenQueueItem?: (entry: ProductQueueHistoryEntry) => Promise<void> | void;
   onAddQueueItemToConductor?: (entry: ProductQueueHistoryEntry) => void;
   initialTab?: 'queue' | 'versions';
+  /**
+   * 'overlay' (padrão): backdrop em tela cheia, comportamento histórico.
+   * 'embedded': sem backdrop — o painel vive dentro da gaveta lateral do
+   * editor (Etapa 2 da interface). Conteúdo e ações são os mesmos.
+   */
+  presentation?: 'overlay' | 'embedded';
 }
 
 const QUEUE_ACTION_LABELS: Record<ProductQueueHistoryEntry['action'], string> = {
@@ -100,6 +106,7 @@ export function SaveHistoryPanel({
   onOpenQueueItem,
   onAddQueueItemToConductor,
   initialTab,
+  presentation = 'overlay',
 }: SaveHistoryPanelProps) {
   const defaultTab: 'queue' | 'versions' =
     initialTab ?? (onOpenQueueItem ? 'queue' : 'versions');
@@ -179,17 +186,12 @@ export function SaveHistoryPanel({
     setConfirmClearQueue(false);
   };
 
-  return (
-    <div
-      className="sk-save-history-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="sk-save-history-title"
-      onMouseDown={e => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
-      <aside className="sk-save-history-drawer">
+  const drawerContent = (
+      <aside
+        className={`sk-save-history-drawer${
+          presentation === 'embedded' ? ' sk-save-history-embedded' : ''
+        }`}
+      >
         <header className="sk-save-history-head">
           <div className="sk-save-history-title-wrap">
             <div className="sk-save-history-heading-row">
@@ -700,6 +702,31 @@ export function SaveHistoryPanel({
           </>
         )}
       </aside>
+  );
+
+  if (presentation === 'embedded') {
+    return (
+      <div
+        className="sk-save-history-embedded-wrap"
+        role="dialog"
+        aria-labelledby="sk-save-history-title"
+      >
+        {drawerContent}
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className="sk-save-history-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="sk-save-history-title"
+      onMouseDown={e => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      {drawerContent}
     </div>
   );
 }
