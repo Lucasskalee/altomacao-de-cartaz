@@ -241,6 +241,49 @@ export type SkaleeFormatConversionRecord = {
   sourcePrintSettings?: SkaleeSourcePrintSettings;
 };
 
+/**
+ * Registro da preparação para o Expositor 2×2 pelo driver Epson
+ * (2026-12-15, proposta aprovada com as decisões D1–D8). Gravado SOMENTE
+ * nas cópias produzidas pela ação "Preparar cópia para Expositor 2×2
+ * (driver Epson)…": a procedência da cópia (canvas/PPI da fonte e do
+ * alvo, fator, retrato dos blocos de impressão pré-ajuste e o desfecho
+ * da preparação de impressão). É um derivado de SAÍDA — diferente do
+ * registro `conversion`, ele NÃO sustenta nenhuma "volta" guiada (D4:
+ * sem Restaurar na v1; o arquivo original intacto é a referência).
+ *
+ * Campo opcional de v2, como `conversion`: builds que não o conhecem o
+ * ignoram. Um registro malformado degrada isolado (o campo some) sem
+ * derrubar a restauração de geometria do bloco — mesma filosofia do
+ * registro de conversão.
+ */
+export type SkaleeExpositorDriverPrintPrep = {
+  /** 'written': 100%/Top 0/Left gravados; 'fallback': posição verbatim + checklist. */
+  status: 'written' | 'fallback';
+  positionWritten: boolean;
+  /** Largura da mídia validada (mm), quando lida do DEVMODE. */
+  mediaWidthMm?: number;
+  /** Left gravado (mm), quando a posição foi calculada. */
+  leftMm?: number;
+};
+
+export type SkaleeExpositorDriverRecord = {
+  kind: 'epson-2x2-driver-a3';
+  preparedAt: string;
+  sourceCanvas: { width: number; height: number };
+  sourcePpi: number;
+  targetCanvas: { width: number; height: number };
+  targetPpi: number;
+  /** DPI efetivo no expositor montado (o driver amplia ×2): targetPpi / 2. */
+  effectiveDriverPpi: number;
+  /** Fator uniforme aplicado (min(fx, fy)). */
+  factor: number;
+  offsetX: number;
+  offsetY: number;
+  /** Blocos de impressão PRÉ-ajuste (1062/1083), quando a fonte os tinha. */
+  sourcePrintSettings?: SkaleeSourcePrintSettings;
+  printPrep: SkaleeExpositorDriverPrintPrep;
+};
+
 export type SkaleePsdMetadata = {
   app: 'skalee-cartaz';
   version: number;
@@ -262,6 +305,12 @@ export type SkaleePsdMetadata = {
    * comuns nunca o gravam.
    */
   conversion?: SkaleeFormatConversionRecord;
+  /**
+   * Preparação para o Expositor 2×2 (driver Epson) que gerou este
+   * arquivo (v2, opcional) — só existe nas cópias da ação própria;
+   * exportações comuns e conversões nunca o gravam.
+   */
+  expositorDriver?: SkaleeExpositorDriverRecord;
 };
 
 export type SkaleeMetadataReadResult =
@@ -485,6 +534,28 @@ export function cloneSkaleeConversionRecord(
   };
 }
 
+/** Cópia profunda do registro do Expositor 2×2/driver (sem aliasing). */
+export function cloneSkaleeExpositorDriverRecord(
+  record: SkaleeExpositorDriverRecord
+): SkaleeExpositorDriverRecord {
+  return {
+    kind: record.kind,
+    preparedAt: record.preparedAt,
+    sourceCanvas: { ...record.sourceCanvas },
+    sourcePpi: record.sourcePpi,
+    targetCanvas: { ...record.targetCanvas },
+    targetPpi: record.targetPpi,
+    effectiveDriverPpi: record.effectiveDriverPpi,
+    factor: record.factor,
+    offsetX: record.offsetX,
+    offsetY: record.offsetY,
+    ...(record.sourcePrintSettings
+      ? { sourcePrintSettings: cloneSkaleeSourcePrintSettings(record.sourcePrintSettings) }
+      : {}),
+    printPrep: { ...record.printPrep },
+  };
+}
+
 /** Cópia profunda do retrato de impressão (valores JSON-seguros). */
 export function cloneSkaleeSourcePrintSettings(
   snapshot: SkaleeSourcePrintSettings
@@ -528,6 +599,11 @@ export function buildSkaleePsdMetadata(
      * a conversão; a build antiga apenas não oferece a volta guiada).
      */
     conversion?: SkaleeFormatConversionRecord | null;
+    /**
+     * Registro da preparação do Expositor 2×2/driver. Só é gravado na
+     * semântica v2+, como `conversion`: a cópia compatível v1 o omite.
+     */
+    expositorDriver?: SkaleeExpositorDriverRecord | null;
     /**
      * Versão do bloco a gravar (correção 2026-12-11, Ponto 3 — "Exportar
      * cópia compatível (v1)"). O padrão é a versão corrente
@@ -586,6 +662,10 @@ export function buildSkaleePsdMetadata(
     ...(input.conversion && metadataVersion >= 2
       ? { conversion: cloneSkaleeConversionRecord(input.conversion) }
       : {}),
+    // Idem para o registro do Expositor 2×2/driver: v2+ apenas.
+    ...(input.expositorDriver && metadataVersion >= 2
+      ? { expositorDriver: cloneSkaleeExpositorDriverRecord(input.expositorDriver) }
+      : {}),
   };
 }
 
@@ -602,12 +682,23 @@ export function attachSkaleeMetadataToPsd(
     expansion?: SkaleeExpansionRecord | null;
     /** Registro de conversão de formato (ver buildSkaleePsdMetadata). */
     conversion?: SkaleeFormatConversionRecord | null;
+    /** Registro do Expositor 2×2/driver (ver buildSkaleePsdMetadata). */
+    expositorDriver?: SkaleeExpositorDriverRecord | null;
     /** Ver buildSkaleePsdMetadata: grava o bloco como v1 compatível. */
     version?: 1 | 2;
   }
 ): SkaleePsdMetadata | null {
   const metadata = buildSkaleePsdMetadata(psd, input);
-  if (metadata.parts.length === 0 && !(metadata.virtualParts && metadata.virtualParts.length > 0)) {
+  if (
+    metadata.parts.length === 0 &&
+    !(metadata.virtualParts && metadata.virtualParts.length > 0) &&
+    // Expositor 2×2/driver (2026-12-15): a cópia preparada precisa da
+    // procedência MESMO sem partes mapeadas (um cartaz só de fundo
+    // raster, por exemplo) — sem o registro, ela não se reconhece como
+    // preparada e a reexecução não detecta o no-op. Os demais chamadores
+    // não passam o campo e seguem com a guarda de sempre.
+    !metadata.expositorDriver
+  ) {
     return null;
   }
   psd.imageResources = psd.imageResources ?? {};
@@ -714,7 +805,66 @@ export function parseSkaleeMetadataJson(raw: unknown): SkaleeMetadataReadResult 
     // impressão na volta — o registro (e a volta de geometria) segue.
     delete meta.conversion.sourcePrintSettings;
   }
+  if (meta.expositorDriver !== undefined && !isValidExpositorDriverRecord(meta.expositorDriver)) {
+    // Degradação isolada, como no registro de conversão: um registro do
+    // Expositor/driver malformado custa apenas a procedência da cópia —
+    // nunca a restauração de geometria do bloco inteiro.
+    delete meta.expositorDriver;
+  }
+  if (
+    meta.expositorDriver &&
+    meta.expositorDriver.sourcePrintSettings !== undefined &&
+    !isValidSourcePrintSettings(meta.expositorDriver.sourcePrintSettings)
+  ) {
+    delete meta.expositorDriver.sourcePrintSettings;
+  }
   return { status: 'ok', metadata: meta as SkaleePsdMetadata };
+}
+
+function isValidExpositorDriverRecord(
+  value: unknown
+): value is SkaleeExpositorDriverRecord {
+  if (!value || typeof value !== 'object') return false;
+  const record = value as Partial<SkaleeExpositorDriverRecord>;
+  const isCanvas = (canvas: unknown): canvas is { width: number; height: number } =>
+    Boolean(canvas) &&
+    typeof canvas === 'object' &&
+    typeof (canvas as { width?: unknown }).width === 'number' &&
+    Number.isFinite((canvas as { width: number }).width) &&
+    (canvas as { width: number }).width > 0 &&
+    typeof (canvas as { height?: unknown }).height === 'number' &&
+    Number.isFinite((canvas as { height: number }).height) &&
+    (canvas as { height: number }).height > 0;
+  const isPositive = (v: unknown): v is number =>
+    typeof v === 'number' && Number.isFinite(v) && v > 0;
+  const isFinite = (v: unknown): v is number =>
+    typeof v === 'number' && Number.isFinite(v);
+  if (
+    record.kind !== 'epson-2x2-driver-a3' ||
+    typeof record.preparedAt !== 'string' ||
+    !isCanvas(record.sourceCanvas) ||
+    !isCanvas(record.targetCanvas) ||
+    !isPositive(record.sourcePpi) ||
+    !isPositive(record.targetPpi) ||
+    !isPositive(record.effectiveDriverPpi) ||
+    !isPositive(record.factor) ||
+    !isFinite(record.offsetX) ||
+    !isFinite(record.offsetY)
+  ) {
+    return false;
+  }
+  const prep = record.printPrep as Partial<SkaleeExpositorDriverPrintPrep> | undefined;
+  if (
+    !prep ||
+    typeof prep !== 'object' ||
+    (prep.status !== 'written' && prep.status !== 'fallback') ||
+    typeof prep.positionWritten !== 'boolean'
+  ) {
+    return false;
+  }
+  if (prep.mediaWidthMm !== undefined && !isPositive(prep.mediaWidthMm)) return false;
+  if (prep.leftMm !== undefined && !isFinite(prep.leftMm)) return false;
+  return true;
 }
 
 function isValidSourcePrintSettings(value: unknown): value is SkaleeSourcePrintSettings {

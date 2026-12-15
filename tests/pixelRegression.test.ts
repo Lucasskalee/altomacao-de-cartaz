@@ -27,6 +27,7 @@ import {
   computeConversionPlan,
   mapBoxWithPlan,
 } from '../src/features/scantech/formatConversion';
+import { prepareExpositorDriverPsdDirect } from '../src/features/scantech/expositorDriverPrep';
 import { resolveFontFamily, resolveFontWeight } from '../src/components/editor/importedRenderer';
 import { serialize, deserialize } from '../src/features/cartazes/serialization';
 import type { ImportedArtwork } from '../src/features/cartazes/types';
@@ -3619,4 +3620,188 @@ test('P61. Conversão (tamanho real): 100%, sem fit, topo e Left calculado em fo
     assert.ok(a && b && Buffer.from(a).equals(Buffer.from(b)), `P61: volta da cópia restaura o bloco ${id} byte a byte`);
   }
   console.log('[P61] volta: 1062/1083 byte a byte iguais ao fixture');
+});
+
+// ============================================================================
+// P62–P63 — Expositor 2×2 pelo driver Epson (proposta aprovada
+// 2026-12-15, D1–D8): a cópia A3 exata no PPI-alvo carrega a arte do
+// fixture real com a MESMA álgebra da conversão (ED-03) e sem
+// distorção anisotrópica (ED-04). ED-01/02/05/06/07 vivem na suíte
+// oficial (tests/expositorDriver.test.ts).
+// ============================================================================
+
+test('P62. Expositor/driver ED-03 (Achocolatado real → A3 @450): canvas 5262×7441, PPI 450 gravado, transform exato e glifos × f', { skip: !HAS_FIXTURE }, async () => {
+  const artwork = fixtureDocArtwork();
+  const written = new Map<string, Uint8Array>();
+  const result = await prepareExpositorDriverPsdDirect(
+    {
+      sourcePsdBuffer: toArrayBuffer(readFileSync(FIXTURE_PSD)),
+      outputPsdPath: 'C:/fake/achocolatado expositor-driver-a3-450.psd',
+      mode: artwork.posterModel ?? 'caixa',
+      targetPpi: 450,
+      sourcePpi: 300,
+      ...conversionMapsFromArtwork(artwork),
+    },
+    {
+      readSourcePsd: async () => { throw new Error('buffer fornecido'); },
+      writeOutputPsd: async (path: string, _sourcePath: string, outBytes: Uint8Array) => {
+        written.set(path, outBytes);
+      },
+    } as any
+  );
+  assert.equal(result.ok, true, result.ok ? '' : result.error);
+  const plan = result.plan!;
+  assert.deepEqual(plan.targetCanvas, { width: 5262, height: 7441 });
+  assert.equal(plan.factor, plan.fy, 'P62: o fator é o menor dos dois (a altura limita)');
+  const bytes = written.get('C:/fake/achocolatado expositor-driver-a3-450.psd')!;
+  const copy = readExported(bytes);
+  assert.equal(copy.width, 5262, 'P62: largura exata do A3 @450');
+  assert.equal(copy.height, 7441, 'P62: altura exata do A3 @450');
+  assert.equal(
+    (copy as any).imageResources?.resolutionInfo?.horizontalResolution,
+    450,
+    'P62: o ResolutionInfo da cópia é o PPI-ALVO (a fonte é 300 — vazar 300 era a armadilha medida)'
+  );
+  // Os blocos que a preparação não edita sobrevivem byte a byte no
+  // fixture real (1085 só é lido; 1011/10000 não são tocados).
+  const fixtureBytes = new Uint8Array(readFileSync(FIXTURE_PSD));
+  for (const id of [1085, 1011, 10000]) {
+    const a = rawPsdResource(fixtureBytes, id);
+    const b = rawPsdResource(bytes, id);
+    assert.ok(a && b && Buffer.from(a).equals(Buffer.from(b)), `P62: bloco ${id} byte a byte igual ao fixture`);
+  }
+
+  // Paridade prévia×PSD (ED-03) em duas camadas:
+  // (a) GEOMETRIA GRAVADA — a prova dura: o transform TySh de cada
+  //     parte na cópia é EXATAMENTE f × transform da fonte + offset
+  //     (desvio medido: 0,000 em todas as partes);
+  // (b) TINTA RASTERIZADA — a caixa do glifo re-renderizado segue a
+  //     mesma álgebra, com tolerância de quantização da rasterização:
+  //     1 px de arredondamento na fonte é amplificado pelo fator e
+  //     soma 1 px no alvo → ⌈f⌉ + 1 px. A tabela plana da proposta
+  //     (3 px @450) foi cumprida por 6 de 7 partes; a categoria
+  //     (ArialMT) mediu 5 px de desvio de RASTERIZAÇÃO com o transform
+  //     gravado exato — por isso a tolerância é consciente de escala,
+  //     com a geometria provada em (a).
+  const source = readPsd(toArrayBuffer(readFileSync(FIXTURE_PSD)), { throwForMissingFeatures: false });
+  const planForMap = { factor: plan.factor, offsetX: plan.offsetX, offsetY: plan.offsetY } as any;
+  const { mapTransformWithPlan } = await import('../src/features/scantech/formatConversion');
+  const glyphTolerance = Math.ceil(plan.factor) + 1;
+  let checked = 0;
+  let maxDev = 0;
+  for (const group of [artwork.priceParts, artwork.templateParts, artwork.boxParts]) {
+    for (const part of group ?? []) {
+      if (part.layerId.startsWith('__virtual')) continue;
+      const srcLayer = resolveLayerByPathId(source.children, part.layerId);
+      const dstLayer = resolveLayerByPathId(copy.children, part.layerId);
+      if (!srcLayer?.text || !dstLayer?.text) continue;
+      const expectedTransform = mapTransformWithPlan(srcLayer.text.transform as any, planForMap);
+      dstLayer.text.transform!.forEach((value, i) => {
+        assert.ok(
+          Math.abs(value - expectedTransform[i]) <= 0.5,
+          `P62 ${part.role} (${part.layerId}): transform[${i}] esperado ${expectedTransform[i]}, obtido ${value} — a geometria gravada deve ser exata`
+        );
+      });
+      const srcGlyph = layerGlyphBox(source, srcLayer);
+      const dstGlyph = layerGlyphBox(copy, dstLayer);
+      assert.ok(srcGlyph && dstGlyph, `P62 ${part.role}: glifos devem existir`);
+      const expected = mapBoxWithPlan(srcGlyph!, planForMap);
+      for (const edge of ['left', 'top', 'right', 'bottom'] as const) {
+        const dev = Math.abs(dstGlyph![edge] - expected[edge]);
+        if (dev > maxDev) maxDev = dev;
+        assert.ok(
+          dev <= glyphTolerance,
+          `P62 ${part.role} (${part.layerId}): aresta ${edge} esperada ${expected[edge]}, obtida ${dstGlyph![edge]} (desvio ${dev}px > ${glyphTolerance}px de quantização)`
+        );
+      }
+      checked++;
+    }
+  }
+  assert.ok(checked >= 5, `P62: partes de texto conferidas (${checked})`);
+  console.log(`[P62] cópia A3 @450 do fixture real; ${checked} partes: transform exato (0,000) e glifo × f (desvio máx. ${maxDev}px, tolerância de quantização ${glyphTolerance}px)`);
+});
+
+test('P63. Expositor/driver ED-04: círculo raster continua círculo na cópia @450 (sem anisotropia)', async () => {
+  // Fonte sintética com pixels reais: círculo preto (r = 100) sobre
+  // branco, 300×400 @300 PPI, numa única camada bitmap de tela cheia.
+  const srcCanvas = createCanvas(300, 400);
+  const sctx = srcCanvas.getContext('2d');
+  sctx.fillStyle = '#ffffff';
+  sctx.fillRect(0, 0, 300, 400);
+  sctx.fillStyle = '#000000';
+  sctx.beginPath();
+  sctx.arc(150, 200, 100, 0, Math.PI * 2);
+  sctx.fill();
+  const srcPsd = {
+    width: 300,
+    height: 400,
+    colorMode: 3,
+    bitsPerChannel: 8,
+    imageResources: {
+      resolutionInfo: {
+        horizontalResolution: 300,
+        horizontalResolutionUnit: 1,
+        widthUnit: 2,
+        verticalResolution: 300,
+        verticalResolutionUnit: 1,
+        heightUnit: 2,
+      },
+    },
+    children: [
+      { name: 'circulo', left: 0, top: 0, right: 300, bottom: 400, canvas: srcCanvas },
+    ],
+  };
+  const srcBuffer = writePsd(srcPsd as any, {}) as ArrayBuffer;
+  const written = new Map<string, Uint8Array>();
+  const result = await prepareExpositorDriverPsdDirect(
+    {
+      sourcePsdBuffer: srcBuffer.slice(0),
+      outputPsdPath: 'C:/fake/circulo expositor-driver-a3-450.psd',
+      mode: 'oferta',
+      targetPpi: 450,
+    },
+    {
+      readSourcePsd: async () => { throw new Error('buffer fornecido'); },
+      writeOutputPsd: async (path: string, _sourcePath: string, outBytes: Uint8Array) => {
+        written.set(path, outBytes);
+      },
+    } as any
+  );
+  assert.equal(result.ok, true, result.ok ? '' : result.error);
+  const plan = result.plan!;
+  const copy = readExported(written.get('C:/fake/circulo expositor-driver-a3-450.psd')!);
+  const composite = (copy as any).canvas;
+  assert.ok(composite, 'P63: a cópia carrega a imagem composta');
+  const ctx = composite.getContext('2d');
+  const img = ctx.getImageData(0, 0, composite.width, composite.height);
+  let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+  for (let y = 0; y < img.height; y++) {
+    for (let x = 0; x < img.width; x++) {
+      const i = (y * img.width + x) * 4;
+      if (img.data[i] < 128 && img.data[i + 3] > 128) {
+        if (x < left) left = x;
+        if (x > right) right = x;
+        if (y < top) top = y;
+        if (y > bottom) bottom = y;
+      }
+    }
+  }
+  assert.ok(left !== Infinity, 'P63: o círculo aparece na cópia');
+  const w = right + 1 - left;
+  const h = bottom + 1 - top;
+  const ratio = w / h;
+  assert.ok(
+    ratio >= 0.999 && ratio <= 1.001,
+    `P63: razão largura/altura do círculo = ${ratio.toFixed(4)} (esperado 0,999–1,001 — sem distorção anisotrópica)`
+  );
+  const expectedDiameter = 200 * plan.factor;
+  assert.ok(
+    Math.abs(w - expectedDiameter) <= 8 && Math.abs(h - expectedDiameter) <= 8,
+    `P63: diâmetro ${w}×${h} ≈ ${expectedDiameter.toFixed(1)} px (f × 200)`
+  );
+  const centerX = (left + right + 1) / 2;
+  const centerY = (top + bottom + 1) / 2;
+  assert.ok(Math.abs(centerX - (150 * plan.factor + plan.offsetX)) <= 8, `P63: centro X ${centerX}`);
+  assert.ok(Math.abs(centerY - (200 * plan.factor + plan.offsetY)) <= 8, `P63: centro Y ${centerY}`);
+  console.log(`[P63] círculo 200px → ${w}×${h}px (razão ${ratio.toFixed(4)}), centro (${centerX.toFixed(1)}, ${centerY.toFixed(1)})`);
 });

@@ -5,7 +5,7 @@ import { SaveHistoryPanel } from './components/editor/SaveHistoryPanel';
 import { SurgicalLayerEditor } from './components/editor/SurgicalLayerEditor';
 import { exportPng } from './components/editor/exportPng';
 import { Library } from './components/library/Library';
-import { useCartaz } from './hooks/useCartaz';
+import { useCartaz, buildExpositorDriverPsdFileName } from './hooks/useCartaz';
 import { listFiles, removeLibraryEntry, upsertLibraryEntry } from './features/cartazes/storage';
 import { STANDARD_LIBRARY_FOLDERS } from './features/cartazes/folders';
 import type { Cartaz, Library as LibraryData } from './features/cartazes/types';
@@ -79,6 +79,14 @@ import { priceToCents } from './features/cartazes/validation';
 import { isTauri } from '@tauri-apps/api/core';
 import { exportDerivedPsdDirect, extractLayerAdjustmentsFromArtwork, extractArtworkPartBounds, extractArtworkPartTransforms, extractArtworkOriginalTexts } from './features/scantech/directExport';
 import { computeConversionPlan } from './features/scantech/formatConversion';
+import {
+  computeExpositorDriverPlan,
+  expositorDriverMarginsMm,
+  EXPOSITOR_DRIVER_CHECKLIST,
+  EXPOSITOR_DRIVER_DEFAULT_PPI,
+  EXPOSITOR_DRIVER_MARGIN_CONFIRM_MM,
+  EXPOSITOR_DRIVER_PPI_OPTIONS,
+} from './features/scantech/expositorDriverPrep';
 import { MontagemPreview } from './components/montagem/MontagemPreview';
 import {
   exportMontagemPsd,
@@ -92,7 +100,12 @@ import {
 import type { MountingState, PrintableArea } from './features/montagem/types';
 import { fetchTemplateBuffer, isQuickEditNoAutoSaveModel } from './features/psd/templateService';
 import { chooseSave } from './features/cartazes/storage';
-import { openInPhotoshop } from './features/psd/service';
+import { openInPhotoshop, selectPsd } from './features/psd/service';
+import {
+  buildSourceRelinkDialogRequest,
+  classifySourceReadFailure,
+  sourceRelinkAbortedMessage,
+} from './features/psd/sourceRelink';
 import { ConfirmModal, type ConfirmDialogRequest } from './components/common/ConfirmModal';
 import { PsdConflictModal } from './components/common/PsdConflictModal';
 import {
@@ -412,6 +425,28 @@ export default function App() {
   const [showConvertModal, setShowConvertModal] = useState(false);
   const [convertPaper, setConvertPaper] = useState<PaperSize>('A5');
   const [convertOrientation, setConvertOrientation] = useState<Orientation>('portrait');
+  // Preparação do Expositor 2×2 (driver Epson) — 2026-12-15, D1–D8:
+  // modal próprio com o PPI-alvo (padrão 450), as confirmações extras
+  // (margens > 5 mm — D5; custo do 600 PPI) e o painel de sucesso com o
+  // desfecho da preparação de impressão e o checklist do driver.
+  const [showExpositorModal, setShowExpositorModal] = useState(false);
+  const [expositorPpi, setExpositorPpi] = useState<number>(EXPOSITOR_DRIVER_DEFAULT_PPI);
+  const [expositorConfirmMargins, setExpositorConfirmMargins] = useState(false);
+  const [expositorConfirmCost, setExpositorConfirmCost] = useState(false);
+  const [expositorResult, setExpositorResult] = useState<{
+    outputPath: string;
+    canvasLabel: string;
+    targetPpi: number;
+    effectiveDriverPpi: number;
+    printNote: string;
+    showChecklist: boolean;
+  } | null>(null);
+  const openExpositorModal = () => {
+    setExpositorResult(null);
+    setExpositorConfirmMargins(false);
+    setExpositorConfirmCost(false);
+    setShowExpositorModal(true);
+  };
   // Piloto de montagem em folha A4 (2026-12-12): apenas abre/fecha a
   // prévia do módulo isolado features/montagem — nenhum fluxo existente
   // (impressão, Condutor, conversão, salvamento) participa dele.
@@ -1407,7 +1442,11 @@ export default function App() {
   };
   const open = async (path?: string) => {
     asyncSaverRef.current?.reset();
-    if (await editor.open(path)) { setSection('editor'); setMessage('Cartaz aberto.'); }
+    const result = await editor.open(path);
+    if (result) {
+      setSection('editor');
+      setMessage(result.sourceRepairNote ? `Cartaz aberto. ${result.sourceRepairNote}` : 'Cartaz aberto.');
+    }
   };
   const openOfferPoster = async (path: string, scheduledPriceCents?: number, preloadedDoc?: Cartaz | null) => {
     asyncSaverRef.current?.reset();
@@ -1417,12 +1456,13 @@ export default function App() {
       editor.change('price', formatCentsBr(scheduledPriceCents));
     }
     setSection('editor');
+    const repairNote = result.sourceRepairNote ? ` ${result.sourceRepairNote}` : '';
     if (result.preparationError) {
-      setError(`Cartaz aberto, mas não foi possível preparar os textos automaticamente: ${result.preparationError} Use "Preparar textos do PSD para edição" para revisar ou selecionar o PSD original.`);
+      setError(`Cartaz aberto, mas não foi possível preparar os textos automaticamente: ${result.preparationError} Use "Preparar textos do PSD para edição" para revisar ou selecionar o PSD original.${repairNote}`);
     } else if (result.prepared) {
-      setMessage('Textos preparados automaticamente. Confira os campos e a prévia; use Salvar Como para preservar o original.');
+      setMessage(`Textos preparados automaticamente. Confira os campos e a prévia; use Salvar Como para preservar o original.${repairNote}`);
     } else {
-      setMessage('Cartaz aberto.');
+      setMessage(`Cartaz aberto.${repairNote}`);
     }
   };
 
@@ -2106,6 +2146,48 @@ export default function App() {
     }
   };
 
+  // Preparação do Expositor 2×2 pelo driver Epson (2026-12-15, D1–D8):
+  // gera a cópia A3 exata no PPI escolhido, com as edições atuais, e
+  // MANTÉM o documento original aberto (exportação terminal). O sucesso
+  // fica no próprio modal, com o desfecho da impressão gravada e o
+  // checklist do que continua sendo conferência no CS6/driver.
+  const handlePrepareExpositorDriver = async () => {
+    const res = await editor.prepareExpositorDriverCopy(expositorPpi);
+    if (res.status === 'noop') {
+      setShowExpositorModal(false);
+      setMessage('A arte já é uma cópia preparada para o Expositor 2×2 neste PPI; nenhum arquivo foi gerado.');
+      return;
+    }
+    if (res.status === 'cancelled') {
+      setShowExpositorModal(false);
+      setMessage('Preparação do Expositor cancelada: a cópia existente foi preservada.');
+      return;
+    }
+    const pp = res.printPrep;
+    let printNote: string;
+    let showChecklist = false;
+    if (pp && pp.positionWritten) {
+      printNote = `Impressão gravada em tamanho real: escala 100%, sem ajuste à mídia, Topo = 0 e Esquerda ≈ ${((pp.leftMm ?? 0) / 10).toFixed(2).replace('.', ',')} cm na folha A3 gravada.`;
+    } else {
+      showChecklist = true;
+      printNote = pp?.manualSteps
+        ? pp.manualSteps
+        : 'A posição de impressão não foi gravada (a folha gravada no arquivo não é A3 vertical ou os blocos estão ausentes) — confira no CS6 pelo checklist.';
+    }
+    const warningsNote = pp && pp.warnings.length > 0 ? ` Atenção: ${pp.warnings.join(' ')}` : '';
+    setExpositorResult({
+      outputPath: res.outputPath,
+      canvasLabel: `${res.plan.targetCanvas.width}×${res.plan.targetCanvas.height}px`,
+      targetPpi: res.plan.targetPpi,
+      effectiveDriverPpi: res.plan.effectiveDriverPpi,
+      printNote: `${printNote}${warningsNote}`,
+      showChecklist,
+    });
+    setMessage(
+      `Cópia do Expositor 2×2 gerada: ${res.outputPath} — A3 exato ${res.plan.targetCanvas.width}×${res.plan.targetCanvas.height}px a ${res.plan.targetPpi} PPI (${res.plan.effectiveDriverPpi} DPI efetivos no expositor montado). O documento original continua aberto e não foi alterado.`
+    );
+  };
+
   // Piloto "A6 no topo da folha A4" (2026-12-12, plano aprovado):
   // exporta a montagem do módulo isolado features/montagem como um PSD
   // A4 NOVO (<nome>-montagem-a4.psd), via diálogo de salvar. O PSD
@@ -2159,12 +2241,36 @@ export default function App() {
         );
       }
     }
-    const res = await exportMontagemPsd({
+    let res = await exportMontagemPsd({
       sourcePsdPath: sourcePath,
       outputPsdPath: chosenPath,
       state: montageState,
       printableArea: area,
     });
+    if (!res.ok && classifySourceReadFailure(res.error)) {
+      // Recuperação de leitura (correção 2026-12-14): a fonte registrada
+      // não pôde ser lida (movida/renomeada ou sem autorização). Informa
+      // o caminho, oferece a localização pelo diálogo nativo, reconecta o
+      // documento e repete a exportação UMA vez. Cancelar aborta sem
+      // gravar nada.
+      const aborted: MontagemExportResult = {
+        ok: false,
+        error: sourceRelinkAbortedMessage('Exportação da montagem'),
+        outputPsdPath: chosenPath,
+        printableAreaValidated: area.validated,
+      };
+      const confirmed = await confirmAction(buildSourceRelinkDialogRequest(sourcePath));
+      if (!confirmed) return aborted;
+      const picked = await selectPsd();
+      if (!picked) return aborted;
+      editor.relinkSourcePath(picked.path, picked.name);
+      res = await exportMontagemPsd({
+        sourcePsdPath: picked.path,
+        outputPsdPath: chosenPath,
+        state: montageState,
+        printableArea: area,
+      });
+    }
     if (res.ok) {
       if (!isTauri() && res.bytes) {
         const blob = new Blob([res.bytes], { type: 'image/vnd.adobe.photoshop' });
@@ -2419,6 +2525,23 @@ export default function App() {
                   <div>
                     <div>Converter formato do PSD…</div>
                     <div className="sk-format-option-sub">Gera uma cópia com a arte reescalada para o novo tamanho</div>
+                  </div>
+                </button>
+              )}
+
+              {imported && (
+                <button
+                  type="button"
+                  className="sk-format-option"
+                  onClick={() => {
+                    setShowFormatMenu(false);
+                    openExpositorModal();
+                  }}
+                  title="Gera uma cópia A3 exata (297 × 420 mm) em alta resolução para abrir no Photoshop e imprimir na Epson com o modo 2x2 Pôster do driver, que monta o expositor de 594 × 840 mm."
+                >
+                  <div>
+                    <div>Preparar cópia para Expositor 2×2 (driver Epson)…</div>
+                    <div className="sk-format-option-sub">Cópia A3 exata a 300/450/600 PPI para o 2x2 Pôster do driver</div>
                   </div>
                 </button>
               )}
@@ -3499,6 +3622,18 @@ export default function App() {
                   onClick={() => setShowConvertModal(true)}
                 >
                   Converter formato…
+                </button>
+              )}
+
+              {imported && (
+                <button
+                  type="button"
+                  className="editor-btn subtle sk-mt-10"
+                  disabled={Boolean(priceWarning)}
+                  title="Gera uma CÓPIA em A3 exato (297 × 420 mm) no PPI escolhido (300/450/600), com as edições atuais, pronta para abrir no Photoshop CS6 e imprimir na Epson pelo modo 2x2 Pôster do driver (expositor de 594 × 840 mm). O documento atual continua aberto e o PSD original nunca é alterado."
+                  onClick={openExpositorModal}
+                >
+                  Preparar cópia para Expositor 2×2 (driver Epson)…
                 </button>
               )}
 
@@ -4804,6 +4939,191 @@ export default function App() {
                   Cancelar
                 </button>
               </div>
+            )}
+          </div>
+        </div>
+      );
+    })()}
+
+    {showExpositorModal && imported && poster.artwork && (() => {
+      const art = poster.artwork;
+      const plan = computeExpositorDriverPlan(art.canvas, art.canvas.resolutionPpi, expositorPpi);
+      const margins = expositorDriverMarginsMm(plan);
+      const needsMarginConfirm =
+        Math.max(margins.horizontalMm, margins.verticalMm) > EXPOSITOR_DRIVER_MARGIN_CONFIRM_MM;
+      const needsCostConfirm = expositorPpi === 600;
+      const canGenerate =
+        (!needsMarginConfirm || expositorConfirmMargins) &&
+        (!needsCostConfirm || expositorConfirmCost);
+      const pxToMmAt = (px: number, ppi: number) => (px / Math.max(1, ppi)) * 25.4;
+      const fmt = (value: number) => value.toFixed(2).replace('.', ',');
+      const copyName = buildExpositorDriverPsdFileName(art.source.fileName, expositorPpi);
+      return (
+        <div
+          className="modal-backdrop"
+          onMouseDown={e => {
+            if (e.target === e.currentTarget) setShowExpositorModal(false);
+          }}
+        >
+          <div className="panel modal sk-lib-modal" role="dialog" aria-modal="true" aria-label="Preparar PSD para o Expositor 2×2 — driver Epson">
+            <h2>Preparar PSD para o Expositor 2×2 — driver Epson</h2>
+            {expositorResult ? (
+              <>
+                <p>
+                  Cópia gerada: <strong>{expositorResult.outputPath}</strong>
+                </p>
+                <div className="sk-mt-10" style={{ lineHeight: 1.7 }}>
+                  <div>
+                    Canvas: <strong className="sk-tabular">{expositorResult.canvasLabel}</strong> — A3 exato
+                    (29,7 × 42,0 cm) a <strong className="sk-tabular">{expositorResult.targetPpi} PPI</strong>,
+                    ou seja, <strong className="sk-tabular">{expositorResult.effectiveDriverPpi} DPI efetivos</strong>{' '}
+                    no expositor montado pelo driver.
+                  </div>
+                  <div>{expositorResult.printNote}</div>
+                  <div>
+                    O documento atual continua aberto e editável; para qualquer nova edição,
+                    gere a cópia de novo a partir dele.
+                  </div>
+                </div>
+                {expositorResult.showChecklist && (
+                  <div className="sk-mt-10" style={{ lineHeight: 1.7 }}>
+                    <strong>Checklist no CS6/driver (o app não grava o modo 2x2):</strong>
+                    <ul style={{ margin: '6px 0 0 18px', padding: 0 }}>
+                      {EXPOSITOR_DRIVER_CHECKLIST.map(item => (
+                        <li key={item}>{item}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                <div className="sk-two-col-grid sk-mt-10">
+                  {isTauri() && (
+                    <button
+                      type="button"
+                      className="editor-btn primary"
+                      onClick={() =>
+                        run(async () => {
+                          try {
+                            await openInPhotoshop(expositorResult.outputPath);
+                            setMessage(`Cópia do Expositor aberta no Photoshop: ${expositorResult.outputPath}`);
+                          } catch {
+                            setMessage(`Não foi possível abrir o Photoshop automaticamente. Abra o arquivo manualmente: ${expositorResult.outputPath}`);
+                          }
+                        })
+                      }
+                    >
+                      Abrir no Photoshop
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="editor-btn secondary"
+                    onClick={() => setShowExpositorModal(false)}
+                  >
+                    Fechar
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <p>
+                  Gera um PSD novo, de <strong>uma única página A3</strong>, para abrir no Photoshop CS6
+                  e imprimir na EPSON L14150 com o modo <strong>“2x2 Pôster”</strong> do driver. O app
+                  não divide o cartaz em quatro folhas nesta ação; o fatiamento continua sendo feito
+                  pelo driver. <strong>O arquivo original não é alterado</strong> e o documento atual
+                  continua aberto — a cópia já sai com as edições atuais aplicadas.
+                </p>
+
+                <div className="sk-mt-10" style={{ fontWeight: 600 }}>Resolução da cópia (PPI)</div>
+                <div className="sk-two-col-grid sk-mt-10" style={{ gridTemplateColumns: '1fr 1fr 1fr' }}>
+                  {EXPOSITOR_DRIVER_PPI_OPTIONS.map(ppiOption => (
+                    <button
+                      key={ppiOption}
+                      type="button"
+                      className={`editor-btn ${expositorPpi === ppiOption ? 'primary' : 'secondary'}`}
+                      onClick={() => {
+                        setExpositorPpi(ppiOption);
+                        setExpositorConfirmCost(false);
+                      }}
+                    >
+                      {ppiOption} PPI ({ppiOption / 2} DPI no expositor)
+                    </button>
+                  ))}
+                </div>
+
+                <div className="sk-mt-10" style={{ lineHeight: 1.7 }}>
+                  <div>
+                    Fonte: <strong className="sk-tabular">{art.canvas.width} × {art.canvas.height} px</strong>
+                    {' '}({fmt(pxToMmAt(art.canvas.width, art.canvas.resolutionPpi))} × {fmt(pxToMmAt(art.canvas.height, art.canvas.resolutionPpi))} mm
+                    a {art.canvas.resolutionPpi} PPI)
+                  </div>
+                  <div>
+                    Alvo: <strong className="sk-tabular">{plan.targetCanvas.width} × {plan.targetCanvas.height} px</strong>
+                    {' '}(297 × 420 mm a {plan.targetPpi} PPI) · Fator uniforme:{' '}
+                    <strong className="sk-tabular">{plan.factor.toFixed(4)}</strong>
+                  </div>
+                  <div>
+                    Arte resultante: <strong className="sk-tabular">{plan.scaledWidth} × {plan.scaledHeight} px</strong>
+                    {' '}({fmt(pxToMmAt(plan.scaledWidth, plan.targetPpi))} × {fmt(pxToMmAt(plan.scaledHeight, plan.targetPpi))} mm)
+                    {' · '}Margens brancas: <strong className="sk-tabular">{fmt(margins.horizontalMm)} mm</strong> de cada lado
+                    {' · '}<strong className="sk-tabular">{fmt(margins.verticalMm)} mm</strong> em cima/embaixo — sem corte e sem distorção
+                  </div>
+                  <div>
+                    Arquivo gerado: <strong>{copyName}</strong>
+                  </div>
+                  <div>
+                    Textos e preços são redesenhados na resolução nova (nitidez real); fotos e fundos
+                    raster são apenas reamostrados, sem detalhe novo. A preparação de impressão
+                    (100%, sem ajuste à mídia) é gravada somente quando a folha gravada no arquivo é
+                    A3 vertical; senão, o resultado traz o checklist manual.
+                  </div>
+                </div>
+
+                {needsMarginConfirm && (
+                  <label className="sk-mt-10" style={{ display: 'flex', gap: 8, alignItems: 'flex-start', lineHeight: 1.5 }}>
+                    <input
+                      type="checkbox"
+                      checked={expositorConfirmMargins}
+                      onChange={e => setExpositorConfirmMargins(e.target.checked)}
+                    />
+                    <span>
+                      Entendo que esta arte não preenche o A3: as margens brancas passam de{' '}
+                      {EXPOSITOR_DRIVER_MARGIN_CONFIRM_MM} mm e serão mantidas centradas (nada será
+                      cortado, esticado ou preenchido).
+                    </span>
+                  </label>
+                )}
+                {needsCostConfirm && (
+                  <label className="sk-mt-10" style={{ display: 'flex', gap: 8, alignItems: 'flex-start', lineHeight: 1.5 }}>
+                    <input
+                      type="checkbox"
+                      checked={expositorConfirmCost}
+                      onChange={e => setExpositorConfirmCost(e.target.checked)}
+                    />
+                    <span>
+                      Entendo que 600 PPI gera um arquivo bem maior e mais demorado (artes com foto
+                      podem passar de 100 MB) — é a opção de máxima resolução.
+                    </span>
+                  </label>
+                )}
+
+                <div className="sk-two-col-grid sk-mt-10">
+                  <button
+                    type="button"
+                    className="editor-btn primary"
+                    disabled={!canGenerate}
+                    onClick={() => run(handlePrepareExpositorDriver)}
+                  >
+                    Gerar cópia do Expositor
+                  </button>
+                  <button
+                    type="button"
+                    className="editor-btn secondary"
+                    onClick={() => setShowExpositorModal(false)}
+                  >
+                    Cancelar
+                  </button>
+                </div>
+              </>
             )}
           </div>
         </div>

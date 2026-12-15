@@ -765,7 +765,26 @@ function buildRealSizeManualSteps(
  */
 export function applyRealSizePrintSettings(
   psd: Psd,
-  input: { imageWidthMm: number; ppi: number }
+  input: {
+    imageWidthMm: number;
+    ppi: number;
+    /**
+     * Exigência de mídia (aditivo, 2026-12-15 — preparação do Expositor
+     * 2×2/driver): quando presente, a posição calculada só é gravada se
+     * a mídia lida do DEVMODE for a folha exigida (retrato, tolerância
+     * de 1 mm); fora dela, o resultado é o fallback atual (posição
+     * verbatim + checklist), com o motivo nomeando a folha esperada.
+     * Ausente (conversão comum e montagem), o comportamento é o de sempre.
+     */
+    requireMedia?: { widthMm: number; heightMm: number; label: string };
+    /**
+     * Sincronizar `printStyle.resolution` com o PPI do arquivo ao gravar
+     * a posição (aditivo, 2026-12-15): a preparação do Expositor muda o
+     * PPI do documento, e o descritor 1083 carrega a resolução junto.
+     * A conversão comum nunca muda o PPI — por isso o padrão é NÃO tocar.
+     */
+    syncStyleResolution?: boolean;
+  }
 ): PrintPrepReport {
   const warnings: string[] = [];
   const ir = psd.imageResources;
@@ -815,6 +834,17 @@ export function applyRealSizePrintSettings(
   if (!media) {
     return fallback('a folha (mídia) gravada no arquivo não pôde ser lida com segurança');
   }
+  if (input.requireMedia) {
+    const mediaMatches =
+      Math.abs(media.paperWidthMm - input.requireMedia.widthMm) <= 1 &&
+      Math.abs(media.paperHeightMm - input.requireMedia.heightMm) <= 1 &&
+      media.paperHeightMm >= media.paperWidthMm;
+    if (!mediaMatches) {
+      return fallback(
+        `a folha gravada no arquivo não é ${input.requireMedia.label} — a posição não foi forçada sobre a folha errada`
+      );
+    }
+  }
   if (input.imageWidthMm > media.paperWidthMm + 0.5) {
     return fallback('a imagem em tamanho real é mais larga que a folha gravada');
   }
@@ -851,6 +881,11 @@ export function applyRealSizePrintSettings(
       ir.printStyle.top?.units,
       input.ppi
     ) as NonNullable<typeof ir.printStyle>['top'];
+    if (input.syncStyleResolution) {
+      // O documento mudou de PPI (preparação do Expositor): o descritor
+      // passa a declarar a resolução NOVA, coerente com o ResolutionInfo.
+      ir.printStyle.resolution = { value: input.ppi, units: 'Pixels' };
+    }
   }
   return {
     mode: 'realSize',

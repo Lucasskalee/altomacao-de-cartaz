@@ -40,6 +40,14 @@ import {
   repairInvertedPsdArtwork,
 } from '../components/editor/importedRenderer';
 import { readPsdByPath, selectPsd } from '../features/psd/service';
+import {
+  buildSourceRelinkDialogRequest,
+  buildSourceRepairNote,
+  classifySourceReadFailure,
+  findSourceRepairCandidate,
+  relinkPathFileName,
+  sourceRelinkAbortedMessage,
+} from '../features/psd/sourceRelink';
 import { analyzePsd, buildArtwork } from '../features/psd/importer';
 import { hasUnmappedTextLayersInArtwork, prepareLinkedArtworkAutomatically } from '../features/psd/editLinkedArtwork';
 import { exportDerivedPsdDirect, extractLayerAdjustmentsFromArtwork, extractArtworkPartBounds, extractArtworkPartTransforms, extractArtworkOriginalTexts } from '../features/scantech/directExport';
@@ -49,6 +57,11 @@ import {
   convertPsdFormatDirect,
   type FormatConversionPlan,
 } from '../features/scantech/formatConversion';
+import {
+  computeExpositorDriverPlan,
+  prepareExpositorDriverPsdDirect,
+  type ExpositorDriverPrepPlan,
+} from '../features/scantech/expositorDriverPrep';
 import { STANDARD_PAPER_DIMENSIONS_MM } from '../features/formatos/types';
 import type { PosterFormatConfig } from '../features/formatos/types';
 import type { SkaleeFormatConversionRecord } from '../features/scantech/skaleePsdMetadata';
@@ -116,6 +129,59 @@ export function buildRestoredPsdFileName(
     ? base.slice(0, base.length - toSuffix.length)
     : base;
   return `${stripped} ${record.fromPaper.toLowerCase()}.psd`;
+}
+
+/**
+ * Elegibilidade da ação "Preparar cópia para Expositor 2×2 (driver
+ * Epson)…" (2026-12-15, proposta aprovada D1–D8): a mesma base da
+ * conversão (PSD importado com fonte acessível), mais as regras da v1 —
+ * fonte embutida de modelo oficial fica fora (a leitura é por caminho,
+ * como na conversão) e a arte-fonte precisa estar em RETRATO.
+ */
+export function getExpositorDriverEligibility(
+  doc: Cartaz
+): { ok: true } | { ok: false; reason: string } {
+  const base = getFormatConversionEligibility(doc);
+  if (!base.ok) {
+    return {
+      ok: false,
+      reason: base.reason
+        .replace('A conversão de formato', 'A preparação do Expositor 2×2')
+        .replace('a conversão lê a arte do arquivo original', 'a preparação lê a arte do arquivo original'),
+    };
+  }
+  if (doc.layout.template !== 'imported-psd') {
+    return { ok: false, reason: 'A preparação do Expositor 2×2 só se aplica a cartazes de PSD importado.' };
+  }
+  const artwork = doc.layout.artwork;
+  const sourcePath = artwork?.source?.sourcePath ?? '';
+  if (sourcePath.startsWith('/templates/')) {
+    return {
+      ok: false,
+      reason: 'A fonte deste cartaz é um modelo oficial embutido; a preparação do Expositor 2×2 lê o PSD-fonte por caminho, como a conversão de formato.',
+    };
+  }
+  if (artwork && artwork.canvas.width > artwork.canvas.height) {
+    return {
+      ok: false,
+      reason: 'A arte-fonte está em paisagem; a preparação do Expositor 2×2 (driver Epson) cobre apenas artes em retrato nesta versão.',
+    };
+  }
+  return { ok: true };
+}
+
+/**
+ * Nome da cópia do Expositor 2×2/driver (decisão D2):
+ * "<nome> expositor-driver-a3-<ppi>.psd". O PPI entra no nome porque
+ * duas cópias podem ter o mesmo A3 físico com densidades diferentes.
+ * Rodar a ação sobre uma cópia já preparada NÃO empilha o sufixo: o
+ * sufixo anterior é reconhecido e substituído.
+ */
+export function buildExpositorDriverPsdFileName(sourceFileName: string, targetPpi: number): string {
+  const base = sourceFileName
+    .replace(/\.psd$/i, '')
+    .replace(/ expositor-driver-a3-\d+$/i, '');
+  return `${base} expositor-driver-a3-${targetPpi}.psd`;
 }
 
 /** Config do formato SELECIONADO no documento (o layout é a seleção). */
@@ -955,6 +1021,122 @@ export function useCartaz(options?: UseCartazOptions) {
     };
   };
 
+  /**
+   * Persistência da reconexão da fonte: grava o documento reconectado no
+   * .skcartaz companheiro EXISTENTE (o mesmo artefato do comando "Salvar
+   * projeto") para a correção valer nas próximas aberturas. Sem
+   * companheiro em disco, nada é criado: a reconexão vale na sessão e o
+   * próximo salvamento de PSD torna o arquivo gravado a nova fonte.
+   * Falha aqui nunca bloqueia a operação em curso.
+   */
+  const persistSourceRelink = (doc: Cartaz, docPath: string | null) => {
+    if (!docPath || !isTauri()) return;
+    const { skPath } = deriveCompanionPaths(docPath);
+    void (async () => {
+      try {
+        if (await storage.fileExists(skPath)) {
+          await storage.saveDocument(skPath, doc, true);
+        }
+      } catch {
+        // Persistência da reconexão nunca bloqueia a operação em curso
+      }
+    })();
+  };
+
+  /**
+   * Reconecta o documento corrente a um novo PSD-fonte (estado + registro
+   * persistido). Usada pela recuperação de leitura e pela montagem (App).
+   */
+  const relinkDocumentSource = (newSourcePath: string, newFileName: string) => {
+    const base = documentRef.current;
+    if (base.layout.template !== 'imported-psd') return;
+    const updated: Cartaz = {
+      ...base,
+      layout: {
+        ...base.layout,
+        artwork: {
+          ...base.layout.artwork,
+          source: { ...base.layout.artwork.source, sourcePath: newSourcePath, fileName: newFileName },
+        },
+      },
+    };
+    documentRef.current = updated;
+    setDocument(updated);
+    persistSourceRelink(updated, pathRef.current);
+  };
+
+  type SourceRelocationOutcome =
+    | { status: 'relinked'; sourcePath: string; fileName: string }
+    | { status: 'cancelled' }
+    | { status: 'unavailable' };
+
+  /**
+   * Recuperação de leitura da fonte (desenho aprovado, 2026-12-14):
+   * informa o caminho que falhou, oferece o diálogo nativo para LOCALIZAR
+   * o PSD-fonte (a escolha também autoriza a família do arquivo na camada
+   * de armazenamento) e reconecta o documento. Cancelar em qualquer etapa
+   * → 'cancelled' e o chamador aborta a operação sem gravar nada. Sem
+   * ambiente desktop ou sem diálogo de confirmação disponível →
+   * 'unavailable' e o erro original segue seu curso.
+   */
+  const relocateSourceWithDialog = async (failedPath: string): Promise<SourceRelocationOutcome> => {
+    if (!isTauri() || !options?.confirmAction) return { status: 'unavailable' };
+    const confirmed = await options.confirmAction(buildSourceRelinkDialogRequest(failedPath));
+    if (!confirmed) return { status: 'cancelled' };
+    const picked = await selectPsd();
+    if (!picked) return { status: 'cancelled' };
+    relinkDocumentSource(picked.path, picked.name);
+    return { status: 'relinked', sourcePath: picked.path, fileName: picked.name };
+  };
+
+  /**
+   * Conferência na abertura (desenho aprovado, 2026-12-14): se o
+   * sourcePsdPath registrado não resolve para um arquivo existente,
+   * procura o candidato de reparo na pasta de onde o documento foi aberto
+   * (mesmo nome de arquivo, candidato único — ver findSourceRepairCandidate).
+   * Sem reparo possível, o documento abre como sempre e a recuperação por
+   * localização resolve na hora de salvar/exportar/converter.
+   */
+  const validateAndRepairSourceLink = async (
+    doc: Cartaz,
+    openedFromPath: string
+  ): Promise<{ doc: Cartaz; note?: string; repairedPath?: string }> => {
+    if (!isTauri() || doc.layout.template !== 'imported-psd') return { doc };
+    const sourcePath = doc.layout.artwork?.source?.sourcePath;
+    if (!sourcePath || sourcePath.startsWith('/templates/')) return { doc };
+    let exists: boolean | null = null;
+    try {
+      exists = await storage.fileExists(sourcePath);
+    } catch {
+      exists = null; // sem conseguir verificar (ex.: autorização), não mexe
+    }
+    if (exists !== false) return { doc };
+    let entryPaths: string[] = [];
+    try {
+      const lib = await storage.listFiles();
+      entryPaths = lib.entries.filter(e => !e.folder).map(e => e.path);
+    } catch {
+      return { doc };
+    }
+    const candidate = findSourceRepairCandidate({
+      sourcePath,
+      openedFromPath,
+      folderEntryPaths: entryPaths,
+    });
+    if (!candidate) return { doc };
+    const repaired: Cartaz = {
+      ...doc,
+      layout: {
+        ...doc.layout,
+        artwork: {
+          ...doc.layout.artwork,
+          source: { ...doc.layout.artwork.source, sourcePath: candidate },
+        },
+      },
+    };
+    return { doc: repaired, note: buildSourceRepairNote(candidate), repairedPath: candidate };
+  };
+
   type SaveConversionRunOutcome =
     | { status: 'done'; outputPath: string; kind: 'converted' | 'restored'; plan: FormatConversionPlan }
     | { status: 'picker-cancelled' }
@@ -1047,16 +1229,16 @@ export function useCartaz(options?: UseCartazOptions) {
         rolesByLayerId.set(part.layerId, part.role);
       }
     }
-    const res =
+    const buildRequest = (srcPath: string) =>
       decision.kind === 'restore'
-        ? await convertPsdFormatDirect({
-            sourcePsdPath: sourcePath,
+        ? {
+            sourcePsdPath: srcPath,
             outputPsdPath: outputPath,
             mode: getPosterModel(snapshotDoc),
             restoreFrom: decision.record,
-          })
-        : await convertPsdFormatDirect({
-            sourcePsdPath: sourcePath,
+          }
+        : {
+            sourcePsdPath: srcPath,
             outputPsdPath: outputPath,
             mode: getPosterModel(snapshotDoc),
             targetConfig: decision.targetConfig,
@@ -1067,7 +1249,20 @@ export function useCartaz(options?: UseCartazOptions) {
             artworkOriginalTexts: extractArtworkOriginalTexts(artwork),
             layerAdjustments: extractLayerAdjustmentsFromArtwork(artwork),
             rolesByLayerId,
-          });
+          };
+    let res = await convertPsdFormatDirect(buildRequest(sourcePath));
+    if (!res.ok && !res.noop && classifySourceReadFailure(res.error)) {
+      // Recuperação de leitura (2026-12-14): localiza a fonte, reconecta
+      // e repete a conversão/restauração UMA vez. Cancelar aborta o
+      // salvamento inteiro sem gravar nada.
+      const relocation = await relocateSourceWithDialog(sourcePath);
+      if (relocation.status === 'cancelled') {
+        throw new Error(sourceRelinkAbortedMessage('Salvamento'));
+      }
+      if (relocation.status === 'relinked') {
+        res = await convertPsdFormatDirect(buildRequest(relocation.sourcePath));
+      }
+    }
     if (!res.ok) {
       if (res.noop) return { status: 'none' };
       throw new Error(
@@ -1337,8 +1532,11 @@ export function useCartaz(options?: UseCartazOptions) {
             preparationError = 'O caminho do PSD original não está registrado.';
           }
         }
+        const repair = await validateAndRepairSourceLink(document, selected);
+        document = repair.doc;
         load(document, selected, prepareTexts && prepared);
-        return { prepared, preparationError };
+        if (repair.repairedPath) persistSourceRelink(document, selected);
+        return { prepared, preparationError, sourceRepairNote: repair.note };
       }
 
       if (selected.toLowerCase().endsWith('.psd')) {
@@ -1428,9 +1626,12 @@ export function useCartaz(options?: UseCartazOptions) {
           }
         }
       }
+      const repair = await validateAndRepairSourceLink(document, selected);
+      document = repair.doc;
       load(document, selected, prepareTexts && prepared);
+      if (repair.repairedPath) persistSourceRelink(document, selected);
       void recordSaveVersion(document, selected, 'opened').catch(() => {});
-      return { prepared, preparationError };
+      return { prepared, preparationError, sourceRepairNote: repair.note };
     },
     stageDocument(d: Cartaz, expectedPath: string | null) {
       if (path !== expectedPath) throw new Error('O cartaz aberto no editor mudou. Reabra-o pela pasta de ofertas antes de continuar.');
@@ -1864,8 +2065,9 @@ export function useCartaz(options?: UseCartazOptions) {
             }
           }
 
-          const exp = await exportDerivedPsdDirect({
-              sourcePsdPath: sourcePathToUse || undefined,
+          const artworkForExport = d.layout.artwork;
+          const buildExportPayload = (srcPath: string | undefined) => ({
+              sourcePsdPath: srcPath,
               sourcePsdBuffer: sourceBuffer,
               outputPsdPath: destPsdPath,
               allowSamePath: allowSamePathExport,
@@ -1886,29 +2088,51 @@ export function useCartaz(options?: UseCartazOptions) {
               unitBadgeMode: (d.product as any).unitBadgeMode,
               posterModel: getPosterModel(d),
               forcePriceExpansion: Boolean((d.product as any).priceExpansion),
-              layerAdjustments: extractLayerAdjustmentsFromArtwork(d.layout.artwork),
-              artworkBounds: extractArtworkPartBounds(d.layout.artwork),
-              artworkTransforms: extractArtworkPartTransforms(d.layout.artwork),
-              artworkOriginalTexts: extractArtworkOriginalTexts(d.layout.artwork),
+              layerAdjustments: extractLayerAdjustmentsFromArtwork(artworkForExport),
+              artworkBounds: extractArtworkPartBounds(artworkForExport),
+              artworkTransforms: extractArtworkPartTransforms(artworkForExport),
+              artworkOriginalTexts: extractArtworkOriginalTexts(artworkForExport),
               roles: {
                 wholeLayerId: wholePart?.layerId,
                 fractionLayerId: fractionPart?.layerId,
-                decimalLayerId: d.layout.artwork.priceParts.find(p => p.role === 'decimal')?.layerId,
-                fractionRuleLayerId: d.layout.artwork.priceParts.find(p => p.role === 'fractionRule')?.layerId,
+                decimalLayerId: artworkForExport.priceParts.find(p => p.role === 'decimal')?.layerId,
+                fractionRuleLayerId: artworkForExport.priceParts.find(p => p.role === 'fractionRule')?.layerId,
                 categoryLayerId: catPart?.layerId,
                 titleLayerId: titlePart?.layerId,
                 complementLayerId: compPart?.layerId,
                 packagingLayerId: packPart?.layerId,
                 validityLayerId: valPart?.layerId,
-                boxDividerLayerId: d.layout.artwork.boxParts?.find(p => p.role === 'boxDivider' && !isVirtualBoxLayerId(p.layerId))?.layerId,
-                boxLabelLayerId: d.layout.artwork.boxParts?.find(p => p.role === 'boxLabel' && !isVirtualBoxLayerId(p.layerId))?.layerId,
-                boxQtyLayerId: d.layout.artwork.boxParts?.find(p => p.role === 'boxQuantity' && !isVirtualBoxLayerId(p.layerId))?.layerId,
-                boxWholeLayerId: d.layout.artwork.boxParts?.find(p => p.role === 'boxWhole' && !isVirtualBoxLayerId(p.layerId))?.layerId,
-                boxFractionLayerId: d.layout.artwork.boxParts?.find(p => p.role === 'boxFraction' && !isVirtualBoxLayerId(p.layerId))?.layerId,
-                boxFractionRuleLayerId: d.layout.artwork.boxParts?.find(p => p.role === 'boxFractionRule' && !isVirtualBoxLayerId(p.layerId))?.layerId,
-                boxDecimalLayerId: d.layout.artwork.boxParts?.find(p => p.role === 'boxDecimal' && !isVirtualBoxLayerId(p.layerId))?.layerId,
+                boxDividerLayerId: artworkForExport.boxParts?.find(p => p.role === 'boxDivider' && !isVirtualBoxLayerId(p.layerId))?.layerId,
+                boxLabelLayerId: artworkForExport.boxParts?.find(p => p.role === 'boxLabel' && !isVirtualBoxLayerId(p.layerId))?.layerId,
+                boxQtyLayerId: artworkForExport.boxParts?.find(p => p.role === 'boxQuantity' && !isVirtualBoxLayerId(p.layerId))?.layerId,
+                boxWholeLayerId: artworkForExport.boxParts?.find(p => p.role === 'boxWhole' && !isVirtualBoxLayerId(p.layerId))?.layerId,
+                boxFractionLayerId: artworkForExport.boxParts?.find(p => p.role === 'boxFraction' && !isVirtualBoxLayerId(p.layerId))?.layerId,
+                boxFractionRuleLayerId: artworkForExport.boxParts?.find(p => p.role === 'boxFractionRule' && !isVirtualBoxLayerId(p.layerId))?.layerId,
+                boxDecimalLayerId: artworkForExport.boxParts?.find(p => p.role === 'boxDecimal' && !isVirtualBoxLayerId(p.layerId))?.layerId,
               },
             });
+          let exp = await exportDerivedPsdDirect(buildExportPayload(sourcePathToUse || undefined));
+          if (
+            !exp.ok &&
+            !sourceBuffer &&
+            srcPath &&
+            !saveOpts?.suppressFormatConversion &&
+            classifySourceReadFailure(exp.error)
+          ) {
+            // Recuperação de leitura (2026-12-14): a fonte registrada não
+            // pôde ser lida (movida/renomeada ou sem autorização). Localiza,
+            // reconecta e repete a exportação UMA vez; cancelar aborta o
+            // salvamento sem gravar nada. O salvamento a serviço da edição
+            // em lote (suppressFormatConversion) fica FORA: o lote mantém o
+            // comportamento atual de erro, sem diálogo no meio.
+            const relocation = await relocateSourceWithDialog(srcPath);
+            if (relocation.status === 'cancelled') {
+              throw new Error(sourceRelinkAbortedMessage('Salvamento'));
+            }
+            if (relocation.status === 'relinked') {
+              exp = await exportDerivedPsdDirect(buildExportPayload(relocation.sourcePath));
+            }
+          }
           // Sem try/catch silencioso: ok:false (inclusive a trava de mesmo
           // caminho) e qualquer exceção da gravação/leitura abortam o
           // salvamento com o erro visível para o usuário.
@@ -2062,8 +2286,8 @@ export function useCartaz(options?: UseCartazOptions) {
           rolesByLayerId.set(part.layerId, part.role);
         }
       }
-      const res = await convertPsdFormatDirect({
-        sourcePsdPath: sourcePath,
+      const buildRequest = (srcPath: string) => ({
+        sourcePsdPath: srcPath,
         outputPsdPath: outputPath,
         mode: getPosterModel(d),
         targetConfig,
@@ -2075,6 +2299,19 @@ export function useCartaz(options?: UseCartazOptions) {
         layerAdjustments: extractLayerAdjustmentsFromArtwork(artwork),
         rolesByLayerId,
       });
+      let res = await convertPsdFormatDirect(buildRequest(sourcePath));
+      if (!res.ok && !res.noop && classifySourceReadFailure(res.error)) {
+        // Recuperação de leitura (2026-12-14): localiza a fonte,
+        // reconecta e repete a conversão UMA vez. Cancelar aborta sem
+        // gravar nada.
+        const relocation = await relocateSourceWithDialog(sourcePath);
+        if (relocation.status === 'cancelled') {
+          throw new Error(sourceRelinkAbortedMessage('Conversão de formato'));
+        }
+        if (relocation.status === 'relinked') {
+          res = await convertPsdFormatDirect(buildRequest(relocation.sourcePath));
+        }
+      }
       if (!res.ok) {
         if (res.noop) {
           return { status: 'noop' as const, plan: res.plan ?? plan, outputPath: null as string | null };
@@ -2107,6 +2344,148 @@ export function useCartaz(options?: UseCartazOptions) {
         plan: res.plan ?? plan,
         outputPath,
         printPrep: res.printPrep,
+      };
+    },
+    /**
+     * Ação explícita "Preparar cópia para Expositor 2×2 (driver
+     * Epson)…" (2026-12-15, proposta aprovada D1–D8): gera UMA cópia
+     * nova em A3 exato no PPI-alvo (300/450/600), com as edições atuais
+     * aplicadas, pronta para o CS6 imprimir pelo modo "2x2 Pôster" do
+     * driver Epson. Exportação TERMINAL (D3): o documento corrente NÃO
+     * muda — o original continua aberto e editável, e a cópia (que a
+     * 450/600 PPI excede os tetos de reanálise do editor) não é
+     * reaberta. O arquivo-fonte nunca é tocado.
+     */
+    async prepareExpositorDriverCopy(targetPpi: number) {
+      const d = current();
+      const eligibility = getExpositorDriverEligibility(d);
+      if (!eligibility.ok) throw new Error(eligibility.reason);
+      if (d.layout.template !== 'imported-psd') {
+        throw new Error('A preparação do Expositor 2×2 só se aplica a cartazes de PSD importado.');
+      }
+      const artwork = d.layout.artwork;
+      const sourcePath = artwork.source.sourcePath as string;
+      const plan: ExpositorDriverPrepPlan = computeExpositorDriverPlan(
+        artwork.canvas,
+        artwork.canvas.resolutionPpi,
+        targetPpi
+      );
+      const folderBase = pathRef.current ?? sourcePath;
+      const fileName = buildExpositorDriverPsdFileName(artwork.source.fileName, targetPpi);
+      const outputPath = replacePathFileName(folderBase, fileName);
+      if (isTauri() && (await storage.fileExists(outputPath))) {
+        const confirmed = options?.confirmAction
+          ? await options.confirmAction({
+              title: 'A cópia do Expositor já existe',
+              description: `O arquivo "${fileName}" já existe. Ele é uma cópia gerada por uma preparação anterior — o PSD original não será tocado. Deseja substituir a cópia?`,
+              note: 'Somente a cópia do Expositor é substituída; o arquivo-fonte permanece intacto.',
+              confirmLabel: 'Substituir cópia',
+              cancelLabel: 'Cancelar',
+              tone: 'warning',
+            })
+          : false;
+        if (!confirmed) return { status: 'cancelled' as const, plan, outputPath };
+      }
+      const rolesByLayerId = new Map<string, string>();
+      for (const part of [
+        ...artwork.priceParts,
+        ...(artwork.templateParts ?? []),
+        ...(artwork.boxParts ?? []),
+        ...(artwork.extraParts ?? []),
+      ]) {
+        if (part?.layerId && !rolesByLayerId.has(part.layerId)) {
+          rolesByLayerId.set(part.layerId, part.role);
+        }
+      }
+      const wholePart = artwork.priceParts.find(p => p.role === 'whole');
+      const fractionPart = artwork.priceParts.find(p => p.role === 'fraction');
+      const catPart = artwork.templateParts?.find(p => p.role === 'category');
+      const titlePart = artwork.templateParts?.find(p => p.role === 'title');
+      const compPart = artwork.templateParts?.find(p => p.role === 'complement');
+      const packPart = artwork.templateParts?.find(p => p.role === 'packaging');
+      const valPart = artwork.priceParts.find(p => p.role === 'validity');
+      const effectiveBoxCents = resolveEffectiveBoxPriceCents(d.product);
+      const buildRequest = (srcPath: string) => ({
+        sourcePsdPath: srcPath,
+        outputPsdPath: outputPath,
+        mode: getPosterModel(d),
+        targetPpi,
+        sourcePpi: artwork.canvas.resolutionPpi,
+        artworkBounds: extractArtworkPartBounds(artwork),
+        artworkTransforms: extractArtworkPartTransforms(artwork),
+        artworkOriginalTexts: extractArtworkOriginalTexts(artwork),
+        layerAdjustments: extractLayerAdjustmentsFromArtwork(artwork),
+        rolesByLayerId,
+        edits: {
+          category: (d.product as any).category,
+          title: d.product.name,
+          complement: d.product.complement,
+          packaging: d.product.unit,
+          whole: formatCentsBr(d.product.priceCents).split(',')[0],
+          fraction: formatCentsBr(d.product.priceCents).split(',')[1],
+          validityText: (d.product as any).validityText,
+          hasBoxPrice: Boolean((d.product as any).hasBoxPrice),
+          boxQuantity: Number((d.product as any).boxQuantity) || 12,
+          boxUnitLabel: ((d.product as any).boxUnitLabel as string) || 'UND.',
+          boxWhole:
+            effectiveBoxCents !== undefined ? String(Math.floor(effectiveBoxCents / 100)) : undefined,
+          boxFraction:
+            effectiveBoxCents !== undefined
+              ? String(effectiveBoxCents % 100).padStart(2, '0')
+              : undefined,
+          boxPackageType: (d.product as any).boxPackageType,
+          boxPackageLabel: (d.product as any).boxPackageLabel,
+          unitBadgeMode: (d.product as any).unitBadgeMode,
+          posterModel: getPosterModel(d),
+          forcePriceExpansion: Boolean((d.product as any).priceExpansion),
+          roles: {
+            wholeLayerId: wholePart?.layerId,
+            fractionLayerId: fractionPart?.layerId,
+            decimalLayerId: artwork.priceParts.find(p => p.role === 'decimal')?.layerId,
+            fractionRuleLayerId: artwork.priceParts.find(p => p.role === 'fractionRule')?.layerId,
+            categoryLayerId: catPart?.layerId,
+            titleLayerId: titlePart?.layerId,
+            complementLayerId: compPart?.layerId,
+            packagingLayerId: packPart?.layerId,
+            validityLayerId: valPart?.layerId,
+            boxDividerLayerId: artwork.boxParts?.find(p => p.role === 'boxDivider' && !isVirtualBoxLayerId(p.layerId))?.layerId,
+            boxLabelLayerId: artwork.boxParts?.find(p => p.role === 'boxLabel' && !isVirtualBoxLayerId(p.layerId))?.layerId,
+            boxQtyLayerId: artwork.boxParts?.find(p => p.role === 'boxQuantity' && !isVirtualBoxLayerId(p.layerId))?.layerId,
+            boxWholeLayerId: artwork.boxParts?.find(p => p.role === 'boxWhole' && !isVirtualBoxLayerId(p.layerId))?.layerId,
+            boxFractionLayerId: artwork.boxParts?.find(p => p.role === 'boxFraction' && !isVirtualBoxLayerId(p.layerId))?.layerId,
+            boxFractionRuleLayerId: artwork.boxParts?.find(p => p.role === 'boxFractionRule' && !isVirtualBoxLayerId(p.layerId))?.layerId,
+            boxDecimalLayerId: artwork.boxParts?.find(p => p.role === 'boxDecimal' && !isVirtualBoxLayerId(p.layerId))?.layerId,
+          },
+        },
+      });
+      let res = await prepareExpositorDriverPsdDirect(buildRequest(sourcePath));
+      if (!res.ok && !res.noop && classifySourceReadFailure(res.error)) {
+        // Recuperação de leitura (2026-12-14): localiza a fonte,
+        // reconecta e repete a preparação UMA vez. Cancelar aborta sem
+        // gravar nada.
+        const relocation = await relocateSourceWithDialog(sourcePath);
+        if (relocation.status === 'cancelled') {
+          throw new Error(sourceRelinkAbortedMessage('Preparação do Expositor 2×2'));
+        }
+        if (relocation.status === 'relinked') {
+          res = await prepareExpositorDriverPsdDirect(buildRequest(relocation.sourcePath));
+        }
+      }
+      if (!res.ok) {
+        if (res.noop) {
+          return { status: 'noop' as const, plan: res.plan ?? plan, outputPath: null as string | null };
+        }
+        throw new Error(res.error || 'Falha ao preparar a cópia do Expositor 2×2.');
+      }
+      // D3: o documento corrente NÃO é trocado — a cópia é um arquivo de
+      // saída para o CS6, não um novo documento de trabalho.
+      return {
+        status: 'prepared' as const,
+        plan: res.plan ?? plan,
+        outputPath,
+        printPrep: res.printPrep,
+        record: res.record,
+        validation: res.validation,
       };
     },
     /**
@@ -2156,12 +2535,25 @@ export function useCartaz(options?: UseCartazOptions) {
           : false;
         if (!confirmed) return { status: 'cancelled' as const, outputPath };
       }
-      const res = await convertPsdFormatDirect({
-        sourcePsdPath: sourcePath,
+      const buildRequest = (srcPath: string) => ({
+        sourcePsdPath: srcPath,
         outputPsdPath: outputPath,
         mode: getPosterModel(d),
         restoreFrom: record,
       });
+      let res = await convertPsdFormatDirect(buildRequest(sourcePath));
+      if (!res.ok && !res.noop && classifySourceReadFailure(res.error)) {
+        // Recuperação de leitura (2026-12-14): localiza a fonte,
+        // reconecta e repete a restauração UMA vez. Cancelar aborta sem
+        // gravar nada.
+        const relocation = await relocateSourceWithDialog(sourcePath);
+        if (relocation.status === 'cancelled') {
+          throw new Error(sourceRelinkAbortedMessage('Restauração de formato'));
+        }
+        if (relocation.status === 'relinked') {
+          res = await convertPsdFormatDirect(buildRequest(relocation.sourcePath));
+        }
+      }
       if (!res.ok) {
         throw new Error(res.error || 'Falha ao restaurar o formato original.');
       }
@@ -2213,6 +2605,15 @@ export function useCartaz(options?: UseCartazOptions) {
       return true;
     },
     async duplicate() { if (await confirmDiscard()) { load(duplicate(current()), null, true); return true; } return false; },
+    /**
+     * Reconexão pública da fonte (correção 2026-12-14): fluxos fora do
+     * hook que leem o PSD-fonte pelo caminho (a montagem no App) chamam
+     * isto após o usuário localizar o arquivo, para o documento aberto —
+     * e o seu registro — passarem a apontar para o caminho novo.
+     */
+    relinkSourcePath(newSourcePath: string, newFileName: string) {
+      relinkDocumentSource(newSourcePath, newFileName);
+    },
     relocate(old: string, next: string) { if (path === old || path?.startsWith(old + '\\') || path?.startsWith(old + '/')) setPath(next + path.slice(old.length)); },
     removed(old: string) { if (path === old || path?.startsWith(old + '\\') || path?.startsWith(old + '/')) { setPath(null); markDirty(); } },
   };

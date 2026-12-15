@@ -5781,6 +5781,16 @@ function scaleAndCenterPriceLayer(
     // gravar — registra a geometria ORIGINAL das partes e a geometria
     // final deste arquivo, para uma reimportação futura restaurar os
     // originais em vez de reaplicar o layout sobre o resultado dele.
+    // Procedência do Expositor 2×2/driver (2026-12-15): se a FONTE desta
+    // exportação é uma cópia preparada (registro `expositorDriver` no
+    // XMP), o registro VIAJA para o arquivo gravado — a aplicação das
+    // edições atuais sobre a cópia (fluxo da ação própria) não pode
+    // apagar a procedência que identifica o arquivo. Arquivos sem o
+    // registro seguem exatamente como antes (o campo é omitido).
+    const sourceExpositorDriver = (() => {
+      const meta = readSkaleeMetadataFromPsd(psd);
+      return meta.status === 'ok' ? meta.metadata.expositorDriver : undefined;
+    })();
     attachSkaleeMetadataToPsd(psd, {
       mode: payload.posterModel ?? (payload.hasBoxPrice ? 'caixa' : 'oferta'),
       ...collectSkaleeOriginals({
@@ -5790,6 +5800,7 @@ function scaleAndCenterPriceLayer(
         layerAdjustments: payload.layerAdjustments,
         rolesByLayerId: rolesMapFromDerivedPayload(payload.roles),
       }),
+      ...(sourceExpositorDriver ? { expositorDriver: sourceExpositorDriver } : {}),
       expansion: {
         ruleVersion: PRICE_EXPANSION_RULE_VERSION,
         main: expansionPlan?.main.factor ?? 1,
