@@ -7,10 +7,15 @@
 //   ED-02 (arquivo): canvas exato, ResolutionInfo no PPI-alvo,
 //       tamanho físico 297 × 420 mm, fonte intocada (hash);
 //   ED-05 (ajustes manuais): dx/dy escalam; scale/rotação intactos;
-//   ED-06 (impressão): mídia A3 → posição gravada (100%, Top 0, Left
-//       calculado) e 1083 sincronizado no PPI-alvo; mídia A4/ausente
-//       ou sem blocos → fallback com checklist, posição verbatim e
-//       1085 byte a byte em todos os casos;
+//   ED-06 (impressão): posição SEMPRE gravada para A3 (100%, Top 0,
+//       Left calculado) e 1083 sincronizado no PPI-alvo — desde
+//       2026-12-16 ("configuração de impressão pronta", autorização
+//       do Lucas) inclusive com mídia A4 ou sem DEVMODE na fonte; o
+//       dmPaperSize do 1085 é gravado para A3 com todos os outros
+//       bytes do bloco idênticos; sem blocos de impressão → fallback
+//       com checklist e nenhum bloco inventado. (Até 2026-12-15 a
+//       regra D6 só gravava com mídia A3 na fonte e preservava o
+//       1085 byte a byte em todos os casos.)
 //   ED-07 (registro): `expositorDriver` presente, `conversion`
 //       ausente, retrato pré-ajuste guardado, reexecução no mesmo PPI
 //       é no-op, registro malformado degrada isolado, v1 omite;
@@ -35,6 +40,7 @@ import {
   type SkaleeExpositorDriverRecord,
 } from '../src/features/scantech/skaleePsdMetadata';
 import type { ScantechDirectExportIo } from '../src/features/scantech/directExport';
+import { locateDevModeBase } from '../src/features/scantech/formatConversion';
 import {
   buildExpositorDriverPsdFileName,
   getExpositorDriverEligibility,
@@ -425,6 +431,8 @@ test('ED-06/A3: mídia A3 grava 100%, Top 0, Left calculado, 1083 no PPI-alvo e 
   const pp = res.printPrep!;
   assert.equal(pp.positionWritten, true);
   assert.equal(pp.mediaIsA3Portrait, true);
+  assert.equal(pp.paperSizeWritten, true, 'dmPaperSize gravado (a fonte já era A3: o valor não muda)');
+  assert.equal(pp.paperSizeManualStep, undefined);
   assert.equal(pp.mediaWidthMm, 297);
   // A imagem É a folha (297,02 mm de canvas arredondado): Left ≈ 0.
   assert.ok(Math.abs(pp.leftMm ?? 0) < 0.05, `Left calculado ≈ 0 (veio ${pp.leftMm})`);
@@ -452,36 +460,94 @@ test('ED-06/A3: mídia A3 grava 100%, Top 0, Left calculado, 1083 no PPI-alvo e 
   // P62 (esta preparação), que usam o mesmo caminho de escrita.
 });
 
-test('ED-06/A4 e sem DevMode: fallback NÃO força posição sobre a folha errada e expõe o checklist', async () => {
-  for (const devMode of ['A4', null] as const) {
-    const source = buildExpositorSourceBuffer({ devMode });
-    const sourceBytes = new Uint8Array(source);
-    const { io, written } = memoryIo(source);
-    const res = await prepareExpositorDriverPsdDirect(
-      {
-        sourcePsdPath: 'C:\\loja\\cartaz.psd',
-        outputPsdPath: 'C:\\loja\\cartaz expositor-driver-a3-450.psd',
-        mode: 'oferta',
-        targetPpi: 450,
-        ...ARTWORK_INPUT,
-      },
-      io
-    );
-    assert.equal(res.ok, true, `${devMode}: ${res.error}`);
-    const pp = res.printPrep!;
-    assert.equal(pp.positionWritten, false, `${devMode}: posição NÃO gravada`);
-    assert.equal(pp.positionFallback, true);
-    assert.equal(pp.mediaIsA3Portrait, false);
-    assert.match(pp.manualSteps ?? '', /100%/, `${devMode}: o manual de conferência é exposto`);
-    assert.equal(res.record?.printPrep.status, 'fallback');
-    const copyBytes = written.get('C:\\loja\\cartaz expositor-driver-a3-450.psd')!;
-    const copy = readPsd(toArrayBuffer(copyBytes), { throwForMissingFeatures: false }) as Psd;
-    assert.equal(copy.imageResources?.printScale?.x, 1.25, `${devMode}: posição VERBATIM preservada`);
-    assert.equal(copy.imageResources?.printScale?.scale, 1, `${devMode}: a escala viva vai a 100% (comportamento atual do fallback)`);
-    if (devMode === 'A4') {
-      assertRawEqual(rawImageResource(sourceBytes, 1085), rawImageResource(copyBytes, 1085), '1085 A4 intacto');
-    }
+// COMPORTAMENTO NOVO (2026-12-16, autorizado pelo Lucas — substitui
+// o antigo teste "ED-06/A4 e sem DevMode: fallback NÃO força
+// posição…", que afirmava a regra D6 original): a cópia do Expositor
+// nasce com a configuração de impressão pronta para A3 MESMO quando
+// a fonte traz A4 gravado — foi o caso real dele no CS6 em
+// 2026-12-16 (origem A4 → ele configurou A3/100% na mão).
+test('ED-06/A4 (config pronta 2026-12-16): origem A4 grava posição para A3 e dmPaperSize=A3, resto do 1085 idêntico', async () => {
+  const source = buildExpositorSourceBuffer({ devMode: 'A4' });
+  const sourceBytes = new Uint8Array(source);
+  const { io, written } = memoryIo(source);
+  const res = await prepareExpositorDriverPsdDirect(
+    {
+      sourcePsdPath: 'C:\\loja\\cartaz.psd',
+      outputPsdPath: 'C:\\loja\\cartaz expositor-driver-a3-450.psd',
+      mode: 'oferta',
+      targetPpi: 450,
+      ...ARTWORK_INPUT,
+    },
+    io
+  );
+  assert.equal(res.ok, true, res.error);
+  const pp = res.printPrep!;
+  assert.equal(pp.positionWritten, true, 'a posição é gravada mesmo com A4 na fonte');
+  assert.equal(pp.positionFallback, false);
+  assert.equal(pp.mediaIsA3Portrait, true);
+  assert.equal(pp.mediaWidthMm, 297, 'a mídia do cálculo é a folha-alvo A3');
+  assert.ok(Math.abs(pp.leftMm ?? 0) < 0.05, `Left centrado para A3 ≈ 0 (veio ${pp.leftMm})`);
+  assert.equal(pp.paperSizeWritten, true, 'dmPaperSize gravado para A3');
+  assert.equal(pp.paperSizeManualStep, undefined);
+  assert.ok(
+    (pp.warnings ?? []).some(w => /folha gravada no arquivo era 210/.test(w)),
+    'a divergência com a folha da fonte vira aviso, não bloqueio'
+  );
+  assert.equal(res.record?.printPrep.status, 'written');
+
+  const copyBytes = written.get('C:\\loja\\cartaz expositor-driver-a3-450.psd')!;
+  const copy = readPsd(toArrayBuffer(copyBytes), { throwForMissingFeatures: false }) as Psd;
+  const ps = copy.imageResources?.printScale;
+  assert.equal(ps?.style, 'user defined');
+  assert.equal(ps?.scale, 1, '100% gravado');
+  assert.equal(ps?.y, 0, 'Top 0 gravado');
+  assert.ok(Math.abs(ps?.x ?? 0) < 0.001, 'x = Left centrado para A3 (NÃO o 1,25 verbatim da fonte)');
+  assert.equal(copy.imageResources?.printStyle?.resolution?.value, 450, '1083 no PPI-alvo');
+
+  // 1085: SOMENTE o campo dmPaperSize muda (9/A4 → 8/A3); todos os
+  // demais bytes do bloco — inclusive os privados do driver — são
+  // idênticos aos da fonte.
+  const srcDm = rawImageResource(sourceBytes, 1085)!;
+  const copyDm = rawImageResource(copyBytes, 1085)!;
+  assert.ok(srcDm && copyDm, '1085 presente nos dois arquivos');
+  assert.equal(copyDm.length, srcDm.length, 'o bloco não muda de tamanho');
+  const baseOff = locateDevModeBase(new Uint8Array(srcDm));
+  assert.ok(baseOff !== null, 'base do DEVMODE localizada na fixture');
+  const srcView = new DataView(srcDm.buffer, srcDm.byteOffset, srcDm.byteLength);
+  const copyView = new DataView(copyDm.buffer, copyDm.byteOffset, copyDm.byteLength);
+  assert.equal(srcView.getInt16(baseOff! + 78, true), 9, 'a fonte trazia DMPAPER_A4');
+  assert.equal(copyView.getInt16(baseOff! + 78, true), 8, 'a cópia sai com DMPAPER_A3');
+  for (let i = 0; i < srcDm.length; i += 1) {
+    if (i === baseOff! + 78 || i === baseOff! + 79) continue;
+    assert.equal(copyDm[i], srcDm[i], `byte ${i} do 1085 fora do dmPaperSize deve ser idêntico`);
   }
+});
+
+test('ED-06/sem DevMode (config pronta 2026-12-16): posição gravada para A3; papel cai no fallback reportado', async () => {
+  const source = buildExpositorSourceBuffer({ devMode: null });
+  const { io, written } = memoryIo(source);
+  const res = await prepareExpositorDriverPsdDirect(
+    {
+      sourcePsdPath: 'C:\\loja\\cartaz.psd',
+      outputPsdPath: 'C:\\loja\\cartaz expositor-driver-a3-450.psd',
+      mode: 'oferta',
+      targetPpi: 450,
+      ...ARTWORK_INPUT,
+    },
+    io
+  );
+  assert.equal(res.ok, true, res.error);
+  const pp = res.printPrep!;
+  assert.equal(pp.positionWritten, true, 'sem DEVMODE a posição AINDA é gravada (folha-alvo forçada)');
+  assert.equal(pp.positionFallback, false);
+  assert.equal(pp.paperSizeWritten, false, 'sem DEVMODE não há onde gravar o tamanho do papel');
+  assert.match(pp.paperSizeManualStep ?? '', /A3/, 'o passo manual restante é informado no resultado');
+  const copy = readPsd(toArrayBuffer(written.get('C:\\loja\\cartaz expositor-driver-a3-450.psd')!), {
+    throwForMissingFeatures: false,
+  }) as Psd;
+  assert.equal(copy.imageResources?.printScale?.scale, 1);
+  assert.ok(Math.abs(copy.imageResources?.printScale?.x ?? 0) < 0.001, 'Left centrado para A3');
+  assert.equal(copy.imageResources?.windowsDevMode, undefined, 'nenhum DEVMODE é inventado');
 });
 
 test('ED-06/sem-blocos: PSD sem blocos de impressão gera a cópia sem ganhá-los', async () => {
@@ -498,12 +564,16 @@ test('ED-06/sem-blocos: PSD sem blocos de impressão gera a cópia sem ganhá-lo
     io
   );
   assert.equal(res.ok, true, res.error);
-  assert.equal(res.printPrep?.positionWritten, false);
+  assert.equal(res.printPrep?.positionWritten, false, 'sem blocos, a posição continua em fallback (nada é inventado)');
+  assert.match(res.printPrep?.manualSteps ?? '', /100%/, 'o passo manual da posição é reportado');
+  assert.equal(res.printPrep?.paperSizeWritten, false, 'sem DEVMODE, o tamanho do papel também cai no fallback');
+  assert.match(res.printPrep?.paperSizeManualStep ?? '', /A3/, 'o passo manual do papel é reportado');
   const copy = readPsd(toArrayBuffer(written.get('C:\\loja\\cartaz expositor-driver-a3-300.psd')!), {
     throwForMissingFeatures: false,
   }) as Psd;
   assert.equal(copy.imageResources?.printScale, undefined, 'nenhum 1062 criado');
   assert.equal(copy.imageResources?.printStyle, undefined, 'nenhum 1083 criado');
+  assert.equal(copy.imageResources?.windowsDevMode, undefined, 'nenhum 1085 criado');
   assert.equal(copy.imageResources?.resolutionInfo?.horizontalResolution, 300, 'o ResolutionInfo, esse sim, é gravado');
 });
 

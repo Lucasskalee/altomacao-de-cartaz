@@ -29,11 +29,20 @@
  *   analyzePsd tem teto de 80 MB/512 MB que ela excede);
  * - registro XMP PRÓPRIO (`expositorDriver`), separado do `conversion`
  *   (D4: sem volta guiada na v1 — o original intacto é a referência);
- * - impressão gravada pelo mecanismo de tamanho real, SOMENTE quando a
- *   mídia validada do DEVMODE é A3 retrato (D6): 100%, sem fit, Top 0,
- *   Left calculado e `printStyle.resolution` no PPI-alvo. Fora disso,
- *   fallback atual (posição verbatim) + checklist CS6/Epson. O DEVMODE
- *   nunca é reescrito e o app nunca promete ligar o "2x2 Pôster".
+ * - impressão gravada pelo mecanismo de tamanho real. Na v1 (D6) ela
+ *   só era gravada quando a mídia validada do DEVMODE já era A3
+ *   retrato; desde 2026-12-16 (autorização do Lucas, após ele
+ *   configurar na mão no CS6 uma cópia de origem A4), a cópia nasce
+ *   com a "configuração de impressão pronta": a posição é SEMPRE
+ *   gravada para A3 (folha-alvo forçada — 100%, sem fit, Top 0, Left
+ *   centrado para 297 mm, `printStyle.resolution` no PPI-alvo) e o
+ *   campo dmPaperSize do DEVMODE é gravado para A3 quando o bloco é
+ *   válido (só esse campo; os bytes privados do driver ficam byte a
+ *   byte idênticos). Fallback honesto, reportado no resultado: sem
+ *   blocos de impressão (1062/1083) a posição não é gravada e nenhum
+ *   bloco é inventado; sem DEVMODE válido o tamanho do papel não é
+ *   gravado e o passo manual restante é informado. O app nunca
+ *   promete ligar o "2x2 Pôster" (byte privado do driver Epson).
  */
 
 import { readPsd, writePsd, type Psd } from 'ag-psd';
@@ -43,7 +52,9 @@ import {
   applyConversionToPsd,
   applyRealSizePrintSettings,
   mapArtworkGeometryForConversion,
+  setDevModePaperSize,
   snapshotSourcePrintSettings,
+  DMPAPER_A3,
   type FormatConversionPlan,
   type PrintPrepReport,
 } from './formatConversion';
@@ -197,12 +208,22 @@ export function applyTargetResolutionInfo(psd: Psd, targetPpi: number): void {
 }
 
 // ---------------------------------------------------------------------------
-// Preparação de impressão — variante A3 do tamanho real (D6)
+// Preparação de impressão — "configuração pronta" para A3 (2026-12-16;
+// substitui a regra D6 original, que só gravava com mídia A3 na fonte)
 // ---------------------------------------------------------------------------
 
 export type ExpositorDriverPrintPrepReport = PrintPrepReport & {
-  /** A mídia validada do DEVMODE é A3 retrato (297 × 420 mm ± 1 mm). */
+  /**
+   * A configuração de impressão gravada mira a folha A3 retrato
+   * (297 × 420 mm): posição escrita para a folha-alvo. (Até
+   * 2026-12-15 este campo significava "a mídia do DEVMODE da fonte
+   * já era A3"; com a configuração pronta, a folha-alvo é sempre A3.)
+   */
   mediaIsA3Portrait: boolean;
+  /** O campo dmPaperSize do DEVMODE da cópia foi gravado para A3. */
+  paperSizeWritten: boolean;
+  /** Passo manual restante quando o tamanho do papel não foi gravado. */
+  paperSizeManualStep?: string;
   /** O que continua sendo conferência do operador no CS6/driver. */
   driverChecklist: string[];
 };
@@ -219,23 +240,42 @@ function applyExpositorDriverPrintSettings(
   plan: ExpositorDriverPrepPlan
 ): { report: ExpositorDriverPrintPrepReport; snapshot: ReturnType<typeof snapshotSourcePrintSettings> } {
   const snapshot = snapshotSourcePrintSettings(psd);
+  // Posição/escala: folha-alvo FORÇADA para A3 — a cópia É A3 por
+  // construção, então a gravação não depende mais da mídia que a
+  // fonte trazia gravada (a divergência vira aviso no relatório).
   const base = applyRealSizePrintSettings(psd, {
     imageWidthMm: (plan.targetCanvas.width / plan.targetPpi) * MM_PER_INCH,
     ppi: plan.targetPpi,
-    requireMedia: {
+    targetMedia: {
       widthMm: EXPOSITOR_DRIVER_TARGET_MM.width,
       heightMm: EXPOSITOR_DRIVER_TARGET_MM.height,
       label: 'A3 vertical (297 × 420 mm)',
     },
     syncStyleResolution: true,
   });
+  // Tamanho do papel no DEVMODE: DEPOIS da etapa acima, para a
+  // leitura da mídia dela (avisos) refletir a folha ORIGINAL da
+  // fonte. Só o campo dmPaperSize muda; o restante do bloco é
+  // preservado byte a byte por `setDevModePaperSize`.
+  const paper = setDevModePaperSize(psd, DMPAPER_A3);
   const mediaIsA3Portrait = Boolean(
     base.positionWritten &&
       base.mediaWidthMm !== undefined &&
       Math.abs(base.mediaWidthMm - EXPOSITOR_DRIVER_TARGET_MM.width) <= 1
   );
   return {
-    report: { ...base, mediaIsA3Portrait, driverChecklist: EXPOSITOR_DRIVER_CHECKLIST },
+    report: {
+      ...base,
+      mediaIsA3Portrait,
+      paperSizeWritten: paper.written,
+      ...(paper.written
+        ? {}
+        : {
+            paperSizeManualStep:
+              'O tamanho do papel não foi gravado no arquivo (a origem não trazia um DEVMODE válido): no driver da Epson, confira "Tamanho do documento" = A3 (297 × 420 mm) antes de imprimir.',
+          }),
+      driverChecklist: EXPOSITOR_DRIVER_CHECKLIST,
+    },
     snapshot,
   };
 }

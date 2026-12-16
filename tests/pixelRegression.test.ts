@@ -3663,12 +3663,32 @@ test('P62. Expositor/driver ED-03 (Achocolatado real → A3 @450): canvas 5262×
     'P62: o ResolutionInfo da cópia é o PPI-ALVO (a fonte é 300 — vazar 300 era a armadilha medida)'
   );
   // Os blocos que a preparação não edita sobrevivem byte a byte no
-  // fixture real (1085 só é lido; 1011/10000 não são tocados).
+  // fixture real (1011/10000 não são tocados). O 1085 tem UMA exceção
+  // autorizada (2026-12-16, "configuração de impressão pronta"): o
+  // campo dmPaperSize é gravado para A3 na cópia — todos os outros
+  // bytes do bloco, idênticos. (Até 2026-12-15 o 1085 era só lido e
+  // este teste exigia igualdade total.)
   const fixtureBytes = new Uint8Array(readFileSync(FIXTURE_PSD));
-  for (const id of [1085, 1011, 10000]) {
+  for (const id of [1011, 10000]) {
     const a = rawPsdResource(fixtureBytes, id);
     const b = rawPsdResource(bytes, id);
     assert.ok(a && b && Buffer.from(a).equals(Buffer.from(b)), `P62: bloco ${id} byte a byte igual ao fixture`);
+  }
+  {
+    const { locateDevModeBase } = await import('../src/features/scantech/formatConversion');
+    const a = rawPsdResource(fixtureBytes, 1085);
+    const b = rawPsdResource(bytes, 1085);
+    assert.ok(a && b, 'P62: bloco 1085 presente no fixture e na cópia');
+    assert.equal(b!.length, a!.length, 'P62: o 1085 não muda de tamanho');
+    const baseOff = locateDevModeBase(new Uint8Array(a!));
+    assert.ok(baseOff !== null, 'P62: base do DEVMODE localizada no fixture real');
+    const copyView = new DataView(b!.buffer, b!.byteOffset, b!.byteLength);
+    assert.equal(copyView.getInt16(baseOff! + 78, true), 8, 'P62: dmPaperSize da cópia = A3 (DMPAPER_A3)');
+    assert.equal(result.printPrep?.paperSizeWritten, true, 'P62: o relatório confirma a gravação do papel');
+    for (let i = 0; i < a!.length; i += 1) {
+      if (i === baseOff! + 78 || i === baseOff! + 79) continue;
+      assert.equal(b![i], a![i], `P62: byte ${i} do 1085 fora do dmPaperSize deve ser idêntico ao fixture`);
+    }
   }
 
   // Paridade prévia×PSD (ED-03) em duas camadas:

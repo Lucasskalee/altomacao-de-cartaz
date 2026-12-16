@@ -2172,7 +2172,13 @@ export default function App() {
       showChecklist = true;
       printNote = pp?.manualSteps
         ? pp.manualSteps
-        : 'A posição de impressão não foi gravada (a folha gravada no arquivo não é A3 vertical ou os blocos estão ausentes) — confira no CS6 pelo checklist.';
+        : 'A posição de impressão não foi gravada (os blocos de impressão estão ausentes no arquivo de origem) — confira no CS6 pelo checklist.';
+    }
+    if (pp?.paperSizeWritten) {
+      printNote += ' O tamanho do papel (A3) também foi gravado no arquivo.';
+    } else if (pp?.paperSizeManualStep) {
+      printNote += ` ${pp.paperSizeManualStep}`;
+      showChecklist = true;
     }
     const warningsNote = pp && pp.warnings.length > 0 ? ` Atenção: ${pp.warnings.join(' ')}` : '';
     setExpositorResult({

@@ -546,7 +546,13 @@ export function applyConversionToPsd(psd: Psd, plan: FormatConversionPlan): void
 // zero no fixture) não carregam escala/posição da imagem: nunca são
 // alterados. O 1085 (WindowsDevMode) só é LIDO, para a mídia — nunca
 // reescrito (é blob do driver; no fixture, dmScale = 100 inativo, ou
-// seja, puro page setup). O cropRect do 1083 fica intocado: está
+// seja, puro page setup). EXCEÇÃO PONTUAL (2026-12-16, autorizada
+// pelo Lucas, SÓ na cópia do Expositor 2×2/driver): o campo
+// dmPaperSize do DEVMODE é gravado para A3 por
+// `setDevModePaperSize` — um único campo padrão do Windows, com
+// todos os demais bytes do bloco (inclusive os privados do driver)
+// byte a byte idênticos; a conversão comum e a montagem continuam
+// sem tocar no 1085. O cropRect do 1083 fica intocado: está
 // dormente (cropWhenPrinting = false) e sua semântica é de recorte do
 // documento, não de posição na folha. O retrato pré-ajuste vai para o
 // registro `conversion` (sourcePrintSettings) e a volta o restaura.
@@ -694,6 +700,81 @@ export function readPrintMediaFromDevMode(
   return null;
 }
 
+// --- Tamanho do papel no DEVMODE (1085) — escrita de UM campo ---------
+//
+// Adição de 2026-12-16 (autorizada pelo Lucas) para a cópia do
+// Expositor 2×2/driver nascer com a "configuração de impressão
+// pronta": além da escala/posição (1062/1083), o TAMANHO DO PAPEL
+// gravado no arquivo passa a ser A3. O DEVMODE é um blob do driver e
+// a regra histórica é nunca reescrevê-lo; a exceção é cirúrgica:
+// apenas o campo padrão `dmPaperSize` (int16 no deslocamento 78 do
+// DEVMODE, layout público do Windows) é alterado, sobre uma CÓPIA do
+// bloco — todos os outros bytes, inclusive os privados do driver
+// (onde mora, por exemplo, o "Multi pg"/2x2 Pôster da Epson, que
+// continua sendo ajuste manual no driver), ficam byte a byte
+// idênticos. A base do DEVMODE dentro do bloco é localizada pela
+// MESMA validação estrita da leitura (versão + dmSize íntegro +
+// campo dentro dos limites); sem bloco ou sem validação, nada é
+// tocado e o chamador reporta o passo manual restante.
+
+/** DMPAPER_A3 — código padrão do Windows para a folha A3. */
+export const DMPAPER_A3 = 8;
+
+/** Deslocamento do campo dmPaperSize dentro do DEVMODE. */
+const DM_PAPERSIZE_OFFSET = 78;
+
+/**
+ * Localiza a base do DEVMODE dentro do bloco 1085 (que pode trazer
+ * um prefixo do Photoshop), validando versão e dmSize. Retorna null
+ * quando nada valida — mesmo critério conservador da leitura.
+ */
+export function locateDevModeBase(devMode: Uint8Array | undefined): number | null {
+  if (!devMode || devMode.length < 100) return null;
+  const view = new DataView(devMode.buffer, devMode.byteOffset, devMode.byteLength);
+  for (let base = 0; base <= 64 && base + 100 <= devMode.length; base += 1) {
+    const specVersion = view.getUint16(base + 64, true);
+    if (specVersion !== 0x0400 && specVersion !== 0x0401) continue;
+    const dmSize = view.getUint16(base + 68, true);
+    if (dmSize < 188 || dmSize > 512 || base + dmSize > devMode.length) continue;
+    // O campo dmPaperSize (int16) precisa caber no DEVMODE declarado.
+    if (DM_PAPERSIZE_OFFSET + 2 > dmSize) continue;
+    return base;
+  }
+  return null;
+}
+
+export type DevModePaperSizeResult = {
+  /** O campo dmPaperSize foi gravado no bloco da cópia. */
+  written: boolean;
+  /** Valor encontrado antes da gravação (quando havia DEVMODE válido). */
+  paperSizeBefore?: number;
+  /** Motivo honesto quando nada foi gravado. */
+  reason?: string;
+};
+
+/**
+ * Grava SOMENTE o campo dmPaperSize do DEVMODE (1085) do PSD —
+ * nenhum outro byte do bloco muda. Sem bloco ou com bloco inválido,
+ * retorna `written: false` com o motivo, sem tocar em nada.
+ */
+export function setDevModePaperSize(psd: Psd, paperSize: number): DevModePaperSizeResult {
+  const ir = psd.imageResources;
+  const devMode = ir?.windowsDevMode;
+  if (!devMode) {
+    return { written: false, reason: 'o arquivo não traz o bloco de configurações da impressora (DEVMODE)' };
+  }
+  const base = locateDevModeBase(devMode);
+  if (base === null) {
+    return { written: false, reason: 'o DEVMODE gravado no arquivo não pôde ser validado com segurança' };
+  }
+  const view = new DataView(devMode.buffer, devMode.byteOffset, devMode.byteLength);
+  const paperSizeBefore = view.getInt16(base + DM_PAPERSIZE_OFFSET, true);
+  const next = new Uint8Array(devMode);
+  new DataView(next.buffer).setInt16(base + DM_PAPERSIZE_OFFSET, paperSize, true);
+  ir!.windowsDevMode = next;
+  return { written: true, paperSizeBefore };
+}
+
 // --- Preparação única: imprimir em tamanho real ---
 
 const MM_PER_INCH = 25.4;
@@ -778,6 +859,18 @@ export function applyRealSizePrintSettings(
      */
     requireMedia?: { widthMm: number; heightMm: number; label: string };
     /**
+     * Folha-alvo FORÇADA (aditivo, 2026-12-16 — cópia do Expositor
+     * 2×2/driver com a "configuração de impressão pronta", autorizada
+     * pelo Lucas): quando presente, a posição calculada é gravada
+     * para ESTA folha, mesmo que a mídia lida do DEVMODE seja outra
+     * (ou ilegível) — a cópia É esta folha por construção, então a
+     * exigência do `requireMedia` não se aplica; a divergência com a
+     * folha gravada vira um aviso no relatório, não um fallback. Sem
+     * blocos de impressão (1062/1083), o fallback continua: nenhum
+     * bloco é inventado. Ausente, o comportamento é o de sempre.
+     */
+    targetMedia?: { widthMm: number; heightMm: number; label: string };
+    /**
      * Sincronizar `printStyle.resolution` com o PPI do arquivo ao gravar
      * a posição (aditivo, 2026-12-15): a preparação do Expositor muda o
      * PPI do documento, e o descritor 1083 carrega a resolução junto.
@@ -831,25 +924,44 @@ export function applyRealSizePrintSettings(
   if (!ir || (!ir.printScale && !ir.printStyle)) {
     return fallback('o arquivo não traz blocos de impressão gravados');
   }
-  if (!media) {
-    return fallback('a folha (mídia) gravada no arquivo não pôde ser lida com segurança');
-  }
-  if (input.requireMedia) {
-    const mediaMatches =
-      Math.abs(media.paperWidthMm - input.requireMedia.widthMm) <= 1 &&
-      Math.abs(media.paperHeightMm - input.requireMedia.heightMm) <= 1 &&
-      media.paperHeightMm >= media.paperWidthMm;
-    if (!mediaMatches) {
-      return fallback(
-        `a folha gravada no arquivo não é ${input.requireMedia.label} — a posição não foi forçada sobre a folha errada`
+  // Largura EFETIVA da mídia para o cálculo da posição: a folha do
+  // DEVMODE, ou a folha-alvo forçada (targetMedia) quando o chamador
+  // garante que a cópia É aquela folha — nesse caso a mídia gravada
+  // divergente não bloqueia a gravação; ela vira aviso no relatório.
+  let calcMediaWidthMm: number;
+  if (input.targetMedia) {
+    calcMediaWidthMm = input.targetMedia.widthMm;
+    if (
+      media &&
+      (Math.abs(media.paperWidthMm - input.targetMedia.widthMm) > 1 ||
+        Math.abs(media.paperHeightMm - input.targetMedia.heightMm) > 1)
+    ) {
+      warnings.push(
+        `A folha gravada no arquivo era ${media.paperWidthMm} × ${media.paperHeightMm} mm; a posição de impressão foi gravada para ${input.targetMedia.label}, que é a folha desta cópia.`
       );
     }
+  } else {
+    if (!media) {
+      return fallback('a folha (mídia) gravada no arquivo não pôde ser lida com segurança');
+    }
+    if (input.requireMedia) {
+      const mediaMatches =
+        Math.abs(media.paperWidthMm - input.requireMedia.widthMm) <= 1 &&
+        Math.abs(media.paperHeightMm - input.requireMedia.heightMm) <= 1 &&
+        media.paperHeightMm >= media.paperWidthMm;
+      if (!mediaMatches) {
+        return fallback(
+          `a folha gravada no arquivo não é ${input.requireMedia.label} — a posição não foi forçada sobre a folha errada`
+        );
+      }
+    }
+    calcMediaWidthMm = media.paperWidthMm;
   }
-  if (input.imageWidthMm > media.paperWidthMm + 0.5) {
+  if (input.imageWidthMm > calcMediaWidthMm + 0.5) {
     return fallback('a imagem em tamanho real é mais larga que a folha gravada');
   }
 
-  const leftMm = (media.paperWidthMm - input.imageWidthMm) / 2;
+  const leftMm = (calcMediaWidthMm - input.imageWidthMm) / 2;
   ir.printScale = {
     style: 'user defined',
     x: leftMm / MM_PER_INCH,
@@ -894,7 +1006,7 @@ export function applyRealSizePrintSettings(
     scaleAfter: 1,
     positionWritten: true,
     positionFallback: false,
-    mediaWidthMm: media.paperWidthMm,
+    mediaWidthMm: calcMediaWidthMm,
     leftMm,
     warnings,
   };
