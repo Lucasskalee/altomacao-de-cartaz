@@ -14,6 +14,8 @@ import {
   applyUnitPriceToProduct,
   calculateBoxPriceCents,
   normalizeBoxQuantity,
+  isBoxPriceSuppressedForDocument,
+  productWithEffectiveBoxPrice,
   recalculateBoxPriceForProduct,
   resolveEffectiveBoxPriceCents,
 } from '../features/cartazes/boxPrice';
@@ -50,7 +52,7 @@ import {
 } from '../features/psd/sourceRelink';
 import { analyzePsd, buildArtwork } from '../features/psd/importer';
 import { hasUnmappedTextLayersInArtwork, prepareLinkedArtworkAutomatically } from '../features/psd/editLinkedArtwork';
-import { exportDerivedPsdDirect, extractLayerAdjustmentsFromArtwork, extractArtworkPartBounds, extractArtworkPartTransforms, extractArtworkOriginalTexts } from '../features/scantech/directExport';
+import { exportDerivedPsdDirect, extractLayerAdjustmentsFromArtwork, extractLayerAdjustmentsForExport, extractArtworkPartBounds, extractArtworkPartTransforms, extractArtworkOriginalTexts } from '../features/scantech/directExport';
 import {
   computeConversionPlan,
   computeRestorePlan,
@@ -2046,7 +2048,10 @@ export function useCartaz(options?: UseCartazOptions) {
           const valPart = d.layout.artwork.priceParts.find(p => p.role === 'validity');
           const wholeVal = formatCentsBr(d.product.priceCents).split(',')[0];
           const fractionVal = formatCentsBr(d.product.priceCents).split(',')[1];
-          const effectiveBoxCents = resolveEffectiveBoxPriceCents(d.product);
+          // Regra de formato (2026-12-17): no A6 a faixa de caixa não sai
+          // nem no PSD salvo; os dados de caixa do documento são preservados.
+          const boxProduct = productWithEffectiveBoxPrice(d.product, d.layout.paper);
+          const effectiveBoxCents = resolveEffectiveBoxPriceCents(boxProduct);
           const boxWholeVal = effectiveBoxCents !== undefined
             ? String(Math.floor(effectiveBoxCents / 100))
             : undefined;
@@ -2078,7 +2083,7 @@ export function useCartaz(options?: UseCartazOptions) {
               whole: wholeVal,
               fraction: fractionVal,
               validityText: (d.product as any).validityText,
-              hasBoxPrice: Boolean((d.product as any).hasBoxPrice),
+              hasBoxPrice: Boolean((boxProduct as any).hasBoxPrice),
               boxQuantity: Number((d.product as any).boxQuantity) || 12,
               boxUnitLabel: ((d.product as any).boxUnitLabel as string) || 'UND.',
               boxWhole: boxWholeVal,
@@ -2088,7 +2093,10 @@ export function useCartaz(options?: UseCartazOptions) {
               unitBadgeMode: (d.product as any).unitBadgeMode,
               posterModel: getPosterModel(d),
               forcePriceExpansion: Boolean((d.product as any).priceExpansion),
-              layerAdjustments: extractLayerAdjustmentsFromArtwork(artworkForExport),
+              layerAdjustments: extractLayerAdjustmentsForExport(
+                artworkForExport,
+                isBoxPriceSuppressedForDocument(d.product, d.layout.paper)
+              ),
               artworkBounds: extractArtworkPartBounds(artworkForExport),
               artworkTransforms: extractArtworkPartTransforms(artworkForExport),
               artworkOriginalTexts: extractArtworkOriginalTexts(artworkForExport),

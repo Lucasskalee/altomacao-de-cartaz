@@ -2196,6 +2196,45 @@ export function extractArtworkOriginalTexts(
   return result;
 }
 
+/**
+ * Ajustes de exportação com a opção de ESCONDER as camadas nativas da
+ * faixa de caixa (regra de formato, 2026-12-17: no A6 a faixa nunca sai).
+ * Sem o flag, é exatamente `extractLayerAdjustmentsFromArtwork`. Com o
+ * flag, cada parte de caixa NÃO virtual ganha `hidden: true` — fundido
+ * com o ajuste manual existente, que é preservado (dx/dy/escala/rotação/
+ * texto/cor) — para o PSD exportado não mostrar a faixa que a prévia
+ * também não mostra. As camadas continuam no arquivo, apenas ocultas;
+ * os dados de caixa do documento não são tocados.
+ */
+export function extractLayerAdjustmentsForExport(
+  artwork: ImportedArtwork | null | undefined,
+  hideNativeBoxParts: boolean
+): Record<string, PsdLayerAdjustmentSpec> {
+  const result = extractLayerAdjustmentsFromArtwork(artwork);
+  if (!hideNativeBoxParts || !artwork) return result;
+  for (const part of artwork.boxParts ?? []) {
+    if (!part?.layerId || isVirtualBoxLayerId(part.layerId)) continue;
+    const existing = result[part.layerId];
+    if (existing) {
+      result[part.layerId] = { ...existing, hidden: true };
+    } else {
+      result[part.layerId] = {
+        layerId: part.layerId,
+        dx: 0,
+        dy: 0,
+        scale: 1,
+        hidden: true,
+        origBounds: part.bounds ? { ...part.bounds } : undefined,
+        origTransform:
+          Array.isArray(part.transform) && part.transform.length === 6
+            ? ([...part.transform] as [number, number, number, number, number, number])
+            : undefined,
+      };
+    }
+  }
+  return result;
+}
+
 export type ArtworkPartBounds = { left: number; top: number; right: number; bottom: number };
 
 /**

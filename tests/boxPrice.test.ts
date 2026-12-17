@@ -10,6 +10,10 @@ import {
   applyToggleBoxPriceToProduct,
   applyUnitPriceToProduct,
   calculateBoxPriceCents,
+  effectiveHasBoxPrice,
+  isBoxPriceSuppressedForDocument,
+  isBoxPriceSuppressedForPaper,
+  productWithEffectiveBoxPrice,
   recalculateBoxPriceForProduct,
   resolveEffectiveBoxPriceCents,
 } from '../src/features/cartazes/boxPrice';
@@ -17,7 +21,13 @@ import { formatCentsBr, posterFromDocument } from '../src/features/cartazes/pres
 import { applyProductFieldChange } from '../src/hooks/useCartaz';
 import { buildScheduledDocument, buildScheduledPoster } from '../src/features/ofertas/service';
 import { buildDynamicBoxParts } from '../src/components/editor/importedRenderer';
-import { exportDerivedPsdDirect } from '../src/features/scantech/directExport';
+import {
+  exportDerivedPsdDirect,
+  extractArtworkOriginalTexts,
+  extractArtworkPartBounds,
+  extractArtworkPartTransforms,
+  extractLayerAdjustmentsForExport,
+} from '../src/features/scantech/directExport';
 import { analyzePsd, buildArtwork } from '../src/features/psd/importer';
 import type { Cartaz, ImportedArtwork } from '../src/features/cartazes/types';
 
@@ -246,4 +256,143 @@ test('boxPrice: exportação PSD oficial (modelo_caixa.psd) grava novo preço de
   collect(parsed.children);
   assert.ok(allTexts.includes('59'), `PSD exportado deve conter inteiro da caixa '59', encontrado: ${allTexts.join(', ')}`);
   assert.ok(allTexts.includes('88'), `PSD exportado deve conter centavos da caixa '88', encontrado: ${allTexts.join(', ')}`);
+});
+
+test('boxPrice: regra de formato — A6 nunca mostra caixa; A5 e A4 mantêm (Lucas, 2026-12-17)', () => {
+  assert.equal(isBoxPriceSuppressedForPaper('A6'), true);
+  assert.equal(isBoxPriceSuppressedForPaper('A5'), false);
+  assert.equal(isBoxPriceSuppressedForPaper('A4'), false);
+  assert.equal(isBoxPriceSuppressedForPaper('A3'), false);
+  assert.equal(isBoxPriceSuppressedForPaper('expositor-a3-2x2'), false);
+  assert.equal(isBoxPriceSuppressedForPaper('custom'), false);
+  assert.equal(isBoxPriceSuppressedForPaper(undefined), false);
+
+  const product = makeBoxDoc().product;
+  assert.equal(effectiveHasBoxPrice(product, 'A6'), false);
+  assert.equal(effectiveHasBoxPrice(product, 'A5'), true);
+  assert.equal(effectiveHasBoxPrice(product, 'A4'), true);
+  assert.equal(effectiveHasBoxPrice({ hasBoxPrice: false }, 'A5'), false);
+  assert.equal(isBoxPriceSuppressedForDocument(product, 'A6'), true);
+  assert.equal(isBoxPriceSuppressedForDocument(product, 'A5'), false);
+  assert.equal(isBoxPriceSuppressedForDocument({ hasBoxPrice: false }, 'A6'), false);
+
+  // A visão efetiva NÃO altera o produto original: os dados de caixa ficam.
+  const suppressed = productWithEffectiveBoxPrice(product, 'A6');
+  assert.equal(suppressed.hasBoxPrice, false);
+  assert.equal(suppressed.boxPriceCents, product.boxPriceCents);
+  assert.equal(suppressed.boxQuantity, product.boxQuantity);
+  assert.equal(product.hasBoxPrice, true);
+  // Sem supressão, devolve o próprio objeto (nada muda nos outros formatos).
+  assert.equal(productWithEffectiveBoxPrice(product, 'A5'), product);
+  assert.equal(resolveEffectiveBoxPriceCents(suppressed), undefined);
+
+  // Prévia/impressão (posterFromDocument): A6 sem faixa, A5 e A4 com faixa.
+  const docA6 = makeBoxDoc();
+  docA6.layout = { ...docA6.layout, paper: 'A6' };
+  const posterA6 = posterFromDocument(docA6);
+  assert.equal(posterA6.hasBoxPrice, false);
+  assert.equal(posterA6.boxPrice, undefined);
+  assert.equal(posterA6.price, '5,39');
+
+  const docA5 = makeBoxDoc();
+  docA5.layout = { ...docA5.layout, paper: 'A5' };
+  const posterA5 = posterFromDocument(docA5);
+  assert.equal(posterA5.hasBoxPrice, true);
+  assert.equal(posterA5.boxPrice, '64,68');
+
+  const docA4 = makeBoxDoc();
+  docA4.layout = { ...docA4.layout, paper: 'A4' };
+  assert.equal(posterFromDocument(docA4).hasBoxPrice, true);
+  assert.equal(posterFromDocument(docA4).boxPrice, '64,68');
+
+  // O documento A6 continua guardando os dados de caixa.
+  assert.equal(docA6.product.hasBoxPrice, true);
+  assert.equal(docA6.product.boxPriceCents, 6468);
+});
+
+test('boxPrice: exportação PSD em A6 esconde TODAS as camadas nativas da faixa e mantém o preço unitário', async () => {
+  const templatePath = join(process.cwd(), 'public', 'templates', 'modelo_caixa.psd');
+  assert.ok(existsSync(templatePath), 'public/templates/modelo_caixa.psd deve existir');
+  const rawBuf = readFileSync(templatePath);
+  const arrayBuf = rawBuf.buffer.slice(rawBuf.byteOffset, rawBuf.byteOffset + rawBuf.byteLength);
+
+  const analysis = await analyzePsd(arrayBuf, 'modelo_caixa.psd', null);
+  const artwork = buildArtwork(analysis, analysis.suggested, analysis.templateSuggested);
+  const doc = makeBoxDoc({ priceCents: 269, boxQuantity: 12, boxPriceCents: 3228, boxPriceManual: false });
+  doc.layout = { template: 'imported-psd', paper: 'A6', orientation: 'portrait', artwork };
+
+  const edited = applyProductFieldChange(doc, '2,69', 'price', '4,99').document;
+  // Payload montado como os fluxos reais montam para um documento A6:
+  // produto com a caixa efetivamente desligada + ajustes escondendo a faixa.
+  const boxProduct = productWithEffectiveBoxPrice(edited.product, edited.layout.paper);
+  assert.equal(boxProduct.hasBoxPrice, false);
+  const effBox = resolveEffectiveBoxPriceCents(boxProduct);
+  assert.equal(effBox, undefined);
+  const suppressed = isBoxPriceSuppressedForDocument(edited.product, edited.layout.paper);
+  assert.equal(suppressed, true);
+
+  const exp = await exportDerivedPsdDirect({
+    sourcePsdBuffer: arrayBuf,
+    outputPsdPath: 'caixa-a6-sem-faixa.psd',
+    allowSamePath: true,
+    title: edited.product.name,
+    complement: edited.product.complement,
+    packaging: edited.product.unit,
+    whole: '4',
+    fraction: '99',
+    hasBoxPrice: Boolean(boxProduct.hasBoxPrice),
+    boxQuantity: 12,
+    boxUnitLabel: 'UND.',
+    boxWhole: undefined,
+    boxFraction: undefined,
+    posterModel: 'caixa',
+    layerAdjustments: extractLayerAdjustmentsForExport(artwork, suppressed),
+    artworkBounds: extractArtworkPartBounds(artwork),
+    artworkTransforms: extractArtworkPartTransforms(artwork),
+    artworkOriginalTexts: extractArtworkOriginalTexts(artwork),
+    roles: {
+      wholeLayerId: artwork.priceParts.find(p => p.role === 'whole')?.layerId,
+      fractionLayerId: artwork.priceParts.find(p => p.role === 'fraction')?.layerId,
+      boxDividerLayerId: artwork.boxParts?.find(p => p.role === 'boxDivider')?.layerId,
+      boxLabelLayerId: artwork.boxParts?.find(p => p.role === 'boxLabel')?.layerId,
+      boxQtyLayerId: artwork.boxParts?.find(p => p.role === 'boxQuantity')?.layerId,
+      boxWholeLayerId: artwork.boxParts?.find(p => p.role === 'boxWhole')?.layerId,
+      boxFractionLayerId: artwork.boxParts?.find(p => p.role === 'boxFraction')?.layerId,
+      boxFractionRuleLayerId: artwork.boxParts?.find(p => p.role === 'boxFractionRule')?.layerId,
+      boxDecimalLayerId: artwork.boxParts?.find(p => p.role === 'boxDecimal')?.layerId,
+    },
+  });
+
+  assert.equal(exp.ok, true, exp.ok ? '' : exp.error);
+  assert.ok(exp.bytes && exp.bytes.byteLength > 1000);
+  const parsed = readPsd(Buffer.from(exp.bytes!), { skipLayerImageData: true, skipCompositeImageData: true });
+
+  const layers: { name: string; hidden: boolean; text?: string }[] = [];
+  const collect = (nodes?: typeof parsed.children) => {
+    for (const n of nodes ?? []) {
+      layers.push({ name: n.name ?? '', hidden: Boolean(n.hidden), text: n.text?.text });
+      if (n.children) collect(n.children);
+    }
+  };
+  collect(parsed.children);
+  const byName = (name: string) => layers.find(l => l.name === name);
+
+  // Faixa inteira oculta no PSD A6 (rótulo, quantidade, preço da caixa,
+  // divisor e vírgula da caixa) — nada de "CAIXA COM 12 UND." solto sem preço.
+  assert.equal(byName('CAIXA COM ')?.hidden, true, 'rótulo da caixa deve ficar oculto no A6');
+  assert.equal(byName('12 UND. ')?.hidden, true, 'quantidade da caixa deve ficar oculta no A6');
+  assert.equal(byName('32')?.hidden, true, 'inteiro da caixa deve ficar oculto no A6');
+  assert.equal(byName('28')?.hidden, true, 'centavos da caixa devem ficar ocultos no A6');
+  assert.equal(byName('Rectangle 2 cópia')?.hidden, true, 'divisor da faixa deve ficar oculto no A6');
+  assert.equal(byName(',  cópia 3')?.hidden, true, 'vírgula da caixa deve ficar oculta no A6');
+
+  // Preço unitário atualizado e visível.
+  const whole = layers.find(l => l.text === '4');
+  const fraction = layers.find(l => l.text === '99' && !l.hidden);
+  assert.ok(whole && !whole.hidden, 'inteiro unitário deve estar visível com o novo preço');
+  assert.ok(fraction, 'centavos unitários devem estar visíveis com o novo preço');
+
+  // Nenhum texto visível da faixa restou.
+  const visibleTexts = layers.filter(l => !l.hidden).map(l => (l.text ?? '').trim());
+  assert.ok(!visibleTexts.some(t => /caixa\s+com/i.test(t)), 'nenhum texto visível de caixa no A6');
 });

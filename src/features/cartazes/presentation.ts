@@ -1,7 +1,7 @@
 import type { Cartaz, ImportedArtwork, ImportedLayout } from './types';
 import type { Poster } from '../../components/editor/PosterView';
 import { priceToCents } from './validation';
-import { normalizeBoxQuantity, resolveEffectiveBoxPriceCents } from './boxPrice';
+import { effectiveHasBoxPrice, normalizeBoxQuantity, resolveEffectiveBoxPriceCents } from './boxPrice';
 
 export function formatCentsBr(priceCents: number): string {
   if (!Number.isSafeInteger(priceCents) || priceCents < 0) return '0,00';
@@ -32,9 +32,14 @@ export function posterFromDocument(document: Cartaz, priceOverride?: string): Po
   const artwork: ImportedArtwork | undefined =
     document.layout.template === 'imported-psd' ? (document.layout as ImportedLayout).artwork : undefined;
   const effectiveCents = safePriceCents(priceOverride, product.priceCents);
-  const hasBoxPrice = Boolean(product.hasBoxPrice);
+  // Regra de formato (2026-12-17): no A6 a faixa de caixa nunca sai, mesmo
+  // com os dados de caixa gravados no documento. Vale para prévia,
+  // impressão, miniaturas e PNG, que todos passam por esta função.
+  const hasBoxPrice = effectiveHasBoxPrice(product, document.layout.paper);
   const boxQuantity = normalizeBoxQuantity(product.boxQuantity);
-  const effectiveBoxCents = resolveEffectiveBoxPriceCents(product, effectiveCents);
+  const effectiveBoxCents = hasBoxPrice
+    ? resolveEffectiveBoxPriceCents(product, effectiveCents)
+    : undefined;
   const boxPrice = effectiveBoxCents !== undefined ? formatCentsBr(effectiveBoxCents) : undefined;
 
   return {

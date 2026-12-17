@@ -3,7 +3,7 @@ import { isTauri } from '@tauri-apps/api/core';
 import { PosterView, type Poster } from '../editor/PosterView';
 import { hasInvertedPsdPriceParts, isVirtualBoxLayerId, repairInvertedPsdArtwork } from '../editor/importedRenderer';
 import { posterFromDocument } from '../../features/cartazes/presentation';
-import { applyUnitPriceToProduct, resolveEffectiveBoxPriceCents } from '../../features/cartazes/boxPrice';
+import { applyUnitPriceToProduct, effectiveHasBoxPrice, isBoxPriceSuppressedForDocument, productWithEffectiveBoxPrice, resolveEffectiveBoxPriceCents } from '../../features/cartazes/boxPrice';
 import { serialize } from '../../features/cartazes/serialization';
 import { findCartazesByF7, indexCartazes, type IndexedCartaz } from '../../features/cartazes/f7';
 import { chooseSave, remove as removeLibraryFile, saveDocument, saveExportDocument } from '../../features/cartazes/storage';
@@ -80,7 +80,7 @@ import {
   stripWindowsExtendedPrefix,
   type UniqueExportSubfolderResult,
 } from '../../features/scantech/service';
-import { exportDerivedPsdDirect, extractLayerAdjustmentsFromArtwork, extractArtworkPartBounds, extractArtworkPartTransforms, extractArtworkOriginalTexts } from '../../features/scantech/directExport';
+import { exportDerivedPsdDirect, extractLayerAdjustmentsForExport, extractArtworkPartBounds, extractArtworkPartTransforms, extractArtworkOriginalTexts } from '../../features/scantech/directExport';
 import type { ScannedPsdEntry, ScantechExportJob } from '../../features/scantech/types';
 import { readPsdByPath } from '../../features/psd/service';
 import { analyzePsd, buildArtwork } from '../../features/psd/importer';
@@ -1346,7 +1346,12 @@ export function OfferFolders({
 
               const wholeVal = parts.whole;
               const fractionVal = parts.fraction;
-              const projectedProduct = applyUnitPriceToProduct(doc.product, item.scheduledPriceCents);
+              // Regra de formato (2026-12-17): no A6 a faixa de caixa não
+              // sai nem no PSD em lote; dados de caixa preservados no doc.
+              const projectedProduct = applyUnitPriceToProduct(
+                productWithEffectiveBoxPrice(doc.product, doc.layout.paper),
+                item.scheduledPriceCents
+              );
               const effectiveBoxCents = resolveEffectiveBoxPriceCents(projectedProduct);
               const boxWholeVal = effectiveBoxCents !== undefined
                 ? String(Math.floor(effectiveBoxCents / 100))
@@ -1372,13 +1377,16 @@ export function OfferFolders({
                   whole: wholeVal,
                   fraction: fractionVal,
                   validityText: targetValidity || undefined,
-                  hasBoxPrice: Boolean((doc.product as any).hasBoxPrice),
+                  hasBoxPrice: effectiveHasBoxPrice(doc.product, doc.layout.paper),
                   boxQuantity: Number((doc.product as any).boxQuantity) || 12,
                   boxUnitLabel: ((doc.product as any).boxUnitLabel as string) || 'UND.',
                   boxWhole: boxWholeVal,
                   boxFraction: boxFractionVal,
                   forcePriceExpansion: Boolean((doc.product as any).priceExpansion),
-                  layerAdjustments: extractLayerAdjustmentsFromArtwork(artwork),
+                  layerAdjustments: extractLayerAdjustmentsForExport(
+                    artwork,
+                    isBoxPriceSuppressedForDocument(doc.product, doc.layout.paper)
+                  ),
                   artworkBounds: extractArtworkPartBounds(artwork),
                   artworkTransforms: extractArtworkPartTransforms(artwork),
                   artworkOriginalTexts: extractArtworkOriginalTexts(artwork),
@@ -2282,7 +2290,12 @@ export function OfferFolders({
         ? doc.product.validityText.trim()
         : campaignValidity;
 
-    const projectedProduct = applyUnitPriceToProduct(doc.product, scheduledCents);
+    // Regra de formato (2026-12-17): no A6 a faixa de caixa não sai nem no
+    // PSD; os dados de caixa do documento são preservados.
+    const projectedProduct = applyUnitPriceToProduct(
+      productWithEffectiveBoxPrice(doc.product, doc.layout.paper),
+      scheduledCents
+    );
     const effectiveBoxCents = resolveEffectiveBoxPriceCents(projectedProduct);
     const boxWholeVal = effectiveBoxCents !== undefined
       ? String(Math.floor(effectiveBoxCents / 100))
@@ -2307,13 +2320,16 @@ export function OfferFolders({
       whole: parts.whole,
       fraction: parts.fraction,
       validityText: targetValidity || undefined,
-      hasBoxPrice: Boolean((doc.product as any).hasBoxPrice),
+      hasBoxPrice: effectiveHasBoxPrice(doc.product, doc.layout.paper),
       boxQuantity: Number((doc.product as any).boxQuantity) || 12,
       boxUnitLabel: ((doc.product as any).boxUnitLabel as string) || 'UND.',
       boxWhole: boxWholeVal,
       boxFraction: boxFractionVal,
       forcePriceExpansion: Boolean((doc.product as any).priceExpansion),
-      layerAdjustments: extractLayerAdjustmentsFromArtwork(artwork),
+      layerAdjustments: extractLayerAdjustmentsForExport(
+        artwork,
+        isBoxPriceSuppressedForDocument(doc.product, doc.layout.paper)
+      ),
       artworkBounds: extractArtworkPartBounds(artwork),
       artworkTransforms: extractArtworkPartTransforms(artwork),
       artworkOriginalTexts: extractArtworkOriginalTexts(artwork),

@@ -12,7 +12,7 @@ import type { Cartaz, Library as LibraryData } from './features/cartazes/types';
 import { F7Field } from './components/editor/F7Field';
 import { useF7Matches } from './hooks/useF7Matches';
 import { formatCentsBr, posterFromDocument } from './features/cartazes/presentation';
-import { calculateBoxPriceCents, normalizeBoxQuantity, resolveEffectiveBoxPriceCents } from './features/cartazes/boxPrice';
+import { calculateBoxPriceCents, isBoxPriceSuppressedForDocument, normalizeBoxQuantity, productWithEffectiveBoxPrice, resolveEffectiveBoxPriceCents } from './features/cartazes/boxPrice';
 import { PriceImport } from './components/importacao/PriceImport';
 import { OfferFolders, type BatchEditItem } from './components/ofertas/OfferFolders';
 import type { OfferCampaign } from './features/ofertas/types';
@@ -77,7 +77,7 @@ import { PrintHistoryModal } from './components/history/PrintHistoryModal';
 import { expandExpositorToA3Posters } from './features/formatos/expositor';
 import { priceToCents } from './features/cartazes/validation';
 import { isTauri } from '@tauri-apps/api/core';
-import { exportDerivedPsdDirect, extractLayerAdjustmentsFromArtwork, extractArtworkPartBounds, extractArtworkPartTransforms, extractArtworkOriginalTexts } from './features/scantech/directExport';
+import { exportDerivedPsdDirect, extractLayerAdjustmentsForExport, extractArtworkPartBounds, extractArtworkPartTransforms, extractArtworkOriginalTexts } from './features/scantech/directExport';
 import { computeConversionPlan } from './features/scantech/formatConversion';
 import {
   computeExpositorDriverPlan,
@@ -2004,7 +2004,10 @@ export default function App() {
 
     const wholeVal = formatCentsBr(d.product.priceCents).split(',')[0];
     const fractionVal = formatCentsBr(d.product.priceCents).split(',')[1];
-    const effectiveBoxCents = resolveEffectiveBoxPriceCents(d.product);
+    // Regra de formato (2026-12-17): no A6 a faixa de caixa não sai nem no
+    // PSD exportado; os dados de caixa do documento são preservados.
+    const boxProduct = productWithEffectiveBoxPrice(d.product, d.layout.paper);
+    const effectiveBoxCents = resolveEffectiveBoxPriceCents(boxProduct);
     const boxWholeVal = effectiveBoxCents !== undefined
       ? formatCentsBr(effectiveBoxCents).split(',')[0]
       : undefined;
@@ -2014,7 +2017,7 @@ export default function App() {
 
     let sourcePath = d.layout.template === 'imported-psd' ? d.layout.artwork.source.sourcePath : undefined;
     let sourceBuffer: ArrayBuffer | undefined;
-    const isCaixaMode = Boolean(d.product.hasBoxPrice);
+    const isCaixaMode = Boolean(boxProduct.hasBoxPrice);
     const hasExistingCaixaLayers = d.layout.template === 'imported-psd' &&
       d.layout.artwork.layers.some(l => /caixa\s*com/i.test(l.name || l.text || ''));
     const hasExistingVencimentoLayers = d.layout.template === 'imported-psd' && (
@@ -2053,7 +2056,7 @@ export default function App() {
       whole: wholeVal,
       fraction: fractionVal,
       validityText: d.product.validityText,
-      hasBoxPrice: Boolean(d.product.hasBoxPrice),
+      hasBoxPrice: Boolean(boxProduct.hasBoxPrice),
       boxQuantity: Number(d.product.boxQuantity) || 12,
       boxUnitLabel: d.product.boxUnitLabel || 'UND.',
       boxWhole: boxWholeVal,
@@ -2065,7 +2068,10 @@ export default function App() {
       posterModel: editor.posterModel,
       forcePriceExpansion: Boolean(d.product.priceExpansion),
       ...(compatibleV1 ? { metadataVersion: 1 as const } : {}),
-      layerAdjustments: extractLayerAdjustmentsFromArtwork(artwork),
+      layerAdjustments: extractLayerAdjustmentsForExport(
+        artwork,
+        isBoxPriceSuppressedForDocument(d.product, d.layout.paper)
+      ),
       artworkBounds: extractArtworkPartBounds(artwork),
       artworkTransforms: extractArtworkPartTransforms(artwork),
       artworkOriginalTexts: extractArtworkOriginalTexts(artwork),
@@ -3372,6 +3378,12 @@ export default function App() {
                   />
                   <span>Ativar Caixa Fechada (Atacado / Combo)</span>
                 </label>
+
+                {editor.document.layout.paper === 'A6' && Boolean(editor.document.product.hasBoxPrice) && (
+                  <p className="sk-box-note">
+                    No formato A6 a faixa de caixa não sai na prévia, na impressão nem no PSD — só a partir do A5. Os dados da caixa ficam salvos neste cartaz.
+                  </p>
+                )}
 
                 {Boolean(editor.document.product.hasBoxPrice) && (
                   <div className="sk-box-grid">
