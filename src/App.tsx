@@ -132,6 +132,7 @@ import {
   getSectionShortcutTarget,
   hasActiveModalDialog,
   isOpenReferencePsdShortcut,
+  isQuickSearchShortcut,
   resolveBatchFieldTarget,
   resolveNextBatchField,
   type BatchFieldAvailability,
@@ -1716,7 +1717,7 @@ export default function App() {
             return;
           }
         }
-        if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k') {
+        if (isQuickSearchShortcut(e)) {
           e.preventDefault();
           quickSearchInputRef.current?.focus();
           quickSearchInputRef.current?.select();

@@ -1760,6 +1760,51 @@ test('layout fixo do sidebar: sk-sidebar usa position fixed 100vh com z-index el
   );
 });
 
+test('atalho F7: isQuickSearchShortcut ativa a busca rápida sem modificadores e substitui o Ctrl+K', async () => {
+  const { isQuickSearchShortcut } = await import('../src/features/cartazes/keyboard');
+  const fs = await import('node:fs');
+
+  // F7 puro ativa (pedido do Lucas em 2026-12-18, no lugar do Ctrl+K)
+  assert.equal(
+    isQuickSearchShortcut({ key: 'F7', ctrlKey: false, metaKey: false, altKey: false, shiftKey: false }),
+    true
+  );
+  assert.equal(
+    isQuickSearchShortcut({ key: 'f7', ctrlKey: false, metaKey: false, altKey: false, shiftKey: false }),
+    true
+  );
+
+  // Qualquer modificador desqualifica (mesma regra da família F1–F6)
+  assert.equal(
+    isQuickSearchShortcut({ key: 'F7', ctrlKey: true, metaKey: false, altKey: false, shiftKey: false }),
+    false
+  );
+  assert.equal(
+    isQuickSearchShortcut({ key: 'F7', ctrlKey: false, metaKey: false, altKey: true, shiftKey: false }),
+    false
+  );
+  assert.equal(
+    isQuickSearchShortcut({ key: 'F7', ctrlKey: false, metaKey: false, altKey: false, shiftKey: true }),
+    false
+  );
+
+  // Ctrl+K não ativa mais, e outras teclas de função seguem com suas seções
+  assert.equal(
+    isQuickSearchShortcut({ key: 'k', ctrlKey: true, metaKey: false, altKey: false, shiftKey: false }),
+    false
+  );
+  assert.equal(
+    isQuickSearchShortcut({ key: 'F6', ctrlKey: false, metaKey: false, altKey: false, shiftKey: false }),
+    false
+  );
+
+  // App.tsx usa o predicado no handler global e o modal de atalhos mostra F7
+  const appSource = fs.readFileSync('src/App.tsx', 'utf-8');
+  assert.ok(appSource.includes('isQuickSearchShortcut(e)'));
+  const modalSource = fs.readFileSync('src/components/common/ShortcutsModal.tsx', 'utf-8');
+  assert.ok(modalSource.includes("{ keys: ['F7'], description: 'Buscar produto rapidamente"));
+});
+
 test('atalhos Salvar (Ctrl+S) e Salvar Como (Ctrl+Shift+S) concentrados na barra do documento', async () => {
   const { getEditorSaveShortcutAction } = await import('../src/features/cartazes/keyboard');
   const fs = await import('node:fs');
@@ -2563,10 +2608,10 @@ test('EditorQuickSearch: busca instantânea na biblioteca por F7, acentos, múlt
   assert.equal(extractRelativeFolderLabel(`${root}\\Vencimentos\\lasanha-sadia.skcartaz`, root), 'Vencimentos');
   assert.equal(extractRelativeFolderLabel(`${root}\\cafe-pilao.skcartaz`, root), 'Principal');
 
-  // Barra de busca rápida renderizada na barra de ferramentas do Editor com atalho Ctrl+K
+  // Barra de busca rápida renderizada na barra de ferramentas do Editor com atalho F7
   const html = renderToStaticMarkup(<appModule.default />);
   assert.ok(html.includes('sk-editor-quick-search'), 'Editor deve renderizar barra de busca rápida');
-  assert.ok(html.includes('Ctrl+K'), 'Barra de busca rápida deve indicar o atalho Ctrl+K');
+  assert.ok(html.includes('>F7</kbd>'), 'Barra de busca rápida deve indicar o atalho F7');
 });
 
 test('switchPosterModel: alternar por Destaque, Vencimento e Caixa e voltar para Oferta preserva integralmente o PSD customizado (traço preto e ajustes)', async () => {

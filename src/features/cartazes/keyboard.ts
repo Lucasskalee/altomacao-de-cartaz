@@ -248,3 +248,19 @@ export function getSectionShortcutTarget(
   return SECTION_SHORTCUTS.find(item => item.key === normalized) ?? null;
 }
 
+/**
+ * Returns true when the unmodified F7 key is pressed to focus the editor's
+ * quick product search (replaces the former Ctrl+K binding, at Lucas's
+ * request on 2026-12-18). Follows the F1–F6 section-shortcut family: any
+ * modifier (Alt/Ctrl/Meta/Shift) disqualifies the event so OS/browser
+ * chords remain untouched.
+ */
+export function isQuickSearchShortcut(
+  event: Pick<KeyboardEvent, 'key' | 'altKey' | 'ctrlKey' | 'metaKey' | 'shiftKey'>
+): boolean {
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
+    return false;
+  }
+  return event.key.toUpperCase() === 'F7';
+}
+

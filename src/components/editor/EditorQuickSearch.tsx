@@ -270,7 +270,7 @@ export function EditorQuickSearch({
             ✕
           </button>
         ) : (
-          <kbd className="sk-quick-search-kbd" aria-hidden="true">Ctrl+K</kbd>
+          <kbd className="sk-quick-search-kbd" aria-hidden="true">F7</kbd>
         )}
       </div>
 
