@@ -598,6 +598,8 @@ export function getPosterModelShortLabel(model: PosterTemplateModel): string {
       return 'Vencimento';
     case 'destaque':
       return 'Destaque';
+    case 'scantech':
+      return 'Scantech';
     default:
       return 'Oferta';
   }

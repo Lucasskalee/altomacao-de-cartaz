@@ -2868,6 +2868,9 @@ export default function App() {
             >
               + Destaque
             </button>
+            <button type="button" className="editor-btn subtle" onClick={() => run(async () => { await editor.newOfficial('scantech'); })}>
+              + Scantech
+            </button>
             <button
               type="button"
               className="editor-btn subtle"
@@ -3102,6 +3105,8 @@ export default function App() {
                     ? 'Caixa Fechada'
                     : editor.posterModel === 'destaque'
                     ? 'Destaque'
+                    : editor.posterModel === 'scantech'
+                    ? 'Scantech'
                     : 'Oferta Normal'}
                 </span>
               </div>
@@ -3153,6 +3158,18 @@ export default function App() {
                   })}
                 >
                   Destaque
+                </button>
+                <button
+                  type="button"
+                  className={`sk-model-btn ${editor.posterModel === 'scantech' ? 'active is-scantech' : ''}`}
+                  onClick={() => run(async () => {
+                    if (editor.posterModel !== 'scantech') {
+                      await editor.switchModel('scantech');
+                      setMessage('Modelo alterado para Scantech.');
+                    }
+                  })}
+                >
+                  Scantech
                 </button>
               </div>
             </div>

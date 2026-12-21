@@ -54,6 +54,12 @@ export type ScantechItem = {
   importedPriceWarning?: string | null;
   sourcePsdSha256?: string | null;
   visualApproval?: VisualApproval | null;
+  /**
+   * Piloto Scantech (2026-12-18): conjunto versionado de ajustes do
+   * padrão Scantech v1 aplicado ao item. Vive no item, nunca na arte;
+   * reverter = voltar a null. Ver features/scantech/applyStandard.ts.
+   */
+  appliedStandard?: import('./applyStandard').ScantechAppliedStandard | null;
   exportedPsdPath: string | null;
   exportedAt: string | null;
   exportError: string | null;
@@ -145,6 +151,22 @@ export type ScantechExportJob = {
   titleLayerId?: string | null;
   complementLayerId?: string | null;
   allowSamePath?: boolean;
+  /**
+   * Piloto Scantech (2026-12-18): marcador do fluxo do piloto. Quando
+   * presente, a conversão de rodapé do build 127 NUNCA se aplica (o
+   * Scantech mantém sua linha solta de validade) e a sombra fixada do
+   * perfil é gravada nas camadas de preço. Fora do piloto: ausente.
+   */
+  standardProfile?: 'scantech-v1' | null;
+  /** Vetor de sombra do padrão (px), vindo do conjunto aplicado ao item. */
+  standardShadow?: { dx: number; dy: number; blur: number } | null;
+  /** Piloto Scantech: ids das camadas da faixa de caixa (sombra do total). */
+  boxLayerIds?: {
+    whole?: string | null;
+    fraction?: string | null;
+    decimal?: string | null;
+    fractionRule?: string | null;
+  } | null;
 };
 
 export type ScantechExportJobResult = {

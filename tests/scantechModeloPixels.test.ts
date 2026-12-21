@@ -1,0 +1,214 @@
+// Pixels do modelo Scantech no editor (profundidade A, 2026-12-21):
+// espelho prévia x PSD exportado sobre o template oficial
+// public/templates/modelo_scantech.psd (arte doadora Skol 269ML).
+//   PS1) sem validade no documento: a faixa da camada de validade fica SEM
+//        tinta na prévia e no composite do PSD exportado (no composite da
+//        FONTE ela tem tinta — controle), e o grupo do preço/textos ocupa a
+//        mesma caixa de tinta na prévia e no PSD (tolerância de 4 px);
+//   PS2) com validade no documento: a linha solta aparece na prévia e no
+//        PSD exportado, na mesma faixa.
+// Roda na suíte de pixels (npm run test:pixels), com canvas/fontes reais.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createCanvas } from '@napi-rs/canvas';
+import { readPsd, type Psd } from 'ag-psd';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { getOfficialArtwork } from '../src/features/psd/templateService';
+import { drawImported } from '../src/components/editor/importedRenderer';
+import {
+  buildCompositeCanvasFromLayers,
+  exportDerivedPsdDirect,
+  extractArtworkOriginalTexts,
+  extractArtworkPartBounds,
+  extractArtworkPartTransforms,
+  extractLayerAdjustmentsForExport,
+} from '../src/features/scantech/directExport';
+import type { ImportedArtwork } from '../src/features/cartazes/types';
+
+const TEMPLATE_PATH = join(process.cwd(), 'public', 'templates', 'modelo_scantech.psd');
+// Faixa da camada de validade do template (bounds 179,1599 - 962,1695).
+const VAL_BAND = { x0: 190, y0: 1605, x1: 950, y1: 1690 };
+// Região do inteiro do preço (bounds da camada 100,840 - 529,1572).
+const WHOLE_REGION = { x0: 60, y0: 800, x1: 560, y1: 1600 };
+
+function readArrayBuffer(path: string): ArrayBuffer {
+  const raw = readFileSync(path);
+  return raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength) as ArrayBuffer;
+}
+
+function darkFraction(canvas: any, x0: number, y0: number, x1: number, y1: number): number {
+  const img = canvas.getContext('2d').getImageData(x0, y0, x1 - x0, y1 - y0);
+  let dark = 0;
+  for (let i = 0; i < img.data.length; i += 4) {
+    if (img.data[i] < 60 && img.data[i + 1] < 60 && img.data[i + 2] < 60) dark++;
+  }
+  return dark / (img.width * img.height);
+}
+
+function regionInkBox(
+  canvas: any,
+  region: { x0: number; y0: number; x1: number; y1: number }
+): { left: number; top: number; right: number; bottom: number; count: number } | null {
+  const img = canvas
+    .getContext('2d')
+    .getImageData(region.x0, region.y0, region.x1 - region.x0, region.y1 - region.y0);
+  let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity, count = 0;
+  for (let y = 0; y < img.height; y++) {
+    for (let x = 0; x < img.width; x++) {
+      if (img.data[(y * img.width + x) * 4 + 3] > 32) {
+        if (x < left) left = x;
+        if (x > right) right = x;
+        if (y < top) top = y;
+        if (y > bottom) bottom = y;
+        count++;
+      }
+    }
+  }
+  if (count === 0) return null;
+  return {
+    left: region.x0 + left,
+    top: region.y0 + top,
+    right: region.x0 + right + 1,
+    bottom: region.y0 + bottom + 1,
+    count,
+  };
+}
+
+async function exportScantech(artwork: ImportedArtwork, validityText: string): Promise<any> {
+  const part = (roles: ImportedArtwork['priceParts'], role: string) =>
+    roles.find(p => p.role === role)?.layerId;
+  const res = await exportDerivedPsdDirect({
+    sourcePsdBuffer: readArrayBuffer(TEMPLATE_PATH),
+    outputPsdPath: 'scantech-modelo-pixels.psd',
+    allowSamePath: true,
+    category: 'CERVEJA',
+    title: 'SKOL',
+    complement: 'PILSEN',
+    packaging: '269ML',
+    whole: '2',
+    fraction: '99',
+    validityText,
+    hasBoxPrice: false,
+    posterModel: 'scantech',
+    layerAdjustments: extractLayerAdjustmentsForExport(artwork, false),
+    artworkBounds: extractArtworkPartBounds(artwork),
+    artworkTransforms: extractArtworkPartTransforms(artwork),
+    artworkOriginalTexts: extractArtworkOriginalTexts(artwork),
+    roles: {
+      wholeLayerId: part(artwork.priceParts, 'whole'),
+      fractionLayerId: part(artwork.priceParts, 'fraction'),
+      decimalLayerId: part(artwork.priceParts, 'decimal'),
+      fractionRuleLayerId: part(artwork.priceParts, 'fractionRule'),
+      categoryLayerId: part(artwork.templateParts ?? [], 'category'),
+      titleLayerId: part(artwork.templateParts ?? [], 'title'),
+      complementLayerId: part(artwork.templateParts ?? [], 'complement'),
+      packagingLayerId: part(artwork.templateParts ?? [], 'packaging'),
+      validityLayerId: part(artwork.priceParts, 'validity'),
+    },
+  });
+  assert.equal(res.ok, true, res.ok ? '' : res.error);
+  const psd = readPsd(Buffer.from(res.bytes!), {
+    useImageData: true,
+    throwForMissingFeatures: false,
+  }) as Psd;
+  const composite = buildCompositeCanvasFromLayers(psd) as any;
+  assert.ok(composite, 'composite do PSD exportado deve ser reconstruído');
+  return composite;
+}
+
+async function withNapiImage<T>(fn: () => Promise<T>): Promise<T> {
+  const { Image: NapiImage } = await import('@napi-rs/canvas');
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'Image');
+  Object.defineProperty(globalThis, 'Image', { configurable: true, value: NapiImage });
+  try {
+    return await fn();
+  } finally {
+    if (descriptor) Object.defineProperty(globalThis, 'Image', descriptor);
+    else delete (globalThis as any).Image;
+  }
+}
+
+test('PS1. Scantech (template oficial): sem validade, faixa limpa na prévia e no PSD; preço espelhado', async () => {
+  await withNapiImage(async () => {
+    const artwork = await getOfficialArtwork('scantech');
+    assert.equal(artwork.canvas.width, 1178);
+    assert.equal(artwork.canvas.height, 1770);
+
+    // Controle: o composite da FONTE (template) tem a linha de validade.
+    const sourcePsd = readPsd(readArrayBuffer(TEMPLATE_PATH), {
+      useImageData: true,
+      throwForMissingFeatures: false,
+    }) as Psd;
+    const sourceComposite = buildCompositeCanvasFromLayers(sourcePsd) as any;
+    const sourceBand = darkFraction(sourceComposite, VAL_BAND.x0, VAL_BAND.y0, VAL_BAND.x1, VAL_BAND.y1);
+    assert.ok(sourceBand > 0.02, `controle: a fonte TEM a linha de validade (escuros=${(sourceBand * 100).toFixed(1)}%)`);
+
+    // Prévia do editor com o documento sem validade.
+    const preview = createCanvas(1178, 1770) as any;
+    await drawImported(preview, artwork, '2,99', 1178, 1770, '', {
+      category: 'CERVEJA',
+      name: 'SKOL',
+      complement: 'PILSEN',
+      unit: '269ML',
+    });
+    const previewBand = darkFraction(preview, VAL_BAND.x0, VAL_BAND.y0, VAL_BAND.x1, VAL_BAND.y1);
+    assert.ok(
+      previewBand < 0.005,
+      `prévia sem validade não pode mostrar a data do template (escuros=${(previewBand * 100).toFixed(2)}%)`
+    );
+
+    // PSD exportado do mesmo documento.
+    const exported = await exportScantech(artwork, '');
+    const exportedBand = darkFraction(exported, VAL_BAND.x0, VAL_BAND.y0, VAL_BAND.x1, VAL_BAND.y1);
+    assert.ok(
+      exportedBand < 0.005,
+      `PSD exportado sem validade não pode mostrar a data do template (escuros=${(exportedBand * 100).toFixed(2)}%)`
+    );
+
+    // Espelho prévia x PSD: caixa de tinta do inteiro do preço.
+    const previewWhole = regionInkBox(preview, WHOLE_REGION);
+    const exportedWhole = regionInkBox(exported, WHOLE_REGION);
+    assert.ok(previewWhole && previewWhole.count > 1000, 'prévia deve ter o inteiro do preço');
+    assert.ok(exportedWhole && exportedWhole.count > 1000, 'PSD deve ter o inteiro do preço');
+    for (const edge of ['left', 'top', 'right', 'bottom'] as const) {
+      const delta = Math.abs(previewWhole![edge] - exportedWhole![edge]);
+      assert.ok(
+        delta <= 4,
+        `espelho prévia x PSD: borda ${edge} do inteiro difere ${delta}px (prévia=${JSON.stringify(previewWhole)} psd=${JSON.stringify(exportedWhole)})`
+      );
+    }
+    console.log(
+      `[PS1] faixa fonte=${(sourceBand * 100).toFixed(1)}% prévia=${(previewBand * 100).toFixed(2)}% psd=${(exportedBand * 100).toFixed(2)}% ` +
+        `inteiro prévia=${JSON.stringify(previewWhole)} psd=${JSON.stringify(exportedWhole)}`
+    );
+  });
+});
+
+test('PS2. Scantech (template oficial): com validade do documento, a linha solta aparece na prévia e no PSD', async () => {
+  await withNapiImage(async () => {
+    const artwork = await getOfficialArtwork('scantech');
+    const validityText = 'OFERTA VÁLIDA ATÉ 31/12';
+
+    const preview = createCanvas(1178, 1770) as any;
+    await drawImported(preview, artwork, '2,99', 1178, 1770, validityText, {
+      category: 'CERVEJA',
+      name: 'SKOL',
+      complement: 'PILSEN',
+      unit: '269ML',
+    });
+    const previewBand = darkFraction(preview, VAL_BAND.x0, VAL_BAND.y0, VAL_BAND.x1, VAL_BAND.y1);
+    assert.ok(
+      previewBand > 0.02,
+      `prévia com validade deve mostrar a linha (escuros=${(previewBand * 100).toFixed(1)}%)`
+    );
+
+    const exported = await exportScantech(artwork, validityText);
+    const exportedBand = darkFraction(exported, VAL_BAND.x0, VAL_BAND.y0, VAL_BAND.x1, VAL_BAND.y1);
+    assert.ok(
+      exportedBand > 0.02,
+      `PSD com validade deve mostrar a linha (escuros=${(exportedBand * 100).toFixed(1)}%)`
+    );
+    console.log(`[PS2] faixa prévia=${(previewBand * 100).toFixed(1)}% psd=${(exportedBand * 100).toFixed(1)}%`);
+  });
+});

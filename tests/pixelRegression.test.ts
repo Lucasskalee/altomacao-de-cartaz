@@ -32,6 +32,8 @@ import { resolveFontFamily, resolveFontWeight } from '../src/components/editor/i
 import { serialize, deserialize } from '../src/features/cartazes/serialization';
 import type { ImportedArtwork } from '../src/features/cartazes/types';
 import type { ScantechExportJob } from '../src/features/scantech/types';
+import './scantechPilotBattery.test';
+import './scantechModeloPixels.test';
 
 // ============================================================================
 // Suíte de regressão com RENDERIZAÇÃO REAL DE PIXELS (canvas Skia).
@@ -3824,4 +3826,119 @@ test('P63. Expositor/driver ED-04: círculo raster continua círculo na cópia @
   assert.ok(Math.abs(centerX - (150 * plan.factor + plan.offsetX)) <= 8, `P63: centro X ${centerX}`);
   assert.ok(Math.abs(centerY - (200 * plan.factor + plan.offsetY)) <= 8, `P63: centro Y ${centerY}`);
   console.log(`[P63] círculo 200px → ${w}×${h}px (razão ${ratio.toFixed(4)}), centro (${centerX.toFixed(1)}, ${centerY.toFixed(1)})`);
+});
+
+// ---------- Piloto Scantech (2026-12-18) — portão do fluxo no job ----------
+// Com standardProfile, a conversão de rodapé do build 127 NÃO se aplica
+// (a linha solta "OFERTA VÁLIDA ATÉ" fica visível com o texto confirmado
+// e nenhum rodapé "VENCIMENTO" é criado) e a sombra fixada do perfil é
+// gravada nas camadas de preço. O mesmo job SEM o marcador (controle)
+// converte — prova de que o portão é o marcador do piloto.
+function buildGatePsdBuffer(): ArrayBuffer {
+  const blank = (w: number, h: number) => createCanvas(Math.max(1, w), Math.max(1, h));
+  const textLayer = (
+    name: string,
+    text: string,
+    bounds: { left: number; top: number; right: number; bottom: number }
+  ) => ({
+    name,
+    left: bounds.left, top: bounds.top, right: bounds.right, bottom: bounds.bottom,
+    canvas: blank(bounds.right - bounds.left, bounds.bottom - bounds.top),
+    text: {
+      text,
+      transform: [1, 0, 0, 1, bounds.left, bounds.top],
+      style: { font: { name: 'Zullia' }, fontSize: 50, fillColor: cmykRed },
+    },
+  });
+  const psd: any = {
+    width: SYNTH_W, height: SYNTH_H, channels: 3, bitsPerChannel: 8, colorMode: 3,
+    children: [
+      textLayer('4', '4', { left: 65, top: 418, right: 408, bottom: 899 }),
+      textLayer('99', '99', { left: 436, top: 414, right: 798, bottom: 657 }),
+      textLayer(',', ',', { left: 462, top: 735, right: 533, bottom: 829 }),
+      textLayer('OFERTA', 'OFERTA VÁLIDA ATÉ 13 / 12', { left: 119, top: 1100, right: 800, bottom: 1160 }),
+    ],
+  };
+  const out: any = writePsd(psd);
+  return toArrayBuffer(Buffer.isBuffer(out) ? out : Buffer.from(out as ArrayBuffer));
+}
+
+async function runGateJob(standardProfile: boolean): Promise<Psd> {
+  const buf = buildGatePsdBuffer();
+  let captured: Uint8Array | null = null;
+  const io: ScantechDirectExportIo = {
+    readSourcePsd: async () => buf.slice(0),
+    writeOutputPsd: async (_out, _src, bytes) => {
+      captured = bytes;
+      return { fileSize: bytes.length };
+    },
+  };
+  const job = {
+    itemId: 'gate-1', f7: '12345', description: 'PORTÃO',
+    sourcePsdPath: 'C:/fake/fonte.psd', outputPsdPath: 'C:/fake/saida.psd',
+    wholeLayerId: '0', fractionLayerId: '1', decimalLayerId: '2', fractionRuleLayerId: null,
+    validityLayerId: '3',
+    wholeValue: '4', fractionValue: '99',
+    validityText: 'OFERTA VÁLIDA ATÉ 20/12',
+    rotateDeltaDeg: 0, skewDeltaDeg: 0, horizontalScale: 1, normalizedTransform: null,
+    allowSamePath: true,
+    ...(standardProfile
+      ? { standardProfile: 'scantech-v1' as const, standardShadow: { dx: 22.1, dy: 23.7, blur: 4.1 } }
+      : {}),
+  } as unknown as ScantechExportJob;
+  const res = await executeScantechDirectExportJob(job, io);
+  assert.equal(res.ok, true, res.error ?? '');
+  assert.ok(captured, 'job deve gravar os bytes do PSD');
+  return readPsd(toArrayBuffer(Buffer.from(captured!)), { throwForMissingFeatures: false });
+}
+
+function collectLayers(psd: Psd): Layer[] {
+  const out: Layer[] = [];
+  const walk = (children?: Layer[]) => {
+    for (const l of children ?? []) {
+      out.push(l);
+      if (l.children) walk(l.children);
+    }
+  };
+  walk(psd.children);
+  return out;
+}
+
+test('P64 piloto Scantech: com standardProfile a linha solta fica e a sombra é gravada; sem, converte (controle)', async () => {
+  const pilot = await runGateJob(true);
+  const pilotLayers = collectLayers(pilot);
+  const loosePilot = pilotLayers.find(l => l.text?.text?.includes('OFERTA VÁLIDA ATÉ'));
+  assert.ok(loosePilot, 'linha solta de validade existe no piloto');
+  assert.notEqual(loosePilot.hidden, true, 'linha solta NÃO é ocultada no piloto');
+  assert.ok(
+    loosePilot.text?.text?.includes('20/12'),
+    `texto confirmado aplicado na linha solta: ${loosePilot.text?.text}`
+  );
+  assert.ok(
+    !pilotLayers.some(l => /^VENCIMENTO\b/.test(l.text?.text ?? '') || l.name === 'Rodapé Vencimento (faixa)'),
+    'nenhum rodapé de vencimento é criado no piloto'
+  );
+  const wholePilot = pilotLayers.find(l => l.name === '4');
+  const shadow = wholePilot?.effects?.dropShadow?.find(s => s.enabled !== false);
+  assert.ok(shadow, 'inteiro carrega dropShadow no piloto');
+  const dist = typeof shadow.distance === 'number' ? shadow.distance : shadow.distance?.value;
+  const size = typeof shadow.size === 'number' ? shadow.size : shadow.size?.value;
+  assert.equal(dist, Math.round(Math.hypot(22.1, 23.7)), `distância da sombra: ${dist}`);
+  assert.equal(size, 4, `blur da sombra: ${size}`);
+
+  const legacy = await runGateJob(false);
+  const legacyLayers = collectLayers(legacy);
+  const looseLegacy = legacyLayers.find(
+    l => l.text?.text?.includes('OFERTA VÁLIDA ATÉ') && l.name === 'OFERTA'
+  );
+  assert.equal(looseLegacy?.hidden, true, 'controle: fora do piloto a linha solta é ocultada');
+  assert.ok(
+    legacyLayers.some(l => /^VENCIMENTO\b/.test(l.text?.text ?? '')),
+    'controle: fora do piloto o rodapé VENCIMENTO é criado'
+  );
+  const wholeLegacy = legacyLayers.find(l => l.name === '4');
+  assert.ok(
+    !wholeLegacy?.effects?.dropShadow?.length,
+    'controle: sem marcador, nenhuma sombra do padrão é gravada'
+  );
 });

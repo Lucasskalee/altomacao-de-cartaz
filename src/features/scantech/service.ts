@@ -2,6 +2,7 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 import { findCartazesByF7, type IndexedCartaz } from '../cartazes/f7';
 import type { Cartaz, ImportedArtwork, ImportedLayerInfo } from '../cartazes/types';
 import { formatCentsBr, splitCentsToParts } from '../cartazes/presentation';
+import { resolveValidityText } from '../cartazes/composition/dataPolicy';
 import type { Poster } from '../../components/editor/PosterView';
 import { hasInvertedPsdPriceParts, importedPriceWarning } from '../../components/editor/importedRenderer';
 import { applyValidityDateToLayerText, type ColumnMapping, type ExcelExtractionResult } from '../ofertas/excel';
@@ -361,6 +362,7 @@ export function updateScantechItemFields(
     validityLayerId?: string | null;
     originalValidityText?: string | null;
     visualApproval?: VisualApproval | null;
+    appliedStandard?: ScantechItem['appliedStandard'];
   }
 ): ScantechCampaign {
   const now = new Date().toISOString();
@@ -430,17 +432,28 @@ export function buildScantechItemViews(
       }
     }
 
+    // N4 — política de dados (piloto Scantech): a forma da linha vem do
+    // item/arte (somente camada VISÍVEL) e é apenas forma; a data exibida
+    // vem exclusivamente da cadeia de fontes oficiais resolvida por
+    // resolveValidityText (texto do operador → data confirmada do item ou
+    // da campanha → vazio). O antigo degrau final com texto fixo de
+    // validade foi removido (inconsistência I6 do desenho): sem dado
+    // confirmado, nenhuma linha de validade é exibida.
     const baseValidityText =
       item.originalValidityText ??
       artwork?.priceParts.find(p => p.role === 'validity')?.originalText ??
       (artwork ? detectValidityLayer(artwork.layers)?.text : null) ??
-      'OFERTA VÁLIDA ATÉ 25/10';
+      null;
 
-    const resolvedValidityText = item.customValidityText?.trim()
-      ? item.customValidityText.trim()
-      : effectiveEndDate
-        ? applyValidityDateToLayerText(baseValidityText, effectiveEndDate, effectiveStartDate)
-        : baseValidityText;
+    const resolvedValidityText = resolveValidityText(
+      {
+        customText: item.customValidityText,
+        endDateIso: effectiveEndDate,
+        startDateIso: effectiveStartDate,
+        formText: baseValidityText,
+      },
+      applyValidityDateToLayerText
+    ).text;
 
     const realErrors: string[] = [...(item.issues ?? [])];
     if (!item.f7) realErrors.push('Produto sem código F7.');

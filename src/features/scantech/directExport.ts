@@ -1009,6 +1009,51 @@ export function resolveOfertaValidityFooterDateInPsd(
  * mesma renderTextLayerToBitmap de todas as camadas — o composite
  * reconstruído e o Photoshop mostram o rodapé igual ao da prévia.
  */
+/**
+ * Piloto Scantech (2026-12-18): grava o vetor de sombra FIXADO do perfil
+ * como efeito dropShadow nas camadas do grupo de preço do job (inteiro,
+ * fração, vírgula, traço + equivalentes da faixa de caixa). Substitui o
+ * dropShadow existente nessas camadas — o padrão define a sombra.
+ * Convenção de ângulo = a do composite deste app: offsetX = −cos(ângulo)
+ * × distância; offsetY = sin(ângulo) × distância.
+ */
+export function applyStandardShadowToPsd(
+  psd: Psd,
+  job: ScantechExportJob,
+  shadow: { dx: number; dy: number; blur: number }
+): void {
+  const distance = Math.hypot(shadow.dx, shadow.dy);
+  if (!(distance > 0) && !(shadow.blur > 0)) return;
+  const angleDeg =
+    ((Math.atan2(shadow.dy, -shadow.dx) * 180) / Math.PI + 360) % 360;
+  const effect = {
+    enabled: true,
+    blendMode: 'multiply',
+    color: { r: 0, g: 0, b: 0 },
+    opacity: 1,
+    useGlobalLight: false,
+    angle: Math.round(angleDeg),
+    distance: { value: Math.round(distance), units: 'Pixels' },
+    choke: { value: 0, units: 'Pixels' },
+    size: { value: Math.round(shadow.blur), units: 'Pixels' },
+  };
+  const layerIds = [
+    job.wholeLayerId,
+    job.fractionLayerId,
+    job.decimalLayerId,
+    job.fractionRuleLayerId,
+    job.boxLayerIds?.whole,
+    job.boxLayerIds?.fraction,
+    job.boxLayerIds?.decimal,
+    job.boxLayerIds?.fractionRule,
+  ].filter((id): id is string => typeof id === 'string' && Boolean(id));
+  for (const layerId of layerIds) {
+    const layer = resolveLayerByPath(psd, layerId);
+    if (!layer) continue;
+    layer.effects = { ...(layer.effects ?? {}), dropShadow: [effect] } as typeof layer.effects;
+  }
+}
+
 export function applyOfertaValidityFooterToPsd(
   psd: Psd,
   dateText: string,
@@ -1568,10 +1613,15 @@ export async function executeScantechDirectExportJob(
   // camada solta não é atualizada nem renderizada — ela é ocultada e o
   // rodapé é acrescentado ao final (applyOfertaValidityFooterToPsd),
   // igual à prévia e à exportação individual.
-  const ofertaFooterDate = resolveOfertaValidityFooterDateInPsd(psd, {
-    validityText: job.validityText,
-    validityLayerId: job.validityLayerId,
-  });
+  // Piloto Scantech (2026-12-18): dentro do fluxo do piloto a conversão
+  // NUNCA se aplica — o Scantech mantém sua linha solta de validade.
+  // Fora do piloto (standardProfile ausente), o comportamento é o de hoje.
+  const ofertaFooterDate = job.standardProfile
+    ? null
+    : resolveOfertaValidityFooterDateInPsd(psd, {
+        validityText: job.validityText,
+        validityLayerId: job.validityLayerId,
+      });
 
   let validityApplied = '';
   if (job.validityText && !ofertaFooterDate) {
@@ -1849,6 +1899,26 @@ export async function executeScantechDirectExportJob(
   // ocultação da camada valer no composite e no arquivo final.
   if (ofertaFooterDate) {
     applyOfertaValidityFooterToPsd(psd, ofertaFooterDate, job.validityLayerId);
+  }
+
+  // Piloto Scantech (2026-12-18): sem texto de validade confirmado, a
+  // linha solta não pode aparecer com a data gravada na arte — no fluxo
+  // do piloto a camada é ocultada (a política de dados N4 proíbe exibir
+  // validade sem fonte confirmada). Fora do piloto, nada muda.
+  if (job.standardProfile && !job.validityText) {
+    const pilotValidityLayer = resolveLayerByPath(psd, job.validityLayerId);
+    if (pilotValidityLayer?.text) {
+      pilotValidityLayer.hidden = true;
+    }
+  }
+
+  // Piloto Scantech (2026-12-18): sombra FIXADA do perfil gravada como
+  // efeito nas camadas do grupo de preço (inteiro, fração, vírgula e
+  // traço — e os equivalentes da faixa de caixa, cujo total reutiliza o
+  // vetor do unitário). Unidade/selo nunca recebem sombra. Aplicada
+  // antes do composite para a imagem achatada carregar a mesma sombra.
+  if (job.standardProfile && job.standardShadow) {
+    applyStandardShadowToPsd(psd, job, job.standardShadow);
   }
 
   // Expansão horizontal (regra 2026-12-11): sobre as camadas finais do
@@ -4287,8 +4357,11 @@ export async function exportDerivedPsdDirect(
   // rodapé ativo, a camada solta não é atualizada — é ocultada e o rodapé
   // entra ao final (applyOfertaValidityFooterToPsd), igual à prévia e ao
   // lote. O modelo Vencimento fica fora: lá o rodapé é nativo do template.
+  // O modelo Scantech também fica fora: ele mantém sua linha solta nativa
+  // (a conversão nunca se aplica ao Scantech, como no piloto de 2026-12-18)
+  // e a data gravada na arte-fonte nunca é usada como dado do cartaz.
   const ofertaFooterDate =
-    payload.posterModel === 'vencimento'
+    payload.posterModel === 'vencimento' || payload.posterModel === 'scantech'
       ? null
       : resolveOfertaValidityFooterDateInPsd(psd, {
           validityText: payload.validityText,
@@ -5677,6 +5750,25 @@ function scaleAndCenterPriceLayer(
   // ocultação valer e o rodapé ficar no topo do documento.
   if (ofertaFooterDate) {
     if (applyOfertaValidityFooterToPsd(psd, ofertaFooterDate, payload.roles.validityLayerId)) {
+      updatedAnyText = true;
+    }
+  }
+
+  // Modelo Scantech sem validade no documento: a camada solta de validade
+  // da arte-fonte é OCULTADA — a data gravada no template (a do produto
+  // doador) não é dado deste cartaz. Validade vazia = nenhuma linha de
+  // validade no PSD exportado, igual à prévia. Por último, junto da
+  // ocultação do rodapé, para nada reexibir a camada depois.
+  if (payload.posterModel === 'scantech' && !(payload.validityText ?? '').trim()) {
+    let valLayer = resolveLayerByPath(psd, payload.roles.validityLayerId);
+    if (!valLayer || !valLayer.text) {
+      valLayer = findFirstTextLayerMatching(
+        psd,
+        /(oferta\s+v[aá]lida|v[aá]lid[ao]\s+at[eé]|v[aá]lid[ao]\s+de\b|promo[cç][aã]o|vencimento|\b\d{1,2}\/\d{1,2}(?:\/\d{2,4})?\b)/i
+      );
+    }
+    if (valLayer && !valLayer.hidden) {
+      valLayer.hidden = true;
       updatedAnyText = true;
     }
   }

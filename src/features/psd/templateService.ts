@@ -11,6 +11,8 @@ export function getTemplateFileName(model: PosterTemplateModel): string {
       return 'modelo_vencimento.psd';
     case 'caixa':
       return 'modelo_caixa.psd';
+    case 'scantech':
+      return 'modelo_scantech.psd';
     default:
       return 'modelo_oferta.psd';
   }
@@ -117,6 +119,7 @@ export function isOfficialTemplateArtwork(artwork?: ImportedArtwork | null): boo
     fileName === 'modelo_oferta.psd' ||
     fileName === 'modelo_caixa.psd' ||
     fileName === 'modelo_vencimento.psd' ||
+    fileName === 'modelo_scantech.psd' ||
     fileName === 'modelo_fardo.psd'
   );
 }

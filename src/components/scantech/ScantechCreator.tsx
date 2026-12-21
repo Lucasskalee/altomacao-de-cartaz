@@ -52,6 +52,10 @@ import {
   updateScantechCampaignSettings,
   updateScantechItemFields,
 } from '../../features/scantech/service';
+import {
+  applyStandardToArtwork,
+  computeScantechStandard,
+} from '../../features/scantech/applyStandard';
 import type {
   PhotoshopStatus,
   ScannedPsdEntry,
@@ -279,11 +283,20 @@ export function ScantechCreator({
 
   const itemViews = useMemo(() => {
     if (!activeCampaign) return [];
-    return buildScantechItemViews(activeCampaign, libraryIndex, extraArtworks).sort(
-      (a, b) =>
-        compareAlphabeticalPtBr(a.item.description, b.item.description) ||
-        compareAlphabeticalPtBr(a.item.f7, b.item.f7)
-    );
+    return buildScantechItemViews(activeCampaign, libraryIndex, extraArtworks)
+      .map(v =>
+        // Piloto Scantech: com o padrão aplicado, TODOS os consumidores
+        // (prévia, fila, job, .skcartaz) leem a arte derivada — conjunto
+        // do padrão mesclado por baixo dos ajustes manuais das partes.
+        v.item.appliedStandard && v.artwork
+          ? { ...v, artwork: applyStandardToArtwork(v.artwork, v.item.appliedStandard) }
+          : v
+      )
+      .sort(
+        (a, b) =>
+          compareAlphabeticalPtBr(a.item.description, b.item.description) ||
+          compareAlphabeticalPtBr(a.item.f7, b.item.f7)
+      );
   }, [activeCampaign, libraryIndex, extraArtworks]);
 
   const filteredViews = useMemo(() => {
@@ -677,6 +690,17 @@ export function ScantechCreator({
             titleLayerId: v.artwork?.templateParts?.find(part => part.role === 'title')?.layerId ?? null,
             complementLayerId: v.artwork?.templateParts?.find(part => part.role === 'complement')?.layerId ?? null,
             allowSamePath: false,
+            // Piloto Scantech: marcador + sombra do conjunto aplicado ao
+            // item (os ajustes já viajam mesclados em layerAdjustments,
+            // extraídos da arte derivada — ver itemViews).
+            standardProfile: v.item.appliedStandard ? 'scantech-v1' : null,
+            standardShadow: v.item.appliedStandard?.shadow ?? null,
+            boxLayerIds: {
+              whole: v.artwork?.boxParts?.find(part => part.role === 'boxWhole')?.layerId ?? null,
+              fraction: v.artwork?.boxParts?.find(part => part.role === 'boxFraction')?.layerId ?? null,
+              decimal: v.artwork?.boxParts?.find(part => part.role === 'boxDecimal')?.layerId ?? null,
+              fractionRule: v.artwork?.boxParts?.find(part => part.role === 'boxFractionRule')?.layerId ?? null,
+            },
           };
         })
       : [];
@@ -1263,6 +1287,67 @@ export function ScantechCreator({
                                       Revogar
                                     </button>
                                   </div>
+                                )}
+                                {v.item.appliedStandard ? (
+                                  <div className="success" style={{ fontSize: 11, marginTop: 4 }}>
+                                    ✓ Padrão Scantech v1 aplicado
+                                    <button
+                                      type="button"
+                                      className="subtle"
+                                      style={{ display: 'inline-block', marginLeft: 6, padding: '2px 6px', fontSize: 10 }}
+                                      onClick={() =>
+                                        run(async () => {
+                                          await persistUpdate(
+                                            updateScantechItemFields(activeCampaign, v.item.id, {
+                                              appliedStandard: null,
+                                            })
+                                          );
+                                        })
+                                      }
+                                    >
+                                      Reverter padrão
+                                    </button>
+                                    {v.item.appliedStandard.warnings.map((warning, i) => (
+                                      <div key={i} style={{ opacity: 0.9 }}>
+                                        ⚠ {warning}
+                                      </div>
+                                    ))}
+                                  </div>
+                                ) : (
+                                  v.artwork && (
+                                    <div style={{ fontSize: 11, marginTop: 4 }}>
+                                      <button
+                                        type="button"
+                                        className="subtle"
+                                        style={{ display: 'inline-block', padding: '2px 6px', fontSize: 10 }}
+                                        onClick={() =>
+                                          run(async () => {
+                                            const computation = computeScantechStandard({
+                                              item: v.item,
+                                              artwork: v.artwork!,
+                                              resolvedValidityText: v.resolvedValidityText,
+                                              validityConfirmed:
+                                                Boolean(v.effectiveEndDate) ||
+                                                Boolean(v.item.customValidityText?.trim()),
+                                            });
+                                            if (!computation.standard) {
+                                              throw new Error(
+                                                computation.error ??
+                                                  'O padrão Scantech v1 não pôde ser calculado para este item.'
+                                              );
+                                            }
+                                            await persistUpdate(
+                                              updateScantechItemFields(activeCampaign, v.item.id, {
+                                                appliedStandard: computation.standard,
+                                              })
+                                            );
+                                          })
+                                        }
+                                      >
+                                        Aplicar padrão Scantech v1
+                                      </button>
+                                    </div>
+                                  )
                                 )}
                                 {v.realErrors.length > 0 && (
                                   <div className="error-text" style={{ fontSize: 11, marginTop: 4 }} role="alert">

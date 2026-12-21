@@ -1230,6 +1230,11 @@ export function resolveOfertaValidityFooterDate(
   validityText?: string
 ): string | null {
   if (!artwork || artwork.posterModel === 'vencimento') return null;
+  // Modelo Scantech: a conversão para o rodapé de vencimento NUNCA se aplica
+  // (o Scantech mantém sua linha solta nativa, como no piloto de 2026-12-18)
+  // e a data gravada na camada da arte nunca é usada como fonte — a validade
+  // do cartaz é a do documento, ou nenhuma.
+  if (artwork.posterModel === 'scantech') return null;
   const part = artwork.priceParts?.find(p => p.role === 'validity' && !p.hidden);
   if (!part) return null;
   const layerText = (part.originalText ?? '').trim();
@@ -3918,7 +3923,14 @@ function drawPart(
       context.restore();
       return;
     }
-    const val = (validityText ?? part.originalText ?? '').trim();
+    // No modelo Scantech vale só o texto do documento: sem validade
+    // preenchida, a linha não é desenhada (nada de cair para o texto
+    // original da camada, que é a data de outro produto).
+    const val = (
+      artwork?.posterModel === 'scantech'
+        ? (validityText ?? '')
+        : (validityText ?? part.originalText ?? '')
+    ).trim();
     if (!val) {
       context.restore();
       return;

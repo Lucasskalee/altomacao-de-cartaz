@@ -41,6 +41,7 @@ export function posterFromDocument(document: Cartaz, priceOverride?: string): Po
     ? resolveEffectiveBoxPriceCents(product, effectiveCents)
     : undefined;
   const boxPrice = effectiveBoxCents !== undefined ? formatCentsBr(effectiveBoxCents) : undefined;
+  const posterModel = artwork?.posterModel || product.posterModel;
 
   return {
     name: product.name,
@@ -51,10 +52,14 @@ export function posterFromDocument(document: Cartaz, priceOverride?: string): Po
       product.category ||
       artwork?.templateParts?.find(p => p.role === 'category')?.originalText ||
       '',
+    // No modelo Scantech a validade é SEMPRE a do documento: a data gravada
+    // na camada da arte (ex.: a do produto do template) não é dado do cartaz
+    // e nunca entra como fallback — campo vazio = nenhuma linha de validade.
     validityText:
       product.validityText ||
-      artwork?.priceParts?.find(p => p.role === 'validity')?.originalText ||
-      '',
+      (posterModel === 'scantech'
+        ? ''
+        : artwork?.priceParts?.find(p => p.role === 'validity')?.originalText || ''),
     hasBoxPrice,
     boxQuantity,
     boxUnitLabel: product.boxUnitLabel || 'UND.',
@@ -64,7 +69,7 @@ export function posterFromDocument(document: Cartaz, priceOverride?: string): Po
     ...(product.unitBadgeMode ? { unitBadgeMode: product.unitBadgeMode } : {}),
     ...(product.priceExpansion ? { priceExpansion: true } : {}),
     ...(product.productImage ? { productImage: product.productImage } : {}),
-    ...((artwork?.posterModel || product.posterModel) ? { posterModel: artwork?.posterModel || product.posterModel } : {}),
+    ...(posterModel ? { posterModel } : {}),
     artwork,
   };
 }
