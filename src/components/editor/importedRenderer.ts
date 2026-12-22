@@ -2651,6 +2651,16 @@ export async function drawImported(
       dateOverride: ofertaValidityFooterDate,
     });
   }
+  // Modelo Scantech em PSD personalizado SEM camada de validade
+  // (correção 2026-12-22, caso Achocolatado do Lucas): a troca de modelo
+  // preserva a arte importada e ela pode não ter parte `validity` — sem a
+  // camada, o drawPart nunca desenha a linha. A seção dinâmica abaixo
+  // cobre esse buraco com a geometria do template oficial; quando a parte
+  // nativa existe (documentos de template), ela desenha e a seção NÃO
+  // pode duplicar a linha.
+  if (artwork.posterModel === 'scantech' && !artworkHasValidityPart(artwork)) {
+    drawScantechValiditySection(context, artwork, validityText);
+  }
   if (dynamicTexts?.showGrid) {
     drawAlignmentGrid(context, artwork);
   }
@@ -3306,6 +3316,75 @@ function drawVencimentoFooterSection(
     context.font = `700 ${subFontSize}px ArialMT, Arial, sans-serif`;
     context.fillText('NÃO EFETUAMOS A TROCA', centerBlockX, Math.round(canvasH * 0.976));
   }
+  context.restore();
+}
+
+/**
+ * O artwork tem alguma parte com o papel `validity` (a camada que recebe a
+ * linha de validade no drawPart)? Documentos dos modelos oficiais têm;
+ * PSDs personalizados importados podem não ter nenhuma — é o caso do
+ * Achocolatado do Lucas (13 camadas, nenhuma de validade).
+ */
+export function artworkHasValidityPart(artwork?: ImportedArtwork | null): boolean {
+  if (!artwork) return false;
+  return [
+    ...(artwork.priceParts ?? []),
+    ...(artwork.templateParts ?? []),
+    ...(artwork.extraParts ?? []),
+    ...(artwork.boxParts ?? []),
+  ].some(p => p.role === 'validity');
+}
+
+/**
+ * Compressão horizontal da camada de validade do template oficial:
+ * scaleX/scaleY do transform da camada = 3,398/4,055 ≈ 0,838.
+ */
+const SCANTECH_VALIDITY_TEMPLATE_HSCALE = 0.838;
+
+/**
+ * Rodapé de validade dinâmico do modelo Scantech para PSDs personalizados
+ * SEM camada de validade (correção 2026-12-22): desenha a linha composta
+ * "OFERTA VÁLIDA ATÉ <data>" na faixa do rodapé com a geometria
+ * proporcional da camada de validade do template oficial (bounds
+ * 179,1599–962,1695 no canvas 1178×1770, Impact, texto centrado na faixa,
+ * baseline no fim da faixa; altura efetiva do glifo no template =
+ * fontSize 24 × scaleY 4,055 ≈ 97px ≈ altura da faixa de 96px).
+ * Só é chamada quando o artwork NÃO tem parte `validity` — com a parte
+ * nativa, quem desenha é o drawPart e esta seção duplicaria a linha.
+ * Validade vazia = nada desenhado (data nunca é inventada). Paridade na
+ * exportação: applyScantechValidityLineToPsd (directExport).
+ */
+function drawScantechValiditySection(
+  context: CanvasRenderingContext2D,
+  artwork: ImportedArtwork,
+  validityText?: string
+) {
+  const line = composeScantechValidityLine(validityText);
+  if (!line) return;
+  const canvasW = artwork.canvas.width;
+  const canvasH = artwork.canvas.height;
+  const bandLeft = (canvasW * 179) / 1178;
+  const bandRight = (canvasW * 962) / 1178;
+  const bandTop = (canvasH * 1599) / 1770;
+  const bandBottom = (canvasH * 1695) / 1770;
+  const bandWidth = bandRight - bandLeft;
+  const bandHeight = bandBottom - bandTop;
+  const centerX = (bandLeft + bandRight) / 2;
+  const fontSize = Math.max(10, bandHeight);
+
+  context.save();
+  context.fillStyle = '#000000';
+  context.font = `${fontSize}px Impact, "Arial Black", sans-serif`;
+  context.textAlign = 'center';
+  context.textBaseline = 'alphabetic';
+  // Largura com a compressão do template; se mesmo assim passar da faixa,
+  // comprime o restante — a linha nunca vaza do rodapé.
+  const measured = context.measureText(line).width * SCANTECH_VALIDITY_TEMPLATE_HSCALE;
+  const fit = measured > bandWidth ? bandWidth / measured : 1;
+  context.translate(centerX, 0);
+  context.scale(SCANTECH_VALIDITY_TEMPLATE_HSCALE * fit, 1);
+  context.translate(-centerX, 0);
+  context.fillText(line, centerX, bandBottom - bandHeight * 0.03);
   context.restore();
 }
 

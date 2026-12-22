@@ -12,10 +12,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createCanvas } from '@napi-rs/canvas';
 import { readPsd, type Psd } from 'ag-psd';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { getOfficialArtwork } from '../src/features/psd/templateService';
-import { drawImported } from '../src/components/editor/importedRenderer';
+import {
+  createOfficialDocument,
+  getOfficialArtwork,
+  switchPosterModel,
+} from '../src/features/psd/templateService';
+import { analyzePsd, buildArtwork } from '../src/features/psd/importer';
+import { artworkHasValidityPart, drawImported } from '../src/components/editor/importedRenderer';
 import {
   buildCompositeCanvasFromLayers,
   exportDerivedPsdDirect,
@@ -24,9 +29,16 @@ import {
   extractArtworkPartTransforms,
   extractLayerAdjustmentsForExport,
 } from '../src/features/scantech/directExport';
-import type { ImportedArtwork } from '../src/features/cartazes/types';
+import type { Cartaz, ImportedArtwork } from '../src/features/cartazes/types';
 
 const TEMPLATE_PATH = join(process.cwd(), 'public', 'templates', 'modelo_scantech.psd');
+const ACHO_PATH = join(
+  process.cwd(),
+  '..',
+  'user',
+  'files',
+  'achocolatado_em_p__3_cora__es_LATA_350g.psd'
+);
 // Faixa da camada de validade do template (bounds 179,1599 - 962,1695).
 const VAL_BAND = { x0: 190, y0: 1605, x1: 950, y1: 1690 };
 // Região do inteiro do preço (bounds da camada 100,840 - 529,1572).
@@ -262,3 +274,124 @@ test('PS3. Scantech (template oficial): data sozinha no documento rende a linha 
     );
   });
 });
+
+async function exportImportedScantech(artwork: ImportedArtwork, validityText: string): Promise<any> {
+  const part = (roles: ImportedArtwork['priceParts'], role: string) =>
+    roles.find(p => p.role === role)?.layerId;
+  const res = await exportDerivedPsdDirect({
+    sourcePsdBuffer: readArrayBuffer(ACHO_PATH),
+    outputPsdPath: 'scantech-importado-pixels.psd',
+    allowSamePath: true,
+    category: 'ACHOCOLATADO EM PÓ',
+    title: '3 CORAÇÕES',
+    complement: 'LATA',
+    packaging: '350G',
+    whole: '8',
+    fraction: '95',
+    validityText,
+    hasBoxPrice: false,
+    posterModel: 'scantech',
+    layerAdjustments: extractLayerAdjustmentsForExport(artwork, false),
+    artworkBounds: extractArtworkPartBounds(artwork),
+    artworkTransforms: extractArtworkPartTransforms(artwork),
+    artworkOriginalTexts: extractArtworkOriginalTexts(artwork),
+    roles: {
+      wholeLayerId: part(artwork.priceParts, 'whole'),
+      fractionLayerId: part(artwork.priceParts, 'fraction'),
+      decimalLayerId: part(artwork.priceParts, 'decimal'),
+      fractionRuleLayerId: part(artwork.priceParts, 'fractionRule'),
+      categoryLayerId: part(artwork.templateParts ?? [], 'category'),
+      titleLayerId: part(artwork.templateParts ?? [], 'title'),
+      complementLayerId: part(artwork.templateParts ?? [], 'complement'),
+      packagingLayerId: part(artwork.templateParts ?? [], 'packaging'),
+      validityLayerId: part(artwork.priceParts, 'validity'),
+    },
+  });
+  assert.equal(res.ok, true, res.ok ? '' : res.error);
+  const psd = readPsd(Buffer.from(res.bytes!), {
+    useImageData: true,
+    throwForMissingFeatures: false,
+  }) as Psd;
+  const composite = buildCompositeCanvasFromLayers(psd) as any;
+  assert.ok(composite, 'composite do PSD exportado deve ser reconstruído');
+  return composite;
+}
+
+test(
+  'PS4. Scantech (PSD importado sem camada de validade): a linha nasce na prévia e no PSD só com a data preenchida',
+  { skip: !existsSync(ACHO_PATH) },
+  async () => {
+    await withNapiImage(async () => {
+      // O caso real do Lucas (2026-12-22): PSD importado do Achocolatado
+      // (1179×1770, sem parte `validity`) trocado pra Scantech. A troca
+      // preserva a arte; a linha do rodapé é dinâmica na prévia e camada
+      // nova no PSD. A asserção é por DIFERENÇA de tinta na faixa do
+      // rodapé (com data − sem data): os dois renders são idênticos fora
+      // a linha, então a diferença a isola de outras tintas da faixa
+      // (ex.: a base do "350G").
+      const analysis = await analyzePsd(
+        readArrayBuffer(ACHO_PATH),
+        'achocolatado_em_p__3_cora__es_LATA_350g.psd',
+        ACHO_PATH
+      );
+      const imported = buildArtwork(analysis, analysis.suggested, analysis.templateSuggested);
+      assert.equal(artworkHasValidityPart(imported), false);
+
+      const base = await createOfficialDocument('oferta', {
+        name: '3 CORAÇÕES',
+        complement: 'LATA',
+        category: 'ACHOCOLATADO EM PÓ',
+        unit: '350G',
+        priceCents: 895,
+      });
+      const docImportado: Cartaz = {
+        ...base,
+        product: { ...base.product, posterModel: 'oferta', validityText: '' },
+        layout: { template: 'imported-psd', paper: 'A5', orientation: 'portrait', artwork: imported },
+      };
+      const docScantech = await switchPosterModel(docImportado, 'scantech');
+      if (docScantech.layout.template !== 'imported-psd') throw new Error('documento PSD esperado');
+      const artwork = docScantech.layout.artwork;
+      assert.equal(artwork.posterModel, 'scantech');
+      assert.equal(artworkHasValidityPart(artwork), false);
+      assert.equal(artwork.canvas.width, 1179);
+      assert.equal(artwork.canvas.height, 1770);
+
+      // Faixa do rodapé proporcional à do template (179,1599–962,1695 em
+      // 1178×1770), com margem ao redor.
+      const BAND = { x0: 120, y0: 1580, x1: 1060, y1: 1720 };
+      const bandInk = (canvas: any) => darkFraction(canvas, BAND.x0, BAND.y0, BAND.x1, BAND.y1);
+
+      const renderPreview = async (validityText: string) => {
+        const preview = createCanvas(1179, 1770) as any;
+        await drawImported(preview, artwork, '8,95', 1179, 1770, validityText, {
+          category: 'ACHOCOLATADO EM PÓ',
+          name: '3 CORAÇÕES',
+          complement: 'LATA',
+          unit: '350G',
+        });
+        return preview;
+      };
+
+      const previewWith = await renderPreview('30/12');
+      const previewWithout = await renderPreview('');
+      const previewDelta = bandInk(previewWith) - bandInk(previewWithout);
+      assert.ok(
+        previewDelta > 0.01,
+        `prévia: a linha deve acrescentar tinta na faixa do rodapé (delta=${(previewDelta * 100).toFixed(2)}%)`
+      );
+
+      const exportedWith = await exportImportedScantech(artwork, '30/12');
+      const exportedWithout = await exportImportedScantech(artwork, '');
+      const exportedDelta = bandInk(exportedWith) - bandInk(exportedWithout);
+      assert.ok(
+        exportedDelta > 0.01,
+        `PSD exportado: a camada nova deve acrescentar tinta na faixa do rodapé (delta=${(exportedDelta * 100).toFixed(2)}%)`
+      );
+      console.log(
+        `[PS4] faixa prévia com=${(bandInk(previewWith) * 100).toFixed(2)}% sem=${(bandInk(previewWithout) * 100).toFixed(2)}% ` +
+          `psd com=${(bandInk(exportedWith) * 100).toFixed(2)}% sem=${(bandInk(exportedWithout) * 100).toFixed(2)}%`
+      );
+    });
+  }
+);

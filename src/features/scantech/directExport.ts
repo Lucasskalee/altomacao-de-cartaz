@@ -1149,6 +1149,56 @@ export function applyOfertaValidityFooterToPsd(
   return true;
 }
 
+/**
+ * Camada de validade NOVA no PSD exportado para cartazes Scantech de PSD
+ * personalizado SEM camada de validade (correção 2026-12-22, caso
+ * Achocolatado do Lucas): a troca de modelo preserva a arte importada e o
+ * PSD-fonte pode não ter camada onde gravar a linha — antes, a validade do
+ * documento simplesmente sumia na exportação. A linha composta
+ * "OFERTA VÁLIDA ATÉ <data>" entra como camada de TEXTO editável nova no
+ * topo do documento, com bitmap renderizado pela mesma
+ * renderTextLayerToBitmap de todas as camadas e a geometria proporcional
+ * da camada de validade do template oficial (canvas 1178×1770: bounds
+ * 179,1599–962,1695; transform scaleX 3,398 / scaleY 4,055, âncora
+ * centrada em x≈570, baseline y≈1692,5; Impact 24, preto). Paridade com a
+ * prévia: drawScantechValiditySection (importedRenderer).
+ */
+export function applyScantechValidityLineToPsd(psd: Psd, lineText: string): boolean {
+  const W = psd.width ?? 0;
+  const H = psd.height ?? 0;
+  if (!W || !H || !lineText) return false;
+
+  const layer = {
+    name: lineText,
+    left: Math.round((W * 179) / 1178),
+    top: Math.round((H * 1599) / 1770),
+    right: Math.round((W * 962) / 1178),
+    bottom: Math.round((H * 1695) / 1770),
+    text: {
+      text: lineText,
+      transform: [
+        (W / 1178) * 3.398442708132775,
+        0,
+        0,
+        (H / 1770) * 4.054972332912018,
+        (W * 570.4111957929792) / 1178,
+        (H * 1692.5439606418042) / 1770,
+      ],
+      style: {
+        font: { name: 'Impact' },
+        fontSize: 24,
+        fillColor: { r: 0, g: 0, b: 0 },
+      },
+      paragraphStyle: { justification: 'center' },
+    },
+  } as unknown as Layer;
+  renderTextLayerToBitmap(layer, lineText, W, H);
+
+  if (!psd.children) psd.children = [];
+  psd.children.push(layer);
+  return true;
+}
+
 export function validateExportJobBasics(job: ScantechExportJob): string | null {
   if (!job.wholeValue || !job.wholeValue.trim() || !/^\d+$/.test(job.wholeValue.trim())) {
     return `F7 ${job.f7}: Parte inteira do preço (Reais) inválida.`;
@@ -4369,6 +4419,13 @@ export async function exportDerivedPsdDirect(
           validityLayerId: payload.roles.validityLayerId,
         });
 
+  // Scantech em PSD personalizado sem camada de validade (correção
+  // 2026-12-22): se nenhuma camada existente receber a linha abaixo, ela
+  // fica pendente e entra como camada NOVA ao final da exportação
+  // (applyScantechValidityLineToPsd) — sem isto a validade do documento
+  // sumia no PSD exportado, igual sumia na prévia.
+  let scantechValidityLinePending: string | null = null;
+
   if (payload.validityText && !ofertaFooterDate) {
     let valLayer = resolveLayerByPath(psd, payload.roles.validityLayerId);
     if (!valLayer || !valLayer.text) {
@@ -4376,6 +4433,10 @@ export async function exportDerivedPsdDirect(
         psd,
         /(oferta\s+v[aá]lida|v[aá]lid[ao]\s+at[eé]|v[aá]lid[ao]\s+de\b|promo[cç][aã]o|vencimento|\b\d{1,2}\/\d{1,2}(?:\/\d{2,4})?\b)/i
       );
+    }
+    if (payload.posterModel === 'scantech' && !(valLayer && valLayer.text)) {
+      const composed = composeScantechValidityLine(payload.validityText);
+      if (composed) scantechValidityLinePending = composed;
     }
     if (valLayer && valLayer.text) {
       // Modelo Scantech: grava a linha composta "OFERTA VÁLIDA ATÉ <data>"
@@ -5777,6 +5838,17 @@ function scaleAndCenterPriceLayer(
     }
     if (valLayer && !valLayer.hidden) {
       valLayer.hidden = true;
+      updatedAnyText = true;
+    }
+  }
+
+  // Modelo Scantech em PSD personalizado sem camada de validade: a linha
+  // composta entra como camada de texto editável NOVA, no topo do
+  // documento — paridade com a seção dinâmica da prévia
+  // (drawScantechValiditySection). Por último, junto das ocultações de
+  // rodapé, para a camada ficar no topo e nada a esconder depois.
+  if (scantechValidityLinePending) {
+    if (applyScantechValidityLineToPsd(psd, scantechValidityLinePending)) {
       updatedAnyText = true;
     }
   }

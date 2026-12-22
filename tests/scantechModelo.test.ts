@@ -25,6 +25,7 @@ import {
 import { analyzePsd, buildArtwork } from '../src/features/psd/importer';
 import { posterFromDocument } from '../src/features/cartazes/presentation';
 import {
+  artworkHasValidityPart,
   composeScantechValidityLine,
   resolveOfertaValidityFooterDate,
   scantechValidityFieldValue,
@@ -40,6 +41,13 @@ import type { Cartaz } from '../src/features/cartazes/types';
 
 const TEMPLATE_PATH = join(process.cwd(), 'public', 'templates', 'modelo_scantech.psd');
 const DONOR_PATH = join(process.cwd(), '..', 'user', 'files', 'cerveja_skol_269ml_pilsen.psd');
+const ACHO_PATH = join(
+  process.cwd(),
+  '..',
+  'user',
+  'files',
+  'achocolatado_em_p__3_cora__es_LATA_350g.psd'
+);
 
 function readArrayBuffer(path: string): ArrayBuffer {
   const raw = readFileSync(path);
@@ -331,6 +339,121 @@ test('scantech validade: troca de modelo preserva a data e a exportação grava 
     'nada de rodapé de vencimento no Scantech'
   );
 });
+
+// Correção 2026-12-22 (2ª parte): PSD personalizado SEM camada de
+// validade trocado pra Scantech — o caso real do Lucas (Achocolatado em
+// Pó 3 Corações Lata 350G, build #143): ele digitou 30/12 e a linha não
+// apareceu nem na prévia nem no PSD. Causa: a troca de modelo preserva a
+// arte importada (que não tem parte `validity`) e a correção anterior só
+// compunha o texto numa camada que já existia. Agora a exportação cria a
+// camada quando ela não existe. O controle lê o PSD real dele em
+// user/files/ (arquivo da loja, nunca commitado): sem o arquivo o teste é
+// PULADO — o mesmo guarda dos demais testes com fixture real da suíte.
+async function exportImportedScantechDoc(doc: Cartaz, validityText: string) {
+  const artwork = artworkOf(doc);
+  const part = (roles: typeof artwork.priceParts, role: string) => roles.find(p => p.role === role)?.layerId;
+  return exportDerivedPsdDirect({
+    sourcePsdBuffer: readArrayBuffer(ACHO_PATH),
+    outputPsdPath: 'scantech-importado-teste.psd',
+    allowSamePath: true,
+    category: doc.product.category,
+    title: doc.product.name,
+    complement: doc.product.complement,
+    packaging: doc.product.unit,
+    whole: '8',
+    fraction: '95',
+    validityText,
+    hasBoxPrice: false,
+    posterModel: 'scantech',
+    layerAdjustments: extractLayerAdjustmentsForExport(artwork, false),
+    artworkBounds: extractArtworkPartBounds(artwork),
+    artworkTransforms: extractArtworkPartTransforms(artwork),
+    artworkOriginalTexts: extractArtworkOriginalTexts(artwork),
+    roles: {
+      wholeLayerId: part(artwork.priceParts, 'whole'),
+      fractionLayerId: part(artwork.priceParts, 'fraction'),
+      decimalLayerId: part(artwork.priceParts, 'decimal'),
+      fractionRuleLayerId: part(artwork.priceParts, 'fractionRule'),
+      categoryLayerId: part(artwork.templateParts ?? [], 'category'),
+      titleLayerId: part(artwork.templateParts ?? [], 'title'),
+      complementLayerId: part(artwork.templateParts ?? [], 'complement'),
+      packagingLayerId: part(artwork.templateParts ?? [], 'packaging'),
+      validityLayerId: part(artwork.priceParts, 'validity'),
+    },
+  });
+}
+
+test(
+  'scantech importado: PSD sem camada de validade ganha a linha na exportação',
+  { skip: !existsSync(ACHO_PATH) },
+  async () => {
+    const analysis = await analyzePsd(
+      readArrayBuffer(ACHO_PATH),
+      'achocolatado_em_p__3_cora__es_LATA_350g.psd',
+      ACHO_PATH
+    );
+    const importedArtwork = buildArtwork(analysis, analysis.suggested, analysis.templateSuggested);
+    assert.equal(importedArtwork.posterModel, 'oferta');
+    assert.equal(
+      artworkHasValidityPart(importedArtwork),
+      false,
+      'o PSD do Achocolatado não tem parte de validade — é o pressuposto do caso'
+    );
+
+    const base = await createOfficialDocument('oferta', {
+      name: '3 CORAÇÕES',
+      complement: 'LATA',
+      category: 'ACHOCOLATADO EM PÓ',
+      unit: '350G',
+      priceCents: 895,
+    });
+    const docImportado: Cartaz = {
+      ...base,
+      product: { ...base.product, posterModel: 'oferta', validityText: '' },
+      layout: { template: 'imported-psd', paper: 'A5', orientation: 'portrait', artwork: importedArtwork },
+    };
+
+    // A troca pra Scantech preserva a arte importada (ramo personalizado):
+    // mesmo arquivo-fonte, mesma ausência da parte de validade.
+    const docScantech = await switchPosterModel(docImportado, 'scantech');
+    assert.equal(getPosterModel(docScantech), 'scantech');
+    const artScantech = artworkOf(docScantech);
+    assert.equal(artScantech.source.fileName, 'achocolatado_em_p__3_cora__es_LATA_350g.psd');
+    assert.equal(artworkHasValidityPart(artScantech), false);
+
+    // Com a data no documento, a exportação CRIA a camada de texto com a
+    // linha completa, visível — antes ela não existia e a linha sumia.
+    const exp = await exportImportedScantechDoc(docScantech, '30/12');
+    assert.equal(exp.ok, true, exp.ok ? '' : exp.error);
+    const parsed = readPsd(Buffer.from(exp.bytes!), {
+      skipLayerImageData: true,
+      skipCompositeImageData: true,
+    });
+    assert.equal(parsed.width, 1179);
+    assert.equal(parsed.height, 1770);
+    const layers = collectLayers(parsed.children as unknown[]);
+    const created = layers.filter(l => l.text === 'OFERTA VÁLIDA ATÉ 30/12');
+    assert.equal(created.length, 1, 'a linha deve entrar como uma camada de texto nova');
+    assert.equal(created[0].hidden, false, 'a camada criada fica visível');
+    assert.ok(
+      !layers.some(l => l.text && /^\s*vencimento\b/i.test(l.text)),
+      'nada de rodapé de vencimento no Scantech'
+    );
+
+    // Sem validade no documento, NENHUMA camada de validade é criada.
+    const expVazio = await exportImportedScantechDoc(docScantech, '');
+    assert.equal(expVazio.ok, true, expVazio.ok ? '' : expVazio.error);
+    const parsedVazio = readPsd(Buffer.from(expVazio.bytes!), {
+      skipLayerImageData: true,
+      skipCompositeImageData: true,
+    });
+    const layersVazio = collectLayers(parsedVazio.children as unknown[]);
+    assert.ok(
+      !layersVazio.some(l => l.text && /oferta\s+v[aá]lida/i.test(l.text)),
+      'sem validade no documento, nenhuma linha de validade pode ser criada'
+    );
+  }
+);
 
 test('scantech modelo: regressão — arquivos e comportamento dos quatro modelos atuais', async () => {
   assert.equal(getTemplateFileName('oferta'), 'modelo_oferta.psd');
