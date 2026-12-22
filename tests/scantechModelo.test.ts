@@ -130,7 +130,10 @@ test('scantech modelo: troca Oferta -> Scantech -> Oferta preserva dados e ajust
   assert.equal(docCaixaParaScantech.product.hasBoxPrice, false);
 });
 
-test('scantech modelo: validade é a do documento — vazio não herda a data do template', async () => {
+// O controle deste teste lê a arte doadora real em user/files/ (arquivo da
+// loja, nunca commitado): sem o arquivo o teste é PULADO — o mesmo guarda
+// dos demais testes com fixture real da suíte; com o arquivo, roda integral.
+test('scantech modelo: validade é a do documento — vazio não herda a data do template', { skip: !existsSync(DONOR_PATH) }, async () => {
   const doc = await createOfficialDocument('scantech', {
     name: 'SKOL',
     complement: 'PILSEN',
