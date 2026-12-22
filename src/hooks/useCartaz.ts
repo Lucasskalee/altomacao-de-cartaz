@@ -53,6 +53,7 @@ import {
 import { analyzePsd, buildArtwork } from '../features/psd/importer';
 import { hasUnmappedTextLayersInArtwork, prepareLinkedArtworkAutomatically } from '../features/psd/editLinkedArtwork';
 import { exportDerivedPsdDirect, extractLayerAdjustmentsFromArtwork, extractLayerAdjustmentsForExport, extractArtworkPartBounds, extractArtworkPartTransforms, extractArtworkOriginalTexts } from '../features/scantech/directExport';
+import { buildScantechModelDocument } from '../features/scantech/modelFolder';
 import {
   computeConversionPlan,
   computeRestorePlan,
@@ -1500,6 +1501,23 @@ export function useCartaz(options?: UseCartazOptions) {
           updatedAt: now,
         },
       };
+      load(doc, null, true);
+      return true;
+    },
+    /**
+     * Abre uma arte da Pasta de modelos Scantech (Frente 1, 2026-12-22):
+     * lê o PSD pelo caminho, analisa e nasce um documento Scantech com a
+     * arte preservada (buildScantechModelDocument). Sem caminho salvo —
+     * o documento é novo, como no openReferencePsd.
+     */
+    async openScantechModelPsd(entryPath: string) {
+      if (!await confirmDiscard()) return false;
+      const source = await readPsdByPath(entryPath);
+      const analysis = await analyzePsd(source.buffer, source.name, source.path);
+      if (!analysis.suggested.whole || !analysis.suggested.fraction) {
+        throw new Error('Não foi possível identificar as camadas de reais e centavos no PSD.');
+      }
+      const doc = buildScantechModelDocument(analysis);
       load(doc, null, true);
       return true;
     },

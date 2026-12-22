@@ -1,4 +1,4 @@
-import type { CartazProduct, PaperFormat } from './types';
+import type { CartazProduct, PaperFormat, PosterTemplateModel } from './types';
 
 export const MAX_BOX_PRICE_CENTS = 99_999_999;
 
@@ -169,6 +169,30 @@ export function applyToggleBoxPriceToProduct(
     boxPriceCents: preserveManual ? product.boxPriceCents : calculateBoxPriceCents(unitCents, qty),
     boxPriceManual: preserveManual ? true : false,
   };
+}
+
+/**
+ * O que o toggle "Ativar Caixa Fechada" faz com o MODELO do documento:
+ * - ligar a caixa num modelo que não a comporta (Oferta) troca o
+ *   documento para o modelo Caixa;
+ * - desligar a caixa no modelo Caixa devolve o documento para Oferta;
+ * - nos modelos que comportam a faixa dentro do próprio layout (Caixa,
+ *   Destaque e — desde a integração de 2026-12-22 — Scantech), o toggle
+ *   NÃO troca o modelo: a faixa liga/desliga dentro do modelo atual.
+ * Função pura para a UI (App) e os testes decidirem igual.
+ */
+export type BoxToggleModelAction = 'switch-to-caixa' | 'switch-to-oferta' | 'stay';
+
+export function boxToggleModelAction(
+  currentModel: PosterTemplateModel,
+  enabled: boolean
+): BoxToggleModelAction {
+  if (enabled) {
+    return currentModel === 'caixa' || currentModel === 'destaque' || currentModel === 'scantech'
+      ? 'stay'
+      : 'switch-to-caixa';
+  }
+  return currentModel === 'caixa' ? 'switch-to-oferta' : 'stay';
 }
 
 /**

@@ -23,6 +23,7 @@ import './scantechDataPolicy.test';
 import './compositionCore.test';
 import './scantechStandard.test';
 import './scantechModelo.test';
+import './scantechCaixa.test';
 import assert from 'node:assert/strict';
 import { createDocument, duplicate, serialize, deserialize } from '../src/features/cartazes/serialization';
 import { priceToCents, fileName, MAX_DOCUMENT_CHARS } from '../src/features/cartazes/validation';

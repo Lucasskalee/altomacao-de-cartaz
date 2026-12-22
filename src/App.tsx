@@ -3,6 +3,7 @@ import { PosterView, type Poster } from './components/editor/PosterView';
 import { EditorQuickSearch } from './components/editor/EditorQuickSearch';
 import { SaveHistoryPanel } from './components/editor/SaveHistoryPanel';
 import { SurgicalLayerEditor } from './components/editor/SurgicalLayerEditor';
+import { ScantechModelsFolder } from './components/editor/ScantechModelsFolder';
 import { exportPng } from './components/editor/exportPng';
 import { Library } from './components/library/Library';
 import { useCartaz, buildExpositorDriverPsdFileName } from './hooks/useCartaz';
@@ -12,7 +13,7 @@ import type { Cartaz, Library as LibraryData } from './features/cartazes/types';
 import { F7Field } from './components/editor/F7Field';
 import { useF7Matches } from './hooks/useF7Matches';
 import { formatCentsBr, posterFromDocument } from './features/cartazes/presentation';
-import { calculateBoxPriceCents, isBoxPriceSuppressedForDocument, normalizeBoxQuantity, productWithEffectiveBoxPrice, resolveEffectiveBoxPriceCents } from './features/cartazes/boxPrice';
+import { boxToggleModelAction, calculateBoxPriceCents, isBoxPriceSuppressedForDocument, normalizeBoxQuantity, productWithEffectiveBoxPrice, resolveEffectiveBoxPriceCents } from './features/cartazes/boxPrice';
 import { PriceImport } from './components/importacao/PriceImport';
 import { OfferFolders, type BatchEditItem } from './components/ofertas/OfferFolders';
 import type { OfferCampaign } from './features/ofertas/types';
@@ -2027,7 +2028,10 @@ export default function App() {
       d.layout.artwork.layers.some(l => l.visible && /vencimento|pr[oó]ximo\s+ao\s+vencimento|n[aã]o\s+efetuamos\s+a\s+troca/i.test(l.text ?? l.name))
     );
 
-    if (isCaixaMode && !hasExistingCaixaLayers && editor.posterModel !== 'destaque') {
+    // Scantech com caixa (integração 2026-12-22): a fonte continua sendo
+    // a arte Scantech — a faixa é INJETADA nela pelo exportDerivedPsdDirect
+    // (geometria G2), nunca trocada pelo template de caixa. Destaque idem.
+    if (isCaixaMode && !hasExistingCaixaLayers && editor.posterModel !== 'destaque' && editor.posterModel !== 'scantech') {
       sourceBuffer = await fetchTemplateBuffer('caixa');
       sourcePath = undefined;
     } else if (editor.posterModel === 'vencimento' && !hasExistingVencimentoLayers) {
@@ -3175,6 +3179,21 @@ export default function App() {
               </div>
             </div>
 
+            {/* Pasta de modelos do Scantech (Frente 1, 2026-12-22): artes
+                PSD reais da loja, listadas da pasta configurada; abrir uma
+                já nasce como documento Scantech. */}
+            <ScantechModelsFolder
+              onMessage={setMessage}
+              onOpenModel={async entry => {
+                try {
+                  await editor.openScantechModelPsd(entry.path);
+                  setMessage(`Modelo Scantech aberto: ${entry.name}`);
+                } catch (ex) {
+                  setError(String(ex));
+                }
+              }}
+            />
+
             {imported && !poster.artwork?.isReferenceTemplate && (
               <div className="sk-warn-banner">
                 Arte PSD legada: os textos ainda não estão preparados para edição.
@@ -3394,18 +3413,30 @@ export default function App() {
                       const checked = e.target.checked;
                       editor.change('hasBoxPrice', checked);
                       setBoxPriceDraft(null);
-                      if (checked) {
-                        if (editor.posterModel !== 'caixa' && editor.posterModel !== 'destaque') {
-                          await editor.switchModel('caixa');
-                          setMessage('Layout ajustado automaticamente para Caixa Fechada.');
-                        } else if (editor.posterModel === 'destaque') {
-                          setMessage('Caixa Fechada ativada dentro do Modo Destaque.');
-                        }
-                      } else if (editor.posterModel === 'caixa') {
+                      // Decisão de troca de modelo centralizada em
+                      // boxToggleModelAction: Caixa/Destaque/Scantech
+                      // comportam a faixa no próprio layout (sem troca);
+                      // Oferta vai para o modelo Caixa ao ligar e o
+                      // modelo Caixa volta para Oferta ao desligar.
+                      const action = boxToggleModelAction(editor.posterModel, checked);
+                      if (action === 'switch-to-caixa') {
+                        await editor.switchModel('caixa');
+                        setMessage('Layout ajustado automaticamente para Caixa Fechada.');
+                      } else if (action === 'switch-to-oferta') {
                         await editor.switchModel('oferta');
                         setMessage('Layout retornado para Oferta Normal.');
                       } else if (editor.posterModel === 'destaque') {
-                        setMessage('Caixa Fechada desativada no Modo Destaque.');
+                        setMessage(
+                          checked
+                            ? 'Caixa Fechada ativada dentro do Modo Destaque.'
+                            : 'Caixa Fechada desativada no Modo Destaque.'
+                        );
+                      } else if (editor.posterModel === 'scantech') {
+                        setMessage(
+                          checked
+                            ? 'Caixa Fechada ativada dentro do modelo Scantech.'
+                            : 'Caixa Fechada desativada no modelo Scantech.'
+                        );
                       }
                     }}
                   />

@@ -134,12 +134,16 @@ test('scantech modelo: troca Oferta -> Scantech -> Oferta preserva dados e ajust
     'ajuste do inteiro deve sobreviver à volta Scantech -> Oferta'
   );
 
-  // Quem estava em Caixa perde a faixa ao ir para o Scantech (caixa fora da v1).
+  // Quem estava em Caixa MANTÉM a faixa ao ir para o Scantech desde a
+  // integração caixa × Scantech de 2026-12-22 (geometria G2) — antes a
+  // troca zerava a caixa ("caixa fora da v1", decisão superada).
   const docCaixa = await createOfficialDocument('caixa', { name: 'CERVEJA AMSTEL', priceCents: 269 });
   assert.equal(docCaixa.product.hasBoxPrice, true);
   const docCaixaParaScantech = await switchPosterModel(docCaixa, 'scantech');
   assert.equal(getPosterModel(docCaixaParaScantech), 'scantech');
-  assert.equal(docCaixaParaScantech.product.hasBoxPrice, false);
+  assert.equal(docCaixaParaScantech.product.hasBoxPrice, true);
+  assert.equal(docCaixaParaScantech.product.boxQuantity, docCaixa.product.boxQuantity);
+  assert.equal(docCaixaParaScantech.product.boxPriceCents, docCaixa.product.boxPriceCents);
 });
 
 // O controle deste teste lê a arte doadora real em user/files/ (arquivo da

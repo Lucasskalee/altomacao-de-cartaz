@@ -9,10 +9,12 @@ import {
   BOX_LABEL_TEMPLATE_HSCALE,
   BOX_QUANTITY_BASELINE_OFFSET,
   BOX_QUANTITY_TEMPLATE_HSCALE,
+  boxDividerYForPosterModel,
   boxWholeHorizontalCompression,
   computeBoxWholeFit,
   computeCaixaGroupLayout,
   computeDestaqueGroupLayout,
+  computeScantechCaixaGroupLayout,
   computeHorizontalScale,
   computeInjectedBoxDecimalFontPx,
   computeInjectedBoxLabelFontPx,
@@ -514,7 +516,9 @@ export function buildDynamicBoxParts(
   const pkgLabel = boxContext?.boxPackageLabel?.trim() || (isFardo ? 'FARDO COM' : 'CAIXA COM');
   const qtyText = `${boxQty} ${boxUnit}`;
 
-  const lineY = Math.round(canvasH * 0.821);
+  // Divisória: nos modelos comuns, 0,821H; no Scantech, a geometria G2
+  // (faixa empilhada acima da validade — priceLayout.boxDividerYForPosterModel).
+  const lineY = boxDividerYForPosterModel(artwork.posterModel, canvasH);
   const lineLeft = Math.round(canvasW * 0.065);
   const lineRight = Math.round(canvasW * 0.903);
   const barThickness = Math.max(8, Math.round(canvasH * 0.010));
@@ -1079,14 +1083,27 @@ export function getCaixaAdaptedPriceTransform(
   const obstacleBottom = Math.max(compPart?.bounds.bottom ?? 0, titlePart?.bounds.bottom ?? 0);
 
   // Fórmula ÚNICA do grupo (priceLayout) — a exportação PSD usa a mesma
-  // função com os mesmos bounds do artwork (correção 2026-12-09).
-  const layout = computeCaixaGroupLayout({
-    canvasW,
-    canvasH,
-    priceTop,
-    priceBottom,
-    obstacleBottom,
-  });
+  // função com os mesmos bounds do artwork (correção 2026-12-09). No
+  // Scantech vale a variante G2 (divisória alta, compressão extra e
+  // adaptativa — computeScantechCaixaGroupLayout), chaveada só por
+  // posterModel === 'scantech'; os demais modelos seguem na fórmula de
+  // sempre, sem nenhum valor alterado.
+  const layout =
+    artwork.posterModel === 'scantech'
+      ? computeScantechCaixaGroupLayout({
+          canvasW,
+          canvasH,
+          priceTop,
+          priceBottom,
+          obstacleBottom,
+        })
+      : computeCaixaGroupLayout({
+          canvasW,
+          canvasH,
+          priceTop,
+          priceBottom,
+          obstacleBottom,
+        });
   return {
     centerX: layout.centerX,
     origCenterY: layout.origCenterY,
@@ -3461,8 +3478,9 @@ function drawBoxPriceSection(
     }
   };
 
-  // Linha divisória oficial da caixa (Rectangle 2 cópia a 82.1% da altura do cartaz)
-  const lineY = Math.round(canvasH * 0.821);
+  // Linha divisória oficial da caixa (Rectangle 2 cópia a 82.1% da altura
+  // do cartaz; no Scantech, a divisória G2 — boxDividerYForPosterModel)
+  const lineY = boxDividerYForPosterModel(artwork.posterModel, canvasH);
   const lineLeft = Math.round(canvasW * 0.065);
   const lineRight = Math.round(canvasW * 0.903);
   const barThickness = Math.max(8, Math.round(canvasH * 0.010));

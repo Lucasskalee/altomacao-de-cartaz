@@ -244,11 +244,14 @@ export async function switchPosterModel(
     validityText = '';
   }
 
-  // No Modo Destaque, o operador pode combinar livremente preço unitário OU ativar Caixa Fechada
+  // No Modo Destaque, o operador pode combinar livremente preço unitário OU ativar Caixa Fechada.
+  // No Scantech, desde 2026-12-22 (integração caixa × Scantech, geometria
+  // G2), os dados de caixa também são PRESERVADOS ao entrar no modelo —
+  // antes a troca forçava hasBoxPrice=false ("caixa fora da v1").
   const hasBoxPrice =
     targetModel === 'caixa'
       ? true
-      : targetModel === 'destaque'
+      : targetModel === 'destaque' || targetModel === 'scantech'
       ? Boolean(currentProd.hasBoxPrice)
       : false;
   const boxQuantity = normalizeBoxQuantity(currentProd.boxQuantity);

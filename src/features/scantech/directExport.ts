@@ -38,10 +38,12 @@ import {
   type SkaleeVirtualPart,
 } from './skaleePsdMetadata';
 import {
+  boxDividerYForPosterModel,
   boxWholeHorizontalCompression,
   computeBoxWholeFit,
   computeCaixaGroupLayout,
   computeDestaqueGroupLayout,
+  computeScantechCaixaGroupLayout,
   computePriceGroupExpansion,
   computeSafePriceFactor,
   computeUpperObstacleBottom,
@@ -3786,7 +3788,7 @@ export async function exportDerivedPsdDirect(
         const fracArt = resolveArt(roles.fractionLayerId).bounds;
         const titleArt = resolveArt(roles.titleLayerId).bounds;
         const compArt = resolveArt(roles.complementLayerId).bounds;
-        layout = computeCaixaGroupLayout({
+        const groupArgs = {
           canvasW,
           canvasH,
           priceTop: wholeArt
@@ -3796,7 +3798,12 @@ export async function exportDerivedPsdDirect(
             ? Math.max(wholeArt.bottom, fracArt?.bottom ?? wholeArt.bottom)
             : canvasH * 0.8,
           obstacleBottom: Math.max(compArt?.bottom ?? 0, titleArt?.bottom ?? 0),
-        });
+        };
+        // Scantech com caixa: variante G2 (priceLayout), como na prévia.
+        layout =
+          payload.posterModel === 'scantech'
+            ? computeScantechCaixaGroupLayout(groupArgs)
+            : computeCaixaGroupLayout(groupArgs);
       }
     }
     const partInput = (
@@ -3884,7 +3891,7 @@ export async function exportDerivedPsdDirect(
         })
         .filter((stub): stub is ImportedPricePart => stub !== null);
       const dynamicParts = buildDynamicBoxParts(
-        { ...artworkCtx, boxParts: virtualStubs },
+        { ...artworkCtx, posterModel: payload.posterModel, boxParts: virtualStubs },
         {
           hasBoxPrice: true,
           boxPrice: `${payload.boxWhole ?? '0'},${payload.boxFraction ?? '00'}`,
@@ -4861,7 +4868,9 @@ function scaleAndCenterPriceLayer(
       const titleArt = artworkBoundsFor(payload.roles.titleLayerId, titleLayer);
       const compArt = artworkBoundsFor(payload.roles.complementLayerId, compLayer);
       const isDestaqueBox = payload.posterModel === 'destaque';
-      const boxDividerY = Math.round(canvasH * 0.821);
+      // Divisória: modelos comuns 0,821H; Scantech = G2 (faixa empilhada
+      // acima da validade), via boxDividerYForPosterModel.
+      const boxDividerY = boxDividerYForPosterModel(payload.posterModel, canvasH);
       let groupLayout: GroupPriceLayout;
       if (isDestaqueBox) {
         const groupBounds = [
@@ -4908,7 +4917,7 @@ function scaleAndCenterPriceLayer(
                 obstacleBottom: 0,
               });
       } else {
-        groupLayout = computeCaixaGroupLayout({
+        const groupArgs = {
           canvasW,
           canvasH,
           priceTop: wholeArt
@@ -4918,7 +4927,13 @@ function scaleAndCenterPriceLayer(
             ? Math.max(wholeArt.bottom, fracArt?.bottom ?? wholeArt.bottom)
             : canvasH * 0.8,
           obstacleBottom: Math.max(compArt?.bottom ?? 0, titleArt?.bottom ?? 0),
-        });
+        };
+        // Scantech com caixa: variante G2 (priceLayout) — a MESMA
+        // fórmula da prévia e do plano de expansão acima.
+        groupLayout =
+          payload.posterModel === 'scantech'
+            ? computeScantechCaixaGroupLayout(groupArgs)
+            : computeCaixaGroupLayout(groupArgs);
       }
       const origPriceCenterY = groupLayout.origCenterY;
       const effectiveCenterY = groupLayout.effectiveCenterY;
@@ -5012,6 +5027,7 @@ function scaleAndCenterPriceLayer(
       const dynamicBoxParts = buildDynamicBoxParts(
         {
           canvas: { width: canvasW, height: canvasH },
+          posterModel: payload.posterModel,
           priceParts: [],
           templateParts: [],
           boxParts: [],

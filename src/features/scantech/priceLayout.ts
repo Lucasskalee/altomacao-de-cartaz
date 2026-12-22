@@ -370,6 +370,122 @@ export function computeCaixaGroupLayout(args: {
   return { centerX, origCenterY, effectiveCenterY, scale, boxDividerY };
 }
 
+/** Razão da divisória da faixa de caixa nos modelos comuns (0,821 × altura). */
+export const BOX_DIVIDER_RATIO = 0.821;
+
+/**
+ * Divisória da faixa de caixa conforme o modelo: no Scantech vale a
+ * geometria G2 (abaixo); nos demais modelos, a razão oficial de sempre.
+ * Única fonte da posição da divisória para prévia e exportação.
+ */
+export function boxDividerYForPosterModel(
+  posterModel: string | null | undefined,
+  canvasH: number
+): number {
+  return posterModel === 'scantech'
+    ? Math.round(canvasH * SCANTECH_BOX_DIVIDER_RATIO)
+    : Math.round(canvasH * BOX_DIVIDER_RATIO);
+}
+
+// ---------------------------------------------------------------------------
+// Scantech com caixa — geometria G2 "empilhar" (decisão do Lucas pelos
+// mockups, 2026-12-22; proposta em scantech-pasta-e-caixa-2026-12-22/).
+//
+// No canvas Scantech (1178×1770) a faixa de caixa na geometria comum
+// (divisória a 0,821H = 1453) ocuparia y≈1453–1770 — exatamente o rodapé
+// onde vivem a validade nativa (1599–1695) e a linha dinâmica
+// (1682–1754). No G2 a faixa SOBE inteira e a validade fica intacta no
+// pé: divisória em 1330 (= 1330/1770 da altura), faixa terminando em
+// ≈1617, e o grupo do preço usa o layout de caixa com compressão extra
+// de 0,90 (escala 0,64 × 0,90 = 0,576), com o centro travado pela
+// divisória G2 usando a meia-altura do grupo SEM a compressão extra —
+// é essa a geometria dos mockups aprovados (Amstel: tinta do preço
+// 866–1299, folga de ~31px até a divisória).
+//
+// Compressão adaptativa (achado do caso Achocolatado, aprovado junto):
+// se mesmo assim a base do preço (tinta estimada = base dos bounds +
+// folga da sombra) ficar a menos de ~20px da divisória, a escala do
+// grupo encolhe um pouco mais — em torno do mesmo centro — até abrir a
+// folga-alvo. A regra é função só da geometria do preço (topo/base do
+// vão), nunca de um produto específico.
+//
+// TUDO aqui é chaveado por posterModel === 'scantech' em quem chama:
+// nenhum valor das fórmulas compartilhadas (caixa/destaque/oferta)
+// muda — computeCaixaGroupLayout segue intacta.
+// ---------------------------------------------------------------------------
+
+/** Divisória G2 do Scantech: 1330 no canvas de 1770 de altura. */
+export const SCANTECH_BOX_DIVIDER_RATIO = 1330 / 1770;
+
+/** Compressão extra do grupo do preço sobre o layout de caixa (mockup G2). */
+export const SCANTECH_BOX_EXTRA_SCALE = 0.9;
+
+/** Folga branca mínima entre a base do preço e a divisória G2 (~20px em 1770). */
+export const SCANTECH_BOX_MIN_WHITE_GAP_RATIO = 20 / 1770;
+
+/** Piso da compressão adaptativa: abaixo disto o preço viraria ilegível. */
+export const SCANTECH_BOX_ADAPTIVE_MIN_SCALE = 0.35;
+
+/**
+ * Layout de grupo do preço no Scantech COM caixa (G2): mesma estrutura
+ * de computeCaixaGroupLayout (centro-alvo 0,63H, trava do obstáculo
+ * superior, trava da divisória), mas com a divisória G2, a trava do
+ * centro calculada com a escala do layout de caixa (0,64) e a escala
+ * final comprimida por SCANTECH_BOX_EXTRA_SCALE + compressão
+ * adaptativa pela folga até a divisória. `boxDividerY` retornado é a
+ * divisória G2.
+ */
+export function computeScantechCaixaGroupLayout(args: {
+  canvasW: number;
+  canvasH: number;
+  /** Topo do vão inteiro+fração nos bounds do artwork. */
+  priceTop: number;
+  /** Base do vão inteiro+fração nos bounds do artwork. */
+  priceBottom: number;
+  /** Maior `bounds.bottom` entre título e complemento (bounds do artwork); 0 quando ausentes. */
+  obstacleBottom: number;
+  /**
+   * Quanto a tinta do preço (sombra) ultrapassa a base dos bounds, em
+   * unidades do artwork. Padrão medido nas artes reais (Skol ≈18,
+   * Achocolatado ≈13): ~1,1% da altura do canvas.
+   */
+  inkBottomAllowance?: number;
+}): GroupPriceLayout {
+  const centerX = args.canvasW / 2;
+  const origCenterY = (args.priceTop + args.priceBottom) / 2;
+  const boxDividerY = Math.round(args.canvasH * SCANTECH_BOX_DIVIDER_RATIO);
+  const targetCenterY = args.canvasH * 0.63;
+  const baseScale = 0.64;
+  // Travas do centro com a meia-altura do layout de caixa (0,64), como
+  // no mockup aprovado: a compressão extra (0,90) encolhe o grupo EM
+  // TORNO desse centro, abrindo folga dos dois lados.
+  const baseHalfH = ((args.priceBottom - args.priceTop) * baseScale) / 2;
+  const safeMinCenterY =
+    args.obstacleBottom > 0 ? args.obstacleBottom + baseHalfH + 15 : args.canvasH * 0.58;
+  const maxAllowedCenterY = boxDividerY - baseHalfH - 12;
+  const effectiveCenterY = Math.min(maxAllowedCenterY, Math.max(targetCenterY, safeMinCenterY));
+
+  let scale = baseScale * SCANTECH_BOX_EXTRA_SCALE;
+  // Compressão adaptativa: a base da TINTA do preço (bounds + sombra)
+  // precisa ficar a pelo menos ~20px (na escala do canvas) da
+  // divisória; se não ficar, encolhe o grupo em torno do centro até
+  // abrir a folga — com piso de legibilidade.
+  const inkAllowance =
+    args.inkBottomAllowance ?? Math.max(8, Math.round(args.canvasH * 0.011));
+  const inkBottomArt = args.priceBottom + inkAllowance;
+  const minGap = Math.max(10, Math.round(args.canvasH * SCANTECH_BOX_MIN_WHITE_GAP_RATIO));
+  if (inkBottomArt > origCenterY) {
+    const mappedInkBottom = effectiveCenterY + (inkBottomArt - origCenterY) * scale;
+    if (mappedInkBottom > boxDividerY - minGap) {
+      const maxScale = (boxDividerY - minGap - effectiveCenterY) / (inkBottomArt - origCenterY);
+      if (maxScale > 0) {
+        scale = Math.min(scale, Math.max(SCANTECH_BOX_ADAPTIVE_MIN_SCALE, maxScale));
+      }
+    }
+  }
+  return { centerX, origCenterY, effectiveCenterY, scale, boxDividerY };
+}
+
 /**
  * Modo destaque: o grupo do preço (inteiro, fração, vírgula, régua e
  * embalagem) é escalado para preencher a faixa vertical livre entre os

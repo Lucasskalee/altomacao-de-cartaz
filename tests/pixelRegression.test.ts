@@ -34,6 +34,7 @@ import type { ImportedArtwork } from '../src/features/cartazes/types';
 import type { ScantechExportJob } from '../src/features/scantech/types';
 import './scantechPilotBattery.test';
 import './scantechModeloPixels.test';
+import './scantechCaixaPixels.test';
 
 // ============================================================================
 // Suíte de regressão com RENDERIZAÇÃO REAL DE PIXELS (canvas Skia).
