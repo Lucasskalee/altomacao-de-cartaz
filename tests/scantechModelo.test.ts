@@ -187,10 +187,24 @@ test('scantech modelo: validade é a do documento — vazio não herda a data do
   assert.equal(posterFromDocument(docOferta).validityText, 'OFERTA VÁLIDA ATÉ 29/11');
 });
 
-type CollectedLayer = { text: string | null; hidden: boolean; name: string };
+type CollectedLayer = {
+  text: string | null;
+  hidden: boolean;
+  name: string;
+  top?: number;
+  bottom?: number;
+  transform?: number[];
+};
 function collectLayers(nodes: readonly unknown[] | undefined, out: CollectedLayer[] = []): CollectedLayer[] {
   for (const n of (nodes ?? []) as Array<Record<string, any>>) {
-    out.push({ text: n.text?.text ?? null, hidden: Boolean(n.hidden), name: String(n.name ?? '') });
+    out.push({
+      text: n.text?.text ?? null,
+      hidden: Boolean(n.hidden),
+      name: String(n.name ?? ''),
+      top: typeof n.top === 'number' ? n.top : undefined,
+      bottom: typeof n.bottom === 'number' ? n.bottom : undefined,
+      transform: Array.isArray(n.text?.transform) ? (n.text.transform as number[]) : undefined,
+    });
     if (n.children) collectLayers(n.children, out);
   }
   return out;
@@ -435,6 +449,24 @@ test(
     const created = layers.filter(l => l.text === 'OFERTA VÁLIDA ATÉ 30/12');
     assert.equal(created.length, 1, 'a linha deve entrar como uma camada de texto nova');
     assert.equal(created[0].hidden, false, 'a camada criada fica visível');
+    // Ajuste fino 2026-12-22: a camada nova nasce no PÉ EXTREMO do
+    // cartaz, com a altura reduzida. O contrato é o TRANSFORM (a caixa
+    // gravada da camada é a caixa de tinta recalculada por
+    // renderTextLayerToBitmap: topo ≈ baseline − ascent×scaleY ≈ 1674;
+    // na geometria antiga, scaleY 4,055/baseline 1692, o topo era ≈1590).
+    assert.ok(
+      (created[0].top ?? -1) >= 1665 && (created[0].top ?? -1) <= 1695,
+      `camada nova deve nascer no pé do cartaz (top=${created[0].top}; geometria antiga ≈1590)`
+    );
+    const tr = created[0].transform ?? [];
+    assert.ok(
+      Math.abs((tr[3] ?? -1) - 3) <= 0.05 && Math.abs((tr[0] ?? -1) / (tr[3] || 1) - 0.838) <= 0.01,
+      `transform da camada nova: scaleY≈3,0 e compressão ≈0,838 (recebido: ${JSON.stringify(tr)})`
+    );
+    assert.ok(
+      Math.abs((tr[5] ?? -1) - 1751.84) <= 3,
+      `baseline da camada nova no pé do cartaz (ty=${tr[5]}; esperado ≈1751,8)`
+    );
     assert.ok(
       !layers.some(l => l.text && /^\s*vencimento\b/i.test(l.text)),
       'nada de rodapé de vencimento no Scantech'

@@ -87,6 +87,47 @@ function regionInkBox(
   };
 }
 
+/** Caixa de tinta dos pixels escuros que existem em `a` e NÃO em `b` (a linha nova, isolada). */
+function diffInkBox(
+  a: any,
+  b: any,
+  y0: number
+): { left: number; top: number; right: number; bottom: number; count: number } | null {
+  const w = a.width, h = a.height;
+  const ia = a.getContext('2d').getImageData(0, y0, w, h - y0);
+  const ib = b.getContext('2d').getImageData(0, y0, w, h - y0);
+  const isDark = (d: Uint8ClampedArray, i: number) => d[i] < 60 && d[i + 1] < 60 && d[i + 2] < 60;
+  let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity, count = 0;
+  for (let y = 0; y < ia.height; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 4;
+      if (isDark(ia.data, i) && !isDark(ib.data, i)) {
+        if (x < left) left = x;
+        if (x > right) right = x;
+        if (y0 + y < top) top = y0 + y;
+        if (y0 + y > bottom) bottom = y0 + y;
+        count++;
+      }
+    }
+  }
+  if (count === 0) return null;
+  return { left, top, right: right + 1, bottom: bottom + 1, count };
+}
+
+/** Última linha com tinta escura na faixa vertical [x0,x1), a partir de y0. */
+function lastDarkRow(canvas: any, x0: number, x1: number, y0: number): number {
+  const w = canvas.width, h = canvas.height;
+  const img = canvas.getContext('2d').getImageData(0, y0, w, h - y0);
+  let last = -1;
+  for (let y = 0; y < img.height; y++) {
+    for (let x = x0; x < x1; x++) {
+      const i = (y * w + x) * 4;
+      if (img.data[i] < 60 && img.data[i + 1] < 60 && img.data[i + 2] < 60) { last = y0 + y; break; }
+    }
+  }
+  return last;
+}
+
 async function exportScantech(artwork: ImportedArtwork, validityText: string): Promise<any> {
   const part = (roles: ImportedArtwork['priceParts'], role: string) =>
     roles.find(p => p.role === role)?.layerId;
@@ -357,9 +398,11 @@ test(
       assert.equal(artwork.canvas.width, 1179);
       assert.equal(artwork.canvas.height, 1770);
 
-      // Faixa do rodapé proporcional à do template (179,1599–962,1695 em
-      // 1178×1770), com margem ao redor.
-      const BAND = { x0: 120, y0: 1580, x1: 1060, y1: 1720 };
+      // Faixa do rodapé DEPOIS do ajuste fino de 2026-12-22: a linha
+      // dinâmica desceu pro pé extremo do cartaz (faixa y 1682–1754 no
+      // canvas 1178×1770, altura 72px; antes 1599–1695/96px, colada na
+      // unidade). A faixa medida envolve a nova posição com margem.
+      const BAND = { x0: 120, y0: 1640, x1: 1060, y1: 1768 };
       const bandInk = (canvas: any) => darkFraction(canvas, BAND.x0, BAND.y0, BAND.x1, BAND.y1);
 
       const renderPreview = async (validityText: string) => {
@@ -381,6 +424,27 @@ test(
         `prévia: a linha deve acrescentar tinta na faixa do rodapé (delta=${(previewDelta * 100).toFixed(2)}%)`
       );
 
+      // Posição da linha (caixa da tinta que só existe COM a data):
+      // desceu pro pé (topo ≥1670 — na geometria antiga era ≈1606) e
+      // termina no pé do cartaz, sem vazar do canvas; e fica ABAIXO da
+      // base da unidade "350G" (zona x≥626), que no render sem validade
+      // termina em ≈1601 — folga visível, sem encostar.
+      const lineBox = diffInkBox(previewWith, previewWithout, 1500);
+      assert.ok(lineBox, 'prévia: a linha deve existir como tinta nova no rodapé');
+      assert.ok(
+        lineBox!.top >= 1670,
+        `prévia: a linha deve nascer no pé do cartaz (topo=${lineBox!.top}; geometria antiga ≈1606)`
+      );
+      assert.ok(
+        lineBox!.bottom >= 1735 && lineBox!.bottom <= 1762,
+        `prévia: a linha deve terminar no pé, dentro do canvas (base=${lineBox!.bottom})`
+      );
+      const unitBottom = lastDarkRow(previewWithout, 626, 1179, 1500);
+      assert.ok(
+        unitBottom > 0 && unitBottom < lineBox!.top,
+        `prévia: a base da unidade (${unitBottom}) deve ficar ACIMA do topo da linha (${lineBox!.top}), sem encostar`
+      );
+
       const exportedWith = await exportImportedScantech(artwork, '30/12');
       const exportedWithout = await exportImportedScantech(artwork, '');
       const exportedDelta = bandInk(exportedWith) - bandInk(exportedWithout);
@@ -388,9 +452,21 @@ test(
         exportedDelta > 0.01,
         `PSD exportado: a camada nova deve acrescentar tinta na faixa do rodapé (delta=${(exportedDelta * 100).toFixed(2)}%)`
       );
+      // Paridade de posição prévia x PSD: a camada criada cai na mesma
+      // faixa da linha da prévia (tolerância de 6px, como no PS3).
+      const exportedLineBox = diffInkBox(exportedWith, exportedWithout, 1500);
+      assert.ok(exportedLineBox, 'PSD: a camada nova deve existir como tinta nova no rodapé');
+      for (const edge of ['top', 'bottom'] as const) {
+        const delta = Math.abs(exportedLineBox![edge] - lineBox![edge]);
+        assert.ok(
+          delta <= 6,
+          `paridade prévia x PSD: borda ${edge} da linha difere ${delta}px (prévia=${JSON.stringify(lineBox)} psd=${JSON.stringify(exportedLineBox)})`
+        );
+      }
       console.log(
         `[PS4] faixa prévia com=${(bandInk(previewWith) * 100).toFixed(2)}% sem=${(bandInk(previewWithout) * 100).toFixed(2)}% ` +
-          `psd com=${(bandInk(exportedWith) * 100).toFixed(2)}% sem=${(bandInk(exportedWithout) * 100).toFixed(2)}%`
+          `psd com=${(bandInk(exportedWith) * 100).toFixed(2)}% sem=${(bandInk(exportedWithout) * 100).toFixed(2)}% ` +
+          `linha prévia=${JSON.stringify(lineBox)} psd=${JSON.stringify(exportedLineBox)} unidade-base=${unitBottom}`
       );
     });
   }

@@ -3344,11 +3344,23 @@ const SCANTECH_VALIDITY_TEMPLATE_HSCALE = 0.838;
 /**
  * Rodapé de validade dinâmico do modelo Scantech para PSDs personalizados
  * SEM camada de validade (correção 2026-12-22): desenha a linha composta
- * "OFERTA VÁLIDA ATÉ <data>" na faixa do rodapé com a geometria
- * proporcional da camada de validade do template oficial (bounds
- * 179,1599–962,1695 no canvas 1178×1770, Impact, texto centrado na faixa,
- * baseline no fim da faixa; altura efetiva do glifo no template =
- * fontSize 24 × scaleY 4,055 ≈ 97px ≈ altura da faixa de 96px).
+ * "OFERTA VÁLIDA ATÉ <data>" no rodapé com Impact, texto centrado na
+ * faixa e baseline no fim da faixa.
+ *
+ * Geometria (ajuste fino 2026-12-22, aprovado pelo Lucas — "desce a linha
+ * pro pé do cartaz e reduz um pouco"): a primeira versão usava a faixa da
+ * camada nativa do template (y 1599–1695 no canvas 1178×1770, altura
+ * 96px) e a linha ENCOSTAVA na unidade e na base do preço das artes
+ * importadas (caso Amstel 269ML dele: linha colada no "269ML"). Medições
+ * nas artes reais: na família Skol a tinta de preço/unidade termina em
+ * y≈1584; no Achocolatado a unidade (zona x≥626) termina em y≈1601 e a
+ * tinta da linha antiga ocupava 1606–1692. A faixa dinâmica desceu pro
+ * pé extremo e encolheu: y **1682–1754** (altura **72px**, −25%; margem
+ * inferior de 16px), baseline ≈1751,8 — a tinta da linha passa a ocupar
+ * ≈1687–1752, com ~86px de folga sobre a unidade do Achocolatado e
+ * ~103px na família Skol. A faixa X (179–962) e a compressão horizontal
+ * do template (0,838) não mudam. Quem tem camada NATIVA segue na faixa
+ * original (drawPart) — nada muda pra ele.
  * Só é chamada quando o artwork NÃO tem parte `validity` — com a parte
  * nativa, quem desenha é o drawPart e esta seção duplicaria a linha.
  * Validade vazia = nada desenhado (data nunca é inventada). Paridade na
@@ -3365,8 +3377,8 @@ function drawScantechValiditySection(
   const canvasH = artwork.canvas.height;
   const bandLeft = (canvasW * 179) / 1178;
   const bandRight = (canvasW * 962) / 1178;
-  const bandTop = (canvasH * 1599) / 1770;
-  const bandBottom = (canvasH * 1695) / 1770;
+  const bandTop = (canvasH * 1682) / 1770;
+  const bandBottom = (canvasH * 1754) / 1770;
   const bandWidth = bandRight - bandLeft;
   const bandHeight = bandBottom - bandTop;
   const centerX = (bandLeft + bandRight) / 2;

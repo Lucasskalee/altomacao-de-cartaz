@@ -1157,11 +1157,16 @@ export function applyOfertaValidityFooterToPsd(
  * documento simplesmente sumia na exportação. A linha composta
  * "OFERTA VÁLIDA ATÉ <data>" entra como camada de TEXTO editável nova no
  * topo do documento, com bitmap renderizado pela mesma
- * renderTextLayerToBitmap de todas as camadas e a geometria proporcional
- * da camada de validade do template oficial (canvas 1178×1770: bounds
- * 179,1599–962,1695; transform scaleX 3,398 / scaleY 4,055, âncora
- * centrada em x≈570, baseline y≈1692,5; Impact 24, preto). Paridade com a
- * prévia: drawScantechValiditySection (importedRenderer).
+ * renderTextLayerToBitmap de todas as camadas. Geometria: a MESMA da
+ * prévia (paridade pixel a pixel com drawScantechValiditySection, em
+ * importedRenderer) — faixa x 179–962 e, desde o ajuste fino de
+ * 2026-12-22, faixa y **1682–1754** no canvas 1178×1770 (pé extremo do
+ * cartaz, altura 72px; antes era a faixa da camada nativa, 1599–1695, e
+ * a linha encostava na unidade/preço das artes importadas). Transform:
+ * fontSize 24 × scaleY 3,0 = 72px efetivos; scaleX 2,514 = scaleY ×
+ * 0,838 (a compressão horizontal do template); âncora centrada em
+ * x≈570, baseline y≈1751,8; Impact, preto. Camada NATIVA de validade,
+ * quando existe, não passa por aqui — nada muda pra ela.
  */
 export function applyScantechValidityLineToPsd(psd: Psd, lineText: string): boolean {
   const W = psd.width ?? 0;
@@ -1171,18 +1176,18 @@ export function applyScantechValidityLineToPsd(psd: Psd, lineText: string): bool
   const layer = {
     name: lineText,
     left: Math.round((W * 179) / 1178),
-    top: Math.round((H * 1599) / 1770),
+    top: Math.round((H * 1682) / 1770),
     right: Math.round((W * 962) / 1178),
-    bottom: Math.round((H * 1695) / 1770),
+    bottom: Math.round((H * 1754) / 1770),
     text: {
       text: lineText,
       transform: [
-        (W / 1178) * 3.398442708132775,
+        (W / 1178) * 2.514,
         0,
         0,
-        (H / 1770) * 4.054972332912018,
+        (H / 1770) * 3,
         (W * 570.4111957929792) / 1178,
-        (H * 1692.5439606418042) / 1770,
+        (H * 1751.84) / 1770,
       ],
       style: {
         font: { name: 'Impact' },
