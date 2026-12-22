@@ -24,7 +24,11 @@ import {
 } from '../src/features/psd/templateService';
 import { analyzePsd, buildArtwork } from '../src/features/psd/importer';
 import { posterFromDocument } from '../src/features/cartazes/presentation';
-import { resolveOfertaValidityFooterDate } from '../src/components/editor/importedRenderer';
+import {
+  composeScantechValidityLine,
+  resolveOfertaValidityFooterDate,
+  scantechValidityFieldValue,
+} from '../src/components/editor/importedRenderer';
 import {
   exportDerivedPsdDirect,
   extractArtworkOriginalTexts,
@@ -265,6 +269,66 @@ test('scantech modelo: exportação sem validade não grava nenhuma linha de val
   assert.ok(
     !layersVal.some(l => l.text && /^\s*vencimento\b/i.test(l.text)),
     'mesmo com validade, nada de rodapé de vencimento no Scantech'
+  );
+});
+
+// Correção de 2026-12-22 (opção A do Lucas): o documento guarda só a DATA
+// da validade (mesmo campo do modelo Vencimento) e a linha completa
+// "OFERTA VÁLIDA ATÉ <data>" é composta na desenho/gravação do Scantech.
+// Antes, um documento vindo do Vencimento (validityText = '02/12') trocado
+// para o Scantech desenhava só a data solta — a linha "OFERTA VÁLIDA ATÉ"
+// não aparecia e não havia onde compor.
+test('scantech validade: composição da linha a partir da data do documento', () => {
+  assert.equal(composeScantechValidityLine(''), '');
+  assert.equal(composeScantechValidityLine('   '), '');
+  assert.equal(composeScantechValidityLine(undefined), '');
+  assert.equal(composeScantechValidityLine(null), '');
+  assert.equal(composeScantechValidityLine('02/12'), 'OFERTA VÁLIDA ATÉ 02/12');
+  assert.equal(composeScantechValidityLine('31 / 12'), 'OFERTA VÁLIDA ATÉ 31/12');
+  assert.equal(composeScantechValidityLine('02/12/2026'), 'OFERTA VÁLIDA ATÉ 02/12/2026');
+  // Idempotente: quem já guarda a linha completa não ganha prefixo dobrado.
+  assert.equal(composeScantechValidityLine('OFERTA VÁLIDA ATÉ 31/12'), 'OFERTA VÁLIDA ATÉ 31/12');
+  assert.equal(composeScantechValidityLine('OFERTA VÁLIDA ATÉ 31 / 12'), 'OFERTA VÁLIDA ATÉ 31/12');
+  // O campo do editor mostra só a data (como o "Data de Vencimento").
+  assert.equal(scantechValidityFieldValue(''), '');
+  assert.equal(scantechValidityFieldValue('02/12'), '02/12');
+  assert.equal(scantechValidityFieldValue('OFERTA VÁLIDA ATÉ 31/12'), '31/12');
+});
+
+test('scantech validade: troca de modelo preserva a data e a exportação grava a linha completa', async () => {
+  const docBase = await createOfficialDocument('oferta', {
+    name: 'AGUARDENTE JAMEL',
+    complement: 'VIDRO',
+    category: 'AGUARDENTE',
+    unit: '965ML',
+    priceCents: 1499,
+  });
+  const docVenc: Cartaz = { ...docBase, product: { ...docBase.product, validityText: '02/12' } };
+
+  // Trocar para o Scantech NÃO perde nem reescreve a validade do documento:
+  // ela continua sendo só a data, na fonte única (product.validityText).
+  const docScantech = await switchPosterModel(docVenc, 'scantech');
+  assert.equal(getPosterModel(docScantech), 'scantech');
+  assert.equal(docScantech.product.validityText, '02/12');
+  assert.equal(posterFromDocument(docScantech).validityText, '02/12');
+
+  // E a volta para Oferta mantém a mesma data.
+  const docVolta = await switchPosterModel(docScantech, 'oferta');
+  assert.equal(docVolta.product.validityText, '02/12');
+
+  // Exportação individual do editor com a data sozinha: a camada solta do
+  // PSD sai com a linha completa, visível — igual à prévia.
+  const exp = await exportScantechDoc(docScantech, '02/12');
+  assert.equal(exp.ok, true, exp.ok ? '' : exp.error);
+  const parsed = readPsd(Buffer.from(exp.bytes!), { skipLayerImageData: true, skipCompositeImageData: true });
+  const layers = collectLayers(parsed.children as unknown[]);
+  const valLayer = layers.find(l => l.text && l.text.includes('02/12'));
+  assert.ok(valLayer, 'a camada de validade deve existir com a data do documento');
+  assert.equal(valLayer!.text, 'OFERTA VÁLIDA ATÉ 02/12');
+  assert.equal(valLayer!.hidden, false, 'com validade no documento, a camada fica visível');
+  assert.ok(
+    !layers.some(l => l.text && /^\s*vencimento\b/i.test(l.text)),
+    'nada de rodapé de vencimento no Scantech'
   );
 });
 

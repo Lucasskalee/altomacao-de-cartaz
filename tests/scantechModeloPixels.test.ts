@@ -212,3 +212,53 @@ test('PS2. Scantech (template oficial): com validade do documento, a linha solta
     console.log(`[PS2] faixa prévia=${(previewBand * 100).toFixed(1)}% psd=${(exportedBand * 100).toFixed(1)}%`);
   });
 });
+
+test('PS3. Scantech (template oficial): data sozinha no documento rende a linha completa, igual ao texto inteiro', async () => {
+  await withNapiImage(async () => {
+    const artwork = await getOfficialArtwork('scantech');
+    // Caso do Lucas (2026-12-22): o documento guarda só a data ('02/12',
+    // vinda do campo do modelo Vencimento). Antes da correção a prévia
+    // desenhava só a data solta, pequena — a linha "OFERTA VÁLIDA ATÉ"
+    // não aparecia. Com a composição, data sozinha e linha completa
+    // precisam rasterizar a MESMA linha, na prévia e no PSD exportado.
+    const band = { x0: 100, y0: 1560, x1: 1080, y1: 1740 };
+
+    const renderPreview = async (validityText: string) => {
+      const preview = createCanvas(1178, 1770) as any;
+      await drawImported(preview, artwork, '2,99', 1178, 1770, validityText, {
+        category: 'CERVEJA',
+        name: 'SKOL',
+        complement: 'PILSEN',
+        unit: '269ML',
+      });
+      return preview;
+    };
+
+    const fromDate = await renderPreview('02/12');
+    const fromFull = await renderPreview('OFERTA VÁLIDA ATÉ 02/12');
+    const dateBand = darkFraction(fromDate, VAL_BAND.x0, VAL_BAND.y0, VAL_BAND.x1, VAL_BAND.y1);
+    const fullBand = darkFraction(fromFull, VAL_BAND.x0, VAL_BAND.y0, VAL_BAND.x1, VAL_BAND.y1);
+    assert.ok(dateBand > 0.02, `prévia com a data deve mostrar a linha (escuros=${(dateBand * 100).toFixed(1)}%)`);
+    assert.ok(
+      Math.abs(dateBand - fullBand) < 0.01,
+      `data sozinha x linha completa: tinta na faixa deve ser a mesma (data=${(dateBand * 100).toFixed(2)}% cheia=${(fullBand * 100).toFixed(2)}%)`
+    );
+    const dateBox = regionInkBox(fromDate, band);
+    const fullBox = regionInkBox(fromFull, band);
+    assert.ok(dateBox && fullBox, 'as duas prévias devem ter tinta na faixa da validade');
+    for (const edge of ['left', 'top', 'right', 'bottom'] as const) {
+      const delta = Math.abs(dateBox![edge] - fullBox![edge]);
+      assert.ok(delta <= 6, `caixa de tinta da linha: borda ${edge} difere ${delta}px (data=${JSON.stringify(dateBox)} cheia=${JSON.stringify(fullBox)})`);
+    }
+
+    const exported = await exportScantech(artwork, '02/12');
+    const exportedBand = darkFraction(exported, VAL_BAND.x0, VAL_BAND.y0, VAL_BAND.x1, VAL_BAND.y1);
+    assert.ok(
+      exportedBand > 0.02,
+      `PSD exportado com a data deve mostrar a linha completa (escuros=${(exportedBand * 100).toFixed(1)}%)`
+    );
+    console.log(
+      `[PS3] faixa data=${(dateBand * 100).toFixed(2)}% cheia=${(fullBand * 100).toFixed(2)}% psd-data=${(exportedBand * 100).toFixed(2)}% caixa=${JSON.stringify(dateBox)}`
+    );
+  });
+});

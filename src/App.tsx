@@ -37,6 +37,7 @@ import {
   isVirtualBoxLayerId,
   normalizeRotationDeg,
   repairInvertedPsdArtwork,
+  scantechValidityFieldValue,
   type ClampedPartAdjustment,
 } from './components/editor/importedRenderer';
 import { PrintConductor } from './components/condutor/PrintConductor';
@@ -3354,6 +3355,20 @@ export default function App() {
                       <dd>Não efetuamos a troca</dd>
                     </div>
                   </dl>
+                </div>
+              ) : editor.posterModel === 'scantech' ? (
+                <div className="editor-field sk-validity-fallback">
+                  <label htmlFor="sk-offer-validity">Validade da Oferta</label>
+                  <input
+                    id="sk-offer-validity"
+                    className="editor-input sk-validity-text sk-tabular"
+                    value={scantechValidityFieldValue(
+                      editor.document.product.validityText || poster.validityText || ''
+                    )}
+                    placeholder="Ex: 02/12"
+                    title="Digite só a data: na arte do Scantech sai a linha completa “OFERTA VÁLIDA ATÉ” com essa data. Deixe vazio para o cartaz sair sem linha de validade."
+                    onChange={e => editor.change('validityText', e.target.value)}
+                  />
                 </div>
               ) : (poster.artwork?.priceParts.some(part => part.role === 'validity') || editor.document.product.validityText) && (
                 <div className="editor-field sk-validity-fallback">

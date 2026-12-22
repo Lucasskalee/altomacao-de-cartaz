@@ -1217,6 +1217,42 @@ export function normalizeValidityDateText(raw?: string | null): string | null {
 }
 
 /**
+ * Linha de validade do modelo Scantech (correção de 2026-12-22, opção A do
+ * Lucas): nos cartazes Scantech reais a linha do rodapé é o texto completo
+ * "OFERTA VÁLIDA ATÉ <data>" — é o texto nativo da camada de validade do
+ * template. A validade do DOCUMENTO, porém, é só a data (é o mesmo campo
+ * que o modelo Vencimento usa para "VENCIMENTO <data>", fonte única em
+ * product.validityText). Esta composição monta a linha a partir do valor
+ * do documento na hora de desenhar/gravar:
+ *   ''                         -> '' (nenhuma linha: data nunca é inventada)
+ *   '02/12'                    -> 'OFERTA VÁLIDA ATÉ 02/12'
+ *   '31 / 12'                  -> 'OFERTA VÁLIDA ATÉ 31/12'
+ *   'OFERTA VÁLIDA ATÉ 31/12'  -> idêntico (idempotente)
+ *   texto livre sem data       -> o texto como digitado, sem prefixo forçado
+ * Vale só para o Scantech: os demais modelos seguem com o comportamento de
+ * sempre (rodapé de vencimento convertido ou texto solto da camada).
+ */
+export function composeScantechValidityLine(validityText?: string | null): string {
+  const raw = (validityText ?? '').trim();
+  if (!raw) return '';
+  const date = normalizeValidityDateText(raw);
+  return date ? `OFERTA VÁLIDA ATÉ ${date}` : raw;
+}
+
+/**
+ * Valor exibido no campo de validade do editor quando o modelo Scantech
+ * está ativo: só a data (extraída do texto guardado no documento), para o
+ * campo se comportar como o "Data de Vencimento" do modelo Vencimento.
+ * Texto sem data reconhecível é exibido como está. Exibir nunca altera o
+ * documento — a gravação acontece só quando o usuário digita no campo.
+ */
+export function scantechValidityFieldValue(validityText?: string | null): string {
+  const raw = (validityText ?? '').trim();
+  if (!raw) return '';
+  return normalizeValidityDateText(raw) ?? raw;
+}
+
+/**
  * Data do rodapé de vencimento para cartazes de OFERTA com camada no padrão
  * "OFERTA VÁLIDA ATÉ <data>" — ou null quando o cartaz não entra na regra
  * (modelo vencimento, sem camada de validade, ou texto fora do padrão).
@@ -3923,12 +3959,14 @@ function drawPart(
       context.restore();
       return;
     }
-    // No modelo Scantech vale só o texto do documento: sem validade
-    // preenchida, a linha não é desenhada (nada de cair para o texto
-    // original da camada, que é a data de outro produto).
+    // No modelo Scantech vale só a validade do documento, composta na
+    // linha completa "OFERTA VÁLIDA ATÉ <data>" (o documento guarda só a
+    // data — composeScantechValidityLine): sem validade preenchida, a
+    // linha não é desenhada (nada de cair para o texto original da
+    // camada, que é a data de outro produto).
     const val = (
       artwork?.posterModel === 'scantech'
-        ? (validityText ?? '')
+        ? composeScantechValidityLine(validityText)
         : (validityText ?? part.originalText ?? '')
     ).trim();
     if (!val) {

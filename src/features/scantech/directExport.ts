@@ -13,6 +13,7 @@ import { colorHex } from '../psd/importer';
 import { computeTextLayoutAdjustment } from '../psd/textAdjustment';
 import {
   buildDynamicBoxParts,
+  composeScantechValidityLine,
   isBoxPriceGroupRole,
   isVirtualBoxLayerId,
   isVirtualLayerId,
@@ -4377,7 +4378,14 @@ export async function exportDerivedPsdDirect(
       );
     }
     if (valLayer && valLayer.text) {
-      valLayer.text.text = payload.validityText.trim();
+      // Modelo Scantech: grava a linha composta "OFERTA VÁLIDA ATÉ <data>"
+      // (o documento guarda só a data; paridade com a prévia, que compõe
+      // via composeScantechValidityLine no drawPart). Demais modelos:
+      // texto do documento como digitado, comportamento de sempre.
+      valLayer.text.text =
+        payload.posterModel === 'scantech'
+          ? composeScantechValidityLine(payload.validityText)
+          : payload.validityText.trim();
       const updatedFooterSiblings = harmonizeValidityLayerWithVencimento(psd, valLayer);
       applySavedAdjustmentIfAny(valLayer, payload.roles.validityLayerId);
       renderTextLayerToBitmap(valLayer, valLayer.text.text, psd.width, psd.height);
