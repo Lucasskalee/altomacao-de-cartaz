@@ -37,7 +37,6 @@ import {
   buildScantechItemViews,
   chooseScantechExportFolder,
   chooseScantechPsdFolder,
-  createScantechCampaign,
   detectPhotoshop,
   duplicateScantechCampaign,
   exportScantechPsds,
@@ -81,12 +80,6 @@ type Props = {
 const money = (cents: number | null) =>
   cents === null || cents <= 0 ? '—' : `R$ ${formatCentsBr(cents)}`;
 
-const nextWeekIso = () => {
-  const d = new Date();
-  d.setDate(d.getDate() + 5);
-  return d.toISOString().slice(0, 10);
-};
-
 export function ScantechCreator({
   libraryData,
   run,
@@ -102,11 +95,6 @@ export function ScantechCreator({
   const [photoshop, setPhotoshop] = useState<PhotoshopStatus | null>(null);
   const [scannedPsds, setScannedPsds] = useState<ScannedPsdEntry[]>([]);
   const [extraArtworks, setExtraArtworks] = useState<Map<string, ImportedArtwork>>(new Map());
-
-  // Nova pasta Scantech
-  const [newFolderName, setNewFolderName] = useState('');
-  const [newGlobalStart, setNewGlobalStart] = useState('');
-  const [newGlobalEnd, setNewGlobalEnd] = useState(nextWeekIso);
 
   // Importação Excel
   const [workbook, setWorkbook] = useState<ExcelWorkbook | null>(null);
@@ -205,17 +193,6 @@ export function ScantechCreator({
       return next;
     });
     return saved;
-  };
-
-  const handleCreateCampaign = async () => {
-    const created = createScantechCampaign(
-      newFolderName || 'Ofertas Scantech',
-      newGlobalEnd,
-      newGlobalStart || null
-    );
-    const saved = await persistUpdate(created);
-    setActiveId(saved.id);
-    setNewFolderName('');
   };
 
   const handleDuplicateCampaign = async () => {
@@ -866,35 +843,6 @@ export function ScantechCreator({
         <aside className="panel offers-sidebar">
           <h2>Pastas Scantech</h2>
           <p>Campanhas para atualização de preço, validade, impressão direta e exportação PSD editável.</p>
-
-          <div className="offers-create-box">
-            <label>
-              Nome da campanha Scantech
-              <input
-                maxLength={80}
-                placeholder="Ex.: Oferta Scantech Fim de Semana"
-                value={newFolderName}
-                onChange={e => setNewFolderName(e.target.value)}
-              />
-            </label>
-            <label>
-              Validade global (ATÉ)
-              <input
-                type="date"
-                value={newGlobalEnd}
-                onChange={e => setNewGlobalEnd(e.target.value)}
-              />
-            </label>
-            <label>
-              Data inicial global (opcional)
-              <input
-                type="date"
-                value={newGlobalStart}
-                onChange={e => setNewGlobalStart(e.target.value)}
-              />
-            </label>
-            <button onClick={() => run(handleCreateCampaign)}>+ Criar pasta Scantech</button>
-          </div>
 
           <div className="offers-filter-bar">
             <label className="checkbox-inline">
