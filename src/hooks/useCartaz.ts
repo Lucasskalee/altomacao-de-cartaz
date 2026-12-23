@@ -371,8 +371,10 @@ export type SaveCartazOptions = {
   libraryRoot?: string | null;
   onProgress?: (progress: AsyncSaveProgress) => void;
   /**
-   * Mantido por compatibilidade: desde 2026-12-11 Salvar/Salvar Como já gravam
-   * SOMENTE o PSD (decisão do Lucas) — a opção não muda mais o comportamento.
+   * Mantido por compatibilidade: desde 2026-12-11 Salvar/Salvar Como têm o PSD
+   * como artefato (decisão do Lucas) — a opção não muda mais o comportamento.
+   * (Desde 2026-12-23, um .skcartaz companheiro existente é atualizado junto;
+   * nenhum é criado.)
    */
   exportPsdOnly?: boolean;
   /** Comando explícito "Salvar projeto": grava SOMENTE o documento .skcartaz. */
@@ -1659,8 +1661,10 @@ export function useCartaz(options?: UseCartazOptions) {
     },
     async save(as = false, saveOpts?: SaveCartazOptions): Promise<SaveCartazResult | null> {
       const isAutoSave = Boolean(saveOpts?.isAutoSave);
-      // Fluxos de salvamento (decisão do Lucas, 2026-12-11; regras em saveFlow.ts):
-      // - 'psd' (Salvar / Salvar Como): grava SOMENTE o PSD derivado.
+      // Fluxos de salvamento (decisão do Lucas, 2026-12-11 + correção de
+      // 2026-12-23; regras em saveFlow.ts):
+      // - 'psd' (Salvar / Salvar Como): grava o PSD derivado e, se já existir
+      //   um .skcartaz companheiro do destino, atualiza-o junto (nunca cria).
       // - 'project' ("Salvar projeto", comando explícito): grava SOMENTE o .skcartaz.
       // - 'autosave': não grava arquivo algum; só o snapshot interno de recuperação.
       const flowKind = resolveSaveFlowKind(saveOpts);
@@ -2000,8 +2004,9 @@ export function useCartaz(options?: UseCartazOptions) {
 
       // Confirmação acessível ao sobrescrever o artefato atual (apenas no
       // salvamento manual quando não houve modal de conflito PSD). O backup
-      // .bak.skcartaz só existe no fluxo que sobrescreve o .skcartaz; no fluxo
-      // de PSD o documento .skcartaz NÃO é tocado, então não há o que copiar.
+      // .bak.skcartaz é criado pelo fluxo que sobrescreve o .skcartaz e,
+      // desde a correção de 2026-12-23, também antes de atualizar um
+      // companion existente no fluxo de PSD (lá embaixo, junto da exportação).
       if (isOverwritingActiveFile) {
         const docName = resolvedSelected.split(/[\\/]/).pop() || 'cartaz';
         const skipConfirm =
@@ -2016,7 +2021,7 @@ export function useCartaz(options?: UseCartazOptions) {
                 ? {
                     title: 'Salvar alterações no cartaz existente?',
                     description: `O arquivo PSD "${docName}" será atualizado com os textos e camadas atuais.`,
-                    note: 'Somente o PSD é gravado neste salvamento; o documento .skcartaz não é criado nem alterado.',
+                    note: 'O PSD é o artefato deste salvamento. Se já existir um documento .skcartaz companheiro deste cartaz, ele será atualizado junto (com backup .bak.skcartaz); nenhum .skcartaz novo é criado.',
                     confirmLabel: 'Salvar PSD',
                     cancelLabel: 'Cancelar',
                     tone: 'primary',
@@ -2047,12 +2052,17 @@ export function useCartaz(options?: UseCartazOptions) {
         }
       }
 
-      // Fluxo 'psd' (Salvar / Salvar Como): grava SOMENTE o PSD derivado.
+      // Fluxo 'psd' (Salvar / Salvar Como): o PSD derivado é o artefato.
       // A exportação roda sempre neste fluxo — a trava de segurança de mesmo
       // caminho mora dentro de exportDerivedPsdDirect (retorna ok:false) e o
       // resultado é conferido com assertPsdExportOk logo abaixo: erro de
       // gravação do PSD NUNCA é engolido; ele aborta o salvamento e aparece
-      // para o usuário.
+      // para o usuário. Confirmada a exportação, um .skcartaz companheiro
+      // EXISTENTE do destino é atualizado (bloco seguinte, correção 2026-12-23).
+      // Reconexão da fonte ocorrida NESTE salvamento (recuperação de leitura
+      // dentro da exportação): a sincronização do companion preserva o
+      // registro da fonte localizada — desenho de 2026-12-14 (persistSourceRelink).
+      let relinkedSourceInSave: { sourcePath: string; fileName: string } | null = null;
       if (writingPsd && d.layout.template === 'imported-psd') {
           report(48, 'Atualizando camadas do arquivo PSD…');
           await yieldToMain();
@@ -2156,6 +2166,7 @@ export function useCartaz(options?: UseCartazOptions) {
               throw new Error(sourceRelinkAbortedMessage('Salvamento'));
             }
             if (relocation.status === 'relinked') {
+              relinkedSourceInSave = { sourcePath: relocation.sourcePath, fileName: relocation.fileName };
               exp = await exportDerivedPsdDirect(buildExportPayload(relocation.sourcePath));
             }
           }
@@ -2175,10 +2186,62 @@ export function useCartaz(options?: UseCartazOptions) {
           };
       }
 
-      // O .skcartaz só é gravado quando o plano do fluxo manda: no comando
-      // explícito "Salvar projeto" (ou em documentos clássicos, cuja única
-      // forma de arquivo é o próprio documento). No fluxo de PSD este bloco
-      // inteiro é pulado — nenhum arquivo irmão é criado ou atualizado.
+      // Correção 2026-12-23 (bug "salvar não persiste", Opção 1 do Lucas):
+      // a reabertura lê PRIMEIRO o .skcartaz companheiro do destino — se ele
+      // existe e fica congelado, ele vence o PSD recém-gravado e as edições
+      // "somem" ao fechar/reabrir (o F7, aliás, só vive no documento). Então,
+      // com a exportação do PSD já confirmada e a fonte reconciliada em `d`,
+      // um companion EXISTENTE é atualizado com o documento atual, reusando o
+      // mecanismo do fluxo de projeto (backup .bak.skcartaz + saveDocument).
+      // Companion inexistente NÃO é criado: a decisão de 2026-12-11 ("Salvar
+      // não cria arquivo irmão") fica intacta — só acaba o companion
+      // desatualizado. O destino aqui é sempre o caminho FINAL do documento
+      // (destSkPath deriva de `selected`, já resolvido: conversão, roteamento
+      // de pasta ou caminho ativo), que é o companion que a reabertura vai ler.
+      // Erro ao gravar o companion PROPAGA, como no fluxo de projeto: falhar
+      // em silêncio recriaria exatamente este bug.
+      if (plan.syncExistingCompanion) {
+        const companionExists = await storage.fileExists(destSkPath).catch(() => false);
+        if (companionExists) {
+          report(78, 'Atualizando documento companheiro…');
+          await yieldToMain();
+          try {
+            const oldContent = await storage.files<string>({ action: 'read', path: destSkPath });
+            const backupPath = destSkPath.replace(/\.skcartaz$/i, '') + '.bak.skcartaz';
+            await storage.files<string>({ action: 'save', path: backupPath, content: oldContent, overwrite: true });
+          } catch {
+            // Backup não bloqueia a atualização (mesma tolerância do fluxo de projeto)
+          }
+          // Se a fonte foi RECONECTADA neste salvamento, o companion guarda o
+          // registro da fonte localizada (caminho/nome/hash do documento
+          // reconectado, já em documentRef) — não o destino da exportação,
+          // que a reconciliação acima apontou em `d`. É o mesmo registro que
+          // persistSourceRelink grava; aqui ele viaja junto das edições.
+          let docToSync = d;
+          if (relinkedSourceInSave && d.layout.template === 'imported-psd') {
+            const refDoc = documentRef.current;
+            if (
+              refDoc.layout.template === 'imported-psd' &&
+              refDoc.layout.artwork.source.sourcePath === relinkedSourceInSave.sourcePath
+            ) {
+              docToSync = {
+                ...d,
+                layout: {
+                  ...d.layout,
+                  artwork: { ...d.layout.artwork, source: refDoc.layout.artwork.source },
+                },
+              };
+            }
+          }
+          await storage.saveDocument(destSkPath, docToSync, true);
+        }
+      }
+
+      // O .skcartaz como artefato só é gravado quando o plano do fluxo manda:
+      // no comando explícito "Salvar projeto" (ou em documentos clássicos,
+      // cuja única forma de arquivo é o próprio documento). No fluxo de PSD
+      // este bloco é pulado — nenhum arquivo irmão é CRIADO por ele (um
+      // companion existente já foi atualizado no bloco acima).
       if (plan.writeSkcartaz) {
         report(84, 'Gravando arquivo no disco…');
         await yieldToMain();

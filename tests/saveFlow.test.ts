@@ -15,15 +15,18 @@ import {
 import { createDocument, serialize, deserialize } from '../src/features/cartazes/serialization';
 
 // ---------------------------------------------------------------------------
-// Regras puras do fluxo (decisão do Lucas, 2026-12-11):
-// Salvar/Salvar Como = somente PSD; "Salvar projeto" = somente .skcartaz;
-// auto-salvar = nenhum arquivo, só snapshot interno de recuperação.
+// Regras puras do fluxo (decisão do Lucas, 2026-12-11 + correção de 2026-12-23):
+// Salvar/Salvar Como = PSD como artefato, sem CRIAR .skcartaz — mas um
+// companion EXISTENTE é atualizado junto (syncExistingCompanion);
+// "Salvar projeto" = somente .skcartaz; auto-salvar = nenhum arquivo, só
+// snapshot interno de recuperação.
 // ---------------------------------------------------------------------------
 
-test('fluxo de salvamento: Salvar grava somente o PSD e nunca o .skcartaz', () => {
+test('fluxo de salvamento: Salvar tem o PSD como artefato, não cria .skcartaz, mas sincroniza um companion existente', () => {
   const plan = planSaveWrites('psd', true);
   assert.equal(plan.writePsd, true);
   assert.equal(plan.writeSkcartaz, false);
+  assert.equal(plan.syncExistingCompanion, true);
   assert.equal(plan.internalRecoverySnapshot, true);
 });
 
@@ -31,12 +34,14 @@ test('fluxo de salvamento: "Salvar projeto" grava somente o .skcartaz', () => {
   const plan = planSaveWrites('project', true);
   assert.equal(plan.writePsd, false);
   assert.equal(plan.writeSkcartaz, true);
+  assert.equal(plan.syncExistingCompanion, false);
 });
 
 test('fluxo de salvamento: auto-salvar não grava arquivo algum', () => {
   const plan = planSaveWrites('autosave', true);
   assert.equal(plan.writePsd, false);
   assert.equal(plan.writeSkcartaz, false);
+  assert.equal(plan.syncExistingCompanion, false);
   assert.equal(plan.internalRecoverySnapshot, true);
 });
 
@@ -44,6 +49,7 @@ test('fluxo de salvamento: documento clássico (sem PSD derivado) mantém o .skc
   const plan = planSaveWrites('psd', false);
   assert.equal(plan.writePsd, false);
   assert.equal(plan.writeSkcartaz, true);
+  assert.equal(plan.syncExistingCompanion, false);
 });
 
 test('fluxo de salvamento: resolução do tipo de fluxo pelas opções', () => {
@@ -195,7 +201,7 @@ async function createSaveHarness(opts?: { failPsdWrite?: boolean }): Promise<Har
   }
 }
 
-test('integração: Salvar (Ctrl+S) grava SOMENTE o PSD e não cria nem atualiza o .skcartaz', async () => {
+test('integração: Salvar (Ctrl+S) grava o PSD e ATUALIZA o .skcartaz companheiro existente (correção 2026-12-23)', async () => {
   const h = await createSaveHarness();
   try {
     const skBefore = h.disk.get(h.skPath);
@@ -203,9 +209,15 @@ test('integração: Salvar (Ctrl+S) grava SOMENTE o PSD e não cria nem atualiza
     assert.ok(saved, 'salvar retornou resultado');
     assert.equal(saved.path, h.psdPath);
     assert.ok(h.psdWrites.has(h.psdPath), 'o PSD foi gravado');
-    const skWrites = h.actions.filter(a => a.startsWith('save:') && a.toLowerCase().endsWith('.skcartaz'));
-    assert.deepEqual(skWrites, [], `nenhum .skcartaz podia ser gravado; ações: ${h.actions.join(' | ')}`);
-    assert.equal(h.disk.get(h.skPath), skBefore, 'o .skcartaz existente ficou byte a byte intacto');
+    // O companion já existia (o documento foi aberto dele): ele é atualizado
+    // com o documento atual — é isso que faz a reabertura enxergar a edição.
+    const skWrites = h.actions.filter(a => a === `save:${h.skPath}`);
+    assert.equal(skWrites.length, 1, `o companion devia ser gravado uma vez; ações: ${h.actions.join(' | ')}`);
+    const companionNow = deserialize(h.disk.get(h.skPath)!);
+    assert.equal(companionNow.product.priceCents, 349, 'o companion atualizado carrega a edição atual');
+    // E a versão anterior do companion vira backup .bak.skcartaz.
+    const bakPath = h.skPath.replace(/\.skcartaz$/i, '') + '.bak.skcartaz';
+    assert.equal(h.disk.get(bakPath), skBefore, 'o .bak.skcartaz guarda o companion anterior byte a byte');
   } finally {
     h.cleanup();
   }

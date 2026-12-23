@@ -13,6 +13,7 @@ import './validityFooter.test';
 import './psdColorDepth.test';
 import './boxPrice.test';
 import './saveFlow.test';
+import './saveCompanionSync.test';
 import './priceExpansion.test';
 import './formatConversion.test';
 import './expositorDriver.test';

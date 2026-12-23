@@ -1,9 +1,17 @@
 /**
- * Regras de artefatos dos fluxos de salvamento do editor (decisão do Lucas, 2026-12-11):
+ * Regras de artefatos dos fluxos de salvamento do editor (decisão do Lucas, 2026-12-11,
+ * com a correção de 2026-12-23):
  *
- * - "Salvar" / "Salvar Como" / "Exportar PSD" gravam SOMENTE o arquivo PSD.
- *   Nenhum .skcartaz irmão é criado ou atualizado por esses fluxos.
- * - O documento .skcartaz só é gravado pelo comando explícito "Salvar projeto".
+ * - "Salvar" / "Salvar Como" / "Exportar PSD" gravam o arquivo PSD como artefato.
+ *   Nenhum .skcartaz irmão é CRIADO por esses fluxos (decisão de 2026-12-11 intacta).
+ * - Correção 2026-12-23 (bug "salvar não persiste", Opção 1 do Lucas): se um
+ *   .skcartaz companheiro do destino JÁ EXISTE, o fluxo de PSD o ATUALIZA com o
+ *   documento atual logo após a exportação confirmada (com backup .bak.skcartaz).
+ *   A reabertura lê o companion primeiro; um companion congelado vencia o PSD
+ *   fresco e as edições "sumiam" ao fechar/reabrir. Companion inexistente
+ *   continua inexistente: atualizar ≠ criar.
+ * - O documento .skcartaz como artefato (criação/substituição deliberada) só é
+ *   gravado pelo comando explícito "Salvar projeto".
  * - O auto-salvar NÃO grava arquivo algum na pasta do usuário: ele registra
  *   apenas um snapshot interno de recuperação (histórico de versões do app).
  *
@@ -35,8 +43,13 @@ export type SaveWritePlan = {
   kind: SaveFlowKind;
   /** Exporta o PSD derivado para o disco. */
   writePsd: boolean;
-  /** Grava o documento .skcartaz no disco. */
+  /** Grava o documento .skcartaz no disco (como artefato do fluxo). */
   writeSkcartaz: boolean;
+  /**
+   * Atualiza o .skcartaz companheiro do destino SOMENTE se ele já existir
+   * (correção 2026-12-23). Nunca cria um companion novo.
+   */
+  syncExistingCompanion: boolean;
   /** Registra o snapshot interno de recuperação (histórico), sem tocar em arquivos. */
   internalRecoverySnapshot: boolean;
 };
@@ -53,15 +66,18 @@ export type SaveWritePlan = {
 export function planSaveWrites(kind: SaveFlowKind, hasDerivedPsd: boolean): SaveWritePlan {
   switch (kind) {
     case 'autosave':
-      return { kind, writePsd: false, writeSkcartaz: false, internalRecoverySnapshot: true };
+      return { kind, writePsd: false, writeSkcartaz: false, syncExistingCompanion: false, internalRecoverySnapshot: true };
     case 'project':
-      return { kind, writePsd: false, writeSkcartaz: true, internalRecoverySnapshot: true };
+      return { kind, writePsd: false, writeSkcartaz: true, syncExistingCompanion: false, internalRecoverySnapshot: true };
     case 'psd':
     default:
       return {
         kind: 'psd',
         writePsd: hasDerivedPsd,
         writeSkcartaz: !hasDerivedPsd,
+        // Só o par PSD/.skcartaz tem companion: documentos clássicos gravam o
+        // próprio .skcartaz como artefato (writeSkcartaz) e não têm o que sincronizar.
+        syncExistingCompanion: hasDerivedPsd,
         internalRecoverySnapshot: true,
       };
   }
