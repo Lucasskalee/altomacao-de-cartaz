@@ -887,6 +887,22 @@ header:not(.sk-header){height:78px;padding:0 36px;background:#101b33;color:white
   padding: 14px;
   text-align: center;
 }
+/* Estado honesto "PSD sem documento companheiro" (Etapa 1, 2026-12-24):
+   não é dano — tom neutro, distinto do vermelho de erro. */
+.sk-lib-card-thumb-error.is-neutral {
+  background: #f1f5f9;
+  color: #475569;
+}
+.sk-lib-table-thumb-empty.is-neutral {
+  background: #f1f5f9;
+  color: #475569;
+}
+.sk-lib-status-text {
+  color: #92600a;
+  font-size: 11.5px;
+  margin: 4px 0 0;
+  overflow-wrap: anywhere;
+}
 
 /* Detalhes do Card */
 .sk-lib-card-body {

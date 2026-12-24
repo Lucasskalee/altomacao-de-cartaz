@@ -177,6 +177,19 @@ fn move_file(source: &Path, target: &Path) -> Result<(), String> {
     write(target, &content, false)?;
     fs::remove_file(source).map_err(err)
 }
+/// Um PSD íntegro começa com a assinatura "8BPS". A sondagem é mínima de
+/// propósito: ela só separa "PSD sem documento companheiro" (estado honesto
+/// da biblioteca, Etapa 1 de 2026-12-24) de "PSD ilegível/corrompido" (erro
+/// real) — quem valida o conteúdo de verdade é o editor, ao abrir.
+fn psd_signature_ok(p: &Path) -> bool {
+    use std::io::Read;
+    let mut file = match fs::File::open(p) {
+        Ok(f) => f,
+        Err(_) => return false,
+    };
+    let mut header = [0u8; 4];
+    matches!(file.read_exact(&mut header), Ok(())) && &header == b"8BPS"
+}
 fn read_cached(p: &Path, cache: &mut HashMap<PathBuf, Result<String, String>>) -> Result<String, String> {
     if let Some(cached) = cache.get(p) {
         return cached.clone();
@@ -205,27 +218,59 @@ fn scan(root: &Path, dir: &Path, rows: &mut Vec<Value>, cache: &mut HashMap<Path
             let is_psd = p.extension().and_then(|s| s.to_str()).map(|s| s.eq_ignore_ascii_case("psd")).unwrap_or(false);
             if is_psd {
                 let companion = p.with_extension("skcartaz");
+                let modified = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|t| t.as_secs() * 1000);
                 if companion.exists() {
                     let comp_key = inside(root, &companion).unwrap_or(companion);
-                    if let Ok(s) = read_cached(&comp_key, cache) {
-                        rows.push(json!({
-                            "path": p,
-                            "name": entry.file_name().to_string_lossy(),
-                            "folder": false,
-                            "content": s,
-                            "isPsd": true,
-                            "modifiedAt": meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|t| t.as_secs() * 1000)
-                        }));
-                        continue;
+                    match read_cached(&comp_key, cache) {
+                        Ok(s) => {
+                            rows.push(json!({
+                                "path": p,
+                                "name": entry.file_name().to_string_lossy(),
+                                "folder": false,
+                                "content": s,
+                                "isPsd": true,
+                                "modifiedAt": modified
+                            }));
+                            continue;
+                        }
+                        Err(e) => {
+                            // O companion EXISTE mas não pôde ser lido: dano
+                            // real do par — erro, não "sem documento".
+                            rows.push(json!({
+                                "path": p,
+                                "name": entry.file_name().to_string_lossy(),
+                                "folder": false,
+                                "isPsd": true,
+                                "error": e,
+                                "modifiedAt": modified
+                            }));
+                            continue;
+                        }
                     }
                 }
-                rows.push(json!({
-                    "path": p,
-                    "name": entry.file_name().to_string_lossy(),
-                    "folder": false,
-                    "isPsd": true,
-                    "modifiedAt": meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|t| t.as_secs() * 1000)
-                }));
+                // Sem companion: a linha sem content/error é o estado
+                // honesto "PSD sem documento companheiro" — mas só se o
+                // PSD em si estiver íntegro. PSD ilegível/corrompido de
+                // verdade continua como erro (Etapa 1, 2026-12-24: ausência
+                // de companion não é corrupção, e corrupção não é ausência).
+                if psd_signature_ok(&p) {
+                    rows.push(json!({
+                        "path": p,
+                        "name": entry.file_name().to_string_lossy(),
+                        "folder": false,
+                        "isPsd": true,
+                        "modifiedAt": modified
+                    }));
+                } else {
+                    rows.push(json!({
+                        "path": p,
+                        "name": entry.file_name().to_string_lossy(),
+                        "folder": false,
+                        "isPsd": true,
+                        "error": "Arquivo PSD ilegível ou corrompido.",
+                        "modifiedAt": modified
+                    }));
+                }
             } else {
                 match read_cached(&p, cache) {
                     Ok(s) => rows.push(json!({"path":p,"name":entry.file_name().to_string_lossy(),"folder":false,"content":s,"modifiedAt":meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|t|t.as_secs()*1000)})),

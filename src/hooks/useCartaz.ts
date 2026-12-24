@@ -1662,9 +1662,11 @@ export function useCartaz(options?: UseCartazOptions) {
     async save(as = false, saveOpts?: SaveCartazOptions): Promise<SaveCartazResult | null> {
       const isAutoSave = Boolean(saveOpts?.isAutoSave);
       // Fluxos de salvamento (decisão do Lucas, 2026-12-11 + correção de
-      // 2026-12-23; regras em saveFlow.ts):
+      // 2026-12-23 + Etapa 1 de 2026-12-24; regras em saveFlow.ts):
       // - 'psd' (Salvar / Salvar Como): grava o PSD derivado e, se já existir
-      //   um .skcartaz companheiro do destino, atualiza-o junto (nunca cria).
+      //   um .skcartaz companheiro do destino, atualiza-o junto; se o
+      //   salvamento CRIA um PSD novo gerenciado, o companion nasce com ele
+      //   (Etapa 1) — sobre PSD preexistente, criar continua proibido.
       // - 'project' ("Salvar projeto", comando explícito): grava SOMENTE o .skcartaz.
       // - 'autosave': não grava arquivo algum; só o snapshot interno de recuperação.
       const flowKind = resolveSaveFlowKind(saveOpts);
@@ -2052,6 +2054,29 @@ export function useCartaz(options?: UseCartazOptions) {
         }
       }
 
+      // Etapa 1 (2026-12-24): o destino deste salvamento é um PSD NOVO
+      // gerenciado pelo app? A fronteira é a existência do arquivo ANTES de
+      // qualquer gravação deste salvamento:
+      // - com conversão/restauração pelo salvamento, a cópia é gerada por
+      //   ESTA operação (o gatilho nunca sobrescreve o original; substituir
+      //   uma cópia anterior foi confirmado explicitamente nela) — a cópia
+      //   (re)nasce aqui;
+      // - sem conversão, basta o destino não existir no disco neste ponto
+      //   (Salvar Como para nome novo, primeiro salvamento roteado, primeiro
+      //   salvamento de um documento): nada gravou o destino ainda.
+      // PSD que já existia NUNCA é "novo": salvar sobre ele segue sem criar
+      // companion (decisão de 2026-12-11). Sem conseguir verificar, presume-se
+      // que existia — na dúvida, não criar.
+      let destinationPsdIsNew = false;
+      if (writingPsd && plan.createCompanionForNewPsd) {
+        if (saveConversion) {
+          destinationPsdIsNew = true;
+        } else {
+          const destPsdExisted = await storage.fileExists(destPsdPath).catch(() => true);
+          destinationPsdIsNew = !destPsdExisted;
+        }
+      }
+
       // Fluxo 'psd' (Salvar / Salvar Como): o PSD derivado é o artefato.
       // A exportação roda sempre neste fluxo — a trava de segurança de mesmo
       // caminho mora dentro de exportDerivedPsdDirect (retorna ok:false) e o
@@ -2193,15 +2218,47 @@ export function useCartaz(options?: UseCartazOptions) {
       // com a exportação do PSD já confirmada e a fonte reconciliada em `d`,
       // um companion EXISTENTE é atualizado com o documento atual, reusando o
       // mecanismo do fluxo de projeto (backup .bak.skcartaz + saveDocument).
-      // Companion inexistente NÃO é criado: a decisão de 2026-12-11 ("Salvar
-      // não cria arquivo irmão") fica intacta — só acaba o companion
-      // desatualizado. O destino aqui é sempre o caminho FINAL do documento
+      // Companion inexistente NÃO é criado sobre PSD preexistente: a decisão
+      // de 2026-12-11 ("Salvar não cria arquivo irmão") fica intacta — só
+      // acaba o companion desatualizado. (A exceção da Etapa 1, para PSD
+      // novo criado por este salvamento, está no parágrafo seguinte.) O destino aqui é sempre o caminho FINAL do documento
       // (destSkPath deriva de `selected`, já resolvido: conversão, roteamento
       // de pasta ou caminho ativo), que é o companion que a reabertura vai ler.
       // Erro ao gravar o companion PROPAGA, como no fluxo de projeto: falhar
       // em silêncio recriaria exatamente este bug.
-      if (plan.syncExistingCompanion) {
+      //
+      // Etapa 1 (2026-12-24): se o companion NÃO existe mas este salvamento
+      // CRIOU um PSD novo gerenciado (destinationPsdIsNew: cópia de
+      // conversão, Salvar Como para destino inexistente, primeiro
+      // salvamento roteado), o companion NASCE junto, com o mesmo documento
+      // — sem ele, o PSD novo é órfão e a biblioteca o classifica como
+      // inválido após o reinício. A criação é sem backup (não há versão
+      // anterior) e sem sobrescrever (o companion não existe por hipótese);
+      // erro também propaga. PSD preexistente sem companion continua sem
+      // companion: a decisão de 2026-12-11 vale onde ela nasceu.
+      if (plan.syncExistingCompanion || plan.createCompanionForNewPsd) {
         const companionExists = await storage.fileExists(destSkPath).catch(() => false);
+        // Se a fonte foi RECONECTADA neste salvamento, o companion guarda o
+        // registro da fonte localizada (caminho/nome/hash do documento
+        // reconectado, já em documentRef) — não o destino da exportação,
+        // que a reconciliação acima apontou em `d`. É o mesmo registro que
+        // persistSourceRelink grava; aqui ele viaja junto das edições.
+        let docToSync = d;
+        if (relinkedSourceInSave && d.layout.template === 'imported-psd') {
+          const refDoc = documentRef.current;
+          if (
+            refDoc.layout.template === 'imported-psd' &&
+            refDoc.layout.artwork.source.sourcePath === relinkedSourceInSave.sourcePath
+          ) {
+            docToSync = {
+              ...d,
+              layout: {
+                ...d.layout,
+                artwork: { ...d.layout.artwork, source: refDoc.layout.artwork.source },
+              },
+            };
+          }
+        }
         if (companionExists) {
           report(78, 'Atualizando documento companheiro…');
           await yieldToMain();
@@ -2212,28 +2269,11 @@ export function useCartaz(options?: UseCartazOptions) {
           } catch {
             // Backup não bloqueia a atualização (mesma tolerância do fluxo de projeto)
           }
-          // Se a fonte foi RECONECTADA neste salvamento, o companion guarda o
-          // registro da fonte localizada (caminho/nome/hash do documento
-          // reconectado, já em documentRef) — não o destino da exportação,
-          // que a reconciliação acima apontou em `d`. É o mesmo registro que
-          // persistSourceRelink grava; aqui ele viaja junto das edições.
-          let docToSync = d;
-          if (relinkedSourceInSave && d.layout.template === 'imported-psd') {
-            const refDoc = documentRef.current;
-            if (
-              refDoc.layout.template === 'imported-psd' &&
-              refDoc.layout.artwork.source.sourcePath === relinkedSourceInSave.sourcePath
-            ) {
-              docToSync = {
-                ...d,
-                layout: {
-                  ...d.layout,
-                  artwork: { ...d.layout.artwork, source: refDoc.layout.artwork.source },
-                },
-              };
-            }
-          }
           await storage.saveDocument(destSkPath, docToSync, true);
+        } else if (plan.createCompanionForNewPsd && destinationPsdIsNew) {
+          report(78, 'Gravando documento companheiro…');
+          await yieldToMain();
+          await storage.saveDocument(destSkPath, docToSync, false);
         }
       }
 
@@ -2427,6 +2467,19 @@ export function useCartaz(options?: UseCartazOptions) {
         },
         metadata: { ...d.metadata, updatedAt: new Date().toISOString() },
       };
+      // Etapa 1 (2026-12-24): a cópia convertida é um PSD novo gerenciado
+      // pelo app — ela nasce COM o documento companheiro (.skcartaz), com
+      // o documento convertido (a fonte dele é a própria cópia). Sem o
+      // companion, a biblioteca só enxerga o documento em sessão (via
+      // upsert em memória) e classifica a cópia como inválida após o
+      // reinício. Sobrescrever é o caso da cópia substituída com
+      // confirmação acima: o companion antigo era da cópia anterior.
+      // Falha aqui aborta a troca de documento (o original segue aberto);
+      // a cópia em disco fica como estava antes da Etapa 1 e o erro é
+      // visível — nada de sucesso silencioso.
+      if (isTauri()) {
+        await storage.saveDocument(deriveCompanionPaths(outputPath).skPath, newDoc, true);
+      }
       load(newDoc, outputPath, false);
       return {
         status: 'converted' as const,
@@ -2664,6 +2717,13 @@ export function useCartaz(options?: UseCartazOptions) {
         },
         metadata: { ...d.metadata, updatedAt: new Date().toISOString() },
       };
+      // Etapa 1 (2026-12-24): o arquivo restaurado é um PSD novo
+      // gerenciado, como a cópia convertida — nasce COM o documento
+      // companheiro (ver convertFormat). Falha aborta a troca de
+      // documento com o erro visível.
+      if (isTauri()) {
+        await storage.saveDocument(deriveCompanionPaths(outputPath).skPath, newDoc, true);
+      }
       load(newDoc, outputPath, false);
       return { status: 'restored' as const, outputPath };
     },

@@ -14,6 +14,8 @@ import './psdColorDepth.test';
 import './boxPrice.test';
 import './saveFlow.test';
 import './saveCompanionSync.test';
+import './saveCompanionBirth.test';
+import './libraryEntryState.test';
 import './priceExpansion.test';
 import './formatConversion.test';
 import './expositorDriver.test';

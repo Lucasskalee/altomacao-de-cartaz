@@ -6,6 +6,14 @@ import * as storage from '../../features/cartazes/storage';
 import { PosterView } from '../editor/PosterView';
 import { PosterThumbnail } from './PosterThumbnail';
 import { getF7, indexCartazes, matchesCartazSearch, withoutF7 } from '../../features/cartazes/f7';
+import {
+  ARQUIVO_CORROMPIDO_LABEL,
+  DOCUMENTO_INVALIDO_LABEL,
+  PSD_SEM_COMPANION_HINT,
+  PSD_SEM_COMPANION_LABEL,
+  PSD_SEM_COMPANION_THUMB_LABEL,
+  classifyLibraryEntry,
+} from '../../features/cartazes/libraryEntryState';
 import { posterFromDocument } from '../../features/cartazes/presentation';
 import { getLatestPrintMap } from '../../features/history/service';
 import type { PaperSize } from '../../features/formatos/types';
@@ -1120,7 +1128,17 @@ export function Library({
             >
               {visibleRows.map(e => {
                 const d = byPath.get(e.path)?.document;
-                const error = e.error || (!d ? 'Documento inválido ou incompatível.' : undefined);
+                // Estados honestos (Etapa 1, 2026-12-24): PSD sem documento
+                // companheiro NÃO é erro — tem estado próprio; erro de
+                // verdade é o do scan ou o documento que não valida.
+                const entryState = classifyLibraryEntry(e, Boolean(d));
+                const error =
+                  entryState.kind === 'erro'
+                    ? entryState.message
+                    : entryState.kind === 'documento-invalido'
+                    ? DOCUMENTO_INVALIDO_LABEL
+                    : undefined;
+                const semCompanion = entryState.kind === 'psd-sem-companion';
                 const f7 = getF7(d?.product.productCode);
                 const isPsd = d?.layout.template === 'imported-psd' || e.name.toLowerCase().endsWith('.psd');
                 const paper = d?.layout.paper || 'A5';
@@ -1182,8 +1200,11 @@ export function Library({
                         />
                       </button>
                     ) : (
-                      <div className="sk-lib-card-thumb-error">
-                        <span>Arquivo corrompido ou inacessível</span>
+                      <div
+                        className={`sk-lib-card-thumb-error ${semCompanion ? 'is-neutral' : ''}`}
+                        title={semCompanion ? PSD_SEM_COMPANION_HINT : undefined}
+                      >
+                        <span>{semCompanion ? PSD_SEM_COMPANION_THUMB_LABEL : ARQUIVO_CORROMPIDO_LABEL}</span>
                       </div>
                     )}
 
@@ -1211,6 +1232,12 @@ export function Library({
                         <small>{e.modifiedAt ? new Date(e.modifiedAt).toLocaleDateString('pt-BR') : ''}</small>
                         <small title={e.path} className="sk-lib-filename">{e.name}</small>
                       </div>
+
+                      {semCompanion && (
+                        <p className="sk-lib-status-text" title={PSD_SEM_COMPANION_HINT}>
+                          {PSD_SEM_COMPANION_LABEL}
+                        </p>
+                      )}
 
                       {error && <p className="error-text sk-lib-error-text">{error}</p>}
 
@@ -1345,7 +1372,15 @@ export function Library({
                 <tbody>
                   {visibleRows.map(e => {
                     const d = byPath.get(e.path)?.document;
-                    const error = e.error || (!d ? 'Documento inválido ou incompatível.' : undefined);
+                    // Estados honestos (Etapa 1, 2026-12-24): idem à grade.
+                    const entryState = classifyLibraryEntry(e, Boolean(d));
+                    const error =
+                      entryState.kind === 'erro'
+                        ? entryState.message
+                        : entryState.kind === 'documento-invalido'
+                        ? DOCUMENTO_INVALIDO_LABEL
+                        : undefined;
+                    const semCompanion = entryState.kind === 'psd-sem-companion';
                     const f7 = getF7(d?.product.productCode);
                     const isPsd = d?.layout.template === 'imported-psd' || e.name.toLowerCase().endsWith('.psd');
                     const paper = d?.layout.paper || 'A5';
@@ -1395,7 +1430,12 @@ export function Library({
                               )}
                             </button>
                           ) : (
-                            <div className="sk-lib-table-thumb-empty">✕</div>
+                            <div
+                              className={`sk-lib-table-thumb-empty ${semCompanion ? 'is-neutral' : ''}`}
+                              title={semCompanion ? PSD_SEM_COMPANION_HINT : undefined}
+                            >
+                              {semCompanion ? '!' : '✕'}
+                            </div>
                           )}
                         </td>
 
@@ -1408,6 +1448,11 @@ export function Library({
                             <div className="sk-lib-table-product-detail">{d.product.complement}</div>
                           )}
                           <small className="sk-lib-table-file-name" title={e.path}>{e.name}</small>
+                          {semCompanion && (
+                            <div className="sk-lib-status-text" style={{ fontSize: 11 }} title={PSD_SEM_COMPANION_HINT}>
+                              {PSD_SEM_COMPANION_LABEL}
+                            </div>
+                          )}
                           {error && <div className="error-text" style={{ fontSize: 11 }}>{error}</div>}
                         </td>
 

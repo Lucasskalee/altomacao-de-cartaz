@@ -10,6 +10,16 @@
  *   A reabertura lê o companion primeiro; um companion congelado vencia o PSD
  *   fresco e as edições "sumiam" ao fechar/reabrir. Companion inexistente
  *   continua inexistente: atualizar ≠ criar.
+ * - Etapa 1 (2026-12-24, plano "Incluir Arte"): quando o fluxo de PSD CRIA um
+ *   arquivo PSD novo gerenciado pelo app (cópia de conversão de formato,
+ *   Salvar Como para destino que não existia, primeiro salvamento roteado),
+ *   o companion desse destino NASCE junto, com o mesmo documento exportado.
+ *   Sem ele, o PSD novo é órfão: o scan da biblioteca só enxerga documento
+ *   de PSD pelo companion e o cartão virava "inválido" após o reinício.
+ *   A fronteira é a existência do arquivo: PSD que JÁ existia no disco
+ *   continua sem ganhar companion ao salvar (decisão de 2026-12-11 intacta
+ *   onde ela nasceu). Exportações (Exportar PSD/PNG, cópia do Expositor)
+ *   são fluxos de saída fora deste plano e nunca criam companion.
  * - O documento .skcartaz como artefato (criação/substituição deliberada) só é
  *   gravado pelo comando explícito "Salvar projeto".
  * - O auto-salvar NÃO grava arquivo algum na pasta do usuário: ele registra
@@ -50,6 +60,16 @@ export type SaveWritePlan = {
    * (correção 2026-12-23). Nunca cria um companion novo.
    */
   syncExistingCompanion: boolean;
+  /**
+   * Cria o .skcartaz companheiro quando o salvamento gera um arquivo PSD
+   * NOVO gerenciado pelo app (Etapa 1, 2026-12-24): o destino não existia
+   * no disco antes deste salvamento (cópia de conversão, Salvar Como para
+   * nome novo, primeiro salvamento roteado). Quem decide se o destino é
+   * novo é o fluxo em tempo de execução (existência do arquivo); este
+   * plano só autoriza a criação. PSD preexistente nunca ganha companion
+   * por aqui — para ele vale `syncExistingCompanion` e nada mais.
+   */
+  createCompanionForNewPsd: boolean;
   /** Registra o snapshot interno de recuperação (histórico), sem tocar em arquivos. */
   internalRecoverySnapshot: boolean;
 };
@@ -66,9 +86,9 @@ export type SaveWritePlan = {
 export function planSaveWrites(kind: SaveFlowKind, hasDerivedPsd: boolean): SaveWritePlan {
   switch (kind) {
     case 'autosave':
-      return { kind, writePsd: false, writeSkcartaz: false, syncExistingCompanion: false, internalRecoverySnapshot: true };
+      return { kind, writePsd: false, writeSkcartaz: false, syncExistingCompanion: false, createCompanionForNewPsd: false, internalRecoverySnapshot: true };
     case 'project':
-      return { kind, writePsd: false, writeSkcartaz: true, syncExistingCompanion: false, internalRecoverySnapshot: true };
+      return { kind, writePsd: false, writeSkcartaz: true, syncExistingCompanion: false, createCompanionForNewPsd: false, internalRecoverySnapshot: true };
     case 'psd':
     default:
       return {
@@ -78,6 +98,9 @@ export function planSaveWrites(kind: SaveFlowKind, hasDerivedPsd: boolean): Save
         // Só o par PSD/.skcartaz tem companion: documentos clássicos gravam o
         // próprio .skcartaz como artefato (writeSkcartaz) e não têm o que sincronizar.
         syncExistingCompanion: hasDerivedPsd,
+        // Etapa 1: só o fluxo de PSD sobre documento derivado pode fazer um
+        // PSD novo nascer com companion; clássicos não têm par.
+        createCompanionForNewPsd: hasDerivedPsd,
         internalRecoverySnapshot: true,
       };
   }
