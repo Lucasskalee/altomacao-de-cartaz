@@ -1,11 +1,13 @@
 import { lazy, Suspense, useCallback, useMemo, useRef, useState, useEffect } from 'react';
 import { isTauri } from '@tauri-apps/api/core';
 import type { Cartaz, Entry, Library as LibraryData } from '../../features/cartazes/types';
-import { duplicate } from '../../features/cartazes/serialization';
+import { duplicateLibraryEntry } from '../../features/cartazes/duplicateArt';
+import { includeArtFromReference } from '../../features/cartazes/includeArt';
 import * as storage from '../../features/cartazes/storage';
 import { PosterView } from '../editor/PosterView';
 import { PosterThumbnail } from './PosterThumbnail';
-import { getF7, indexCartazes, matchesCartazSearch, withoutF7 } from '../../features/cartazes/f7';
+import type { IncludeArtSubmit } from './IncludeArt';
+import { findCartazesByF7, getF7, indexCartazes, matchesCartazSearch, withoutF7 } from '../../features/cartazes/f7';
 import {
   ARQUIVO_CORROMPIDO_LABEL,
   DOCUMENTO_INVALIDO_LABEL,
@@ -33,6 +35,7 @@ import {
 } from '../../features/cartazes/folders';
 
 const PsdImport = lazy(() => import('./PsdImport').then(module => ({ default: module.PsdImport })));
+const IncludeArt = lazy(() => import('./IncludeArt').then(module => ({ default: module.IncludeArt })));
 
 type Props = {
   data: LibraryData;
@@ -142,6 +145,7 @@ export function Library({
   const [renameName, setRenameName] = useState('');
   const [deleting, setDeleting] = useState<{ entry: Entry; isFolder: boolean } | null>(null);
   const [importingPsd, setImportingPsd] = useState(false);
+  const [includingArt, setIncludingArt] = useState<{ referencePath: string | null } | null>(null);
   const [activeDropdown, setActiveDropdown] = useState<string | null>(null);
 
   // Fechar dropdowns/seleção com Escape e suportar tecla Delete para exclusão permanente em lote
@@ -517,12 +521,51 @@ export function Library({
   };
 
   const handleDuplicate = async (e: Entry) => {
-    const doc = duplicate(await storage.openDocument(e.path));
-    const dest = await storage.chooseSave('copia-' + e.name);
-    if (dest) {
-      await storage.saveDocument(dest, doc);
+    // Etapa 2 (2026-12-24): a cópia nasce INDEPENDENTE — documento com ID
+    // novo e, para artes de PSD importado, uma cópia da fonte que é só
+    // dela (antes o documento duplicado apontava para o PSD da origem e as
+    // duas artes dividiam um arquivo mutável). Ver duplicateArt.ts.
+    const result = await duplicateLibraryEntry(e, {
+      openDocument: storage.openDocument,
+      chooseSave: storage.chooseSave,
+      fileExists: storage.fileExists,
+      copyFile: storage.copyFile,
+      saveDocument: (p, d) => storage.saveDocument(p, d),
+    });
+    if (result) {
       await refresh();
     }
+  };
+
+  const handleIncludeArt = async (input: IncludeArtSubmit) => {
+    // Etapa 3 (2026-12-24): cadastra um F7 novo herdando o LAYOUT da
+    // referência, com os dados comerciais do produto de destino e uma
+    // fonte própria (includeArt.ts). Erros (conflito de F7, destino
+    // existente, validações) voltam para o diálogo, que fica aberto.
+    const entry = data.entries.find(e => e.path === input.referencePath);
+    if (!entry) throw new Error('A arte de referência não está mais na biblioteca.');
+    const result = await includeArtFromReference(
+      entry,
+      {
+        targetProduct: input.targetProduct,
+        paper: input.paper,
+        destinationSkPath: input.destinationSkPath,
+      },
+      {
+        openDocument: storage.openDocument,
+        findByF7: f7 => findCartazesByF7(f7, indexed),
+        fileExists: storage.fileExists,
+        copyFile: storage.copyFile,
+        saveDocument: (p, d) => storage.saveDocument(p, d),
+        removeFile: storage.remove,
+      }
+    );
+    setIncludingArt(null);
+    await refresh();
+    onNotify?.(
+      `Arte incluída: "${result.document.product.name}" (F7 ${getF7(result.document.product.productCode) ?? ''}).`
+    );
+    await open(result.destination);
   };
 
   const handleMove = async (e: Entry) => {
@@ -557,6 +600,14 @@ export function Library({
         </div>
 
         <div className="toolbar sk-lib-top-actions">
+          <button
+            type="button"
+            className="editor-btn subtle"
+            onClick={() => setIncludingArt({ referencePath: null })}
+            title="Cadastrar um produto novo (F7) a partir do layout de uma arte existente"
+          >
+            + Incluir Arte
+          </button>
           <button
             type="button"
             className="editor-btn subtle"
@@ -1319,6 +1370,19 @@ export function Library({
                                   Duplicar…
                                 </button>
                               )}
+                              {d && (
+                                <button
+                                  type="button"
+                                  className="editor-btn subtle"
+                                  role="menuitem"
+                                  onClick={() => {
+                                    setActiveDropdown(null);
+                                    setIncludingArt({ referencePath: e.path });
+                                  }}
+                                >
+                                  Incluir Arte…
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 className="editor-btn subtle danger"
@@ -1575,6 +1639,19 @@ export function Library({
                                       Duplicar…
                                     </button>
                                   )}
+                                  {d && (
+                                    <button
+                                      type="button"
+                                      className="editor-btn subtle"
+                                      role="menuitem"
+                                      onClick={() => {
+                                        setActiveDropdown(null);
+                                        setIncludingArt({ referencePath: e.path });
+                                      }}
+                                    >
+                                      Incluir Arte…
+                                    </button>
+                                  )}
                                   <button
                                     type="button"
                                     className="editor-btn subtle danger"
@@ -1761,6 +1838,27 @@ export function Library({
             </div>
           </div>
         </div>
+      )}
+
+      {/* Modal de Incluir Arte (Etapa 3) */}
+      {includingArt && (
+        <Suspense
+          fallback={
+            <div className="modal-backdrop">
+              <section className="panel modal" role="status">
+                Carregando Incluir Arte…
+              </section>
+            </div>
+          }
+        >
+          <IncludeArt
+            indexed={indexed}
+            initialReferencePath={includingArt.referencePath}
+            folderPath={active}
+            submit={handleIncludeArt}
+            close={() => setIncludingArt(null)}
+          />
+        </Suspense>
       )}
 
       {/* Modal de Importação PSD */}

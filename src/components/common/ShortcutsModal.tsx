@@ -13,7 +13,6 @@ const SHORTCUT_GROUPS: ShortcutGroup[] = [
       { keys: ['F2'], description: 'Abrir Meus Cartazes' },
       { keys: ['F3'], description: 'Abrir Importação de Preços' },
       { keys: ['F4'], description: 'Abrir Pastas de Ofertas' },
-      { keys: ['F5'], description: 'Abrir Criar Cartaz Scantech' },
       { keys: ['F6'], description: 'Abrir Condutor de Impressão' },
     ],
   },

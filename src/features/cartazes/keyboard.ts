@@ -213,10 +213,9 @@ export type AppSectionId =
   | 'library'
   | 'import'
   | 'offers'
-  | 'scantech'
   | 'conductor';
 
-export type SectionShortcutKey = 'F1' | 'F2' | 'F3' | 'F4' | 'F5' | 'F6';
+export type SectionShortcutKey = 'F1' | 'F2' | 'F3' | 'F4' | 'F6';
 
 export type SectionShortcutConfig = {
   section: AppSectionId;
@@ -230,12 +229,11 @@ export const SECTION_SHORTCUTS: readonly SectionShortcutConfig[] = [
   { section: 'library', key: 'F2', label: 'Meus Cartazes', needsLibraryRefresh: true },
   { section: 'import', key: 'F3', label: 'Importação de Preços' },
   { section: 'offers', key: 'F4', label: 'Pastas de Ofertas', needsLibraryRefresh: true },
-  { section: 'scantech', key: 'F5', label: 'Criar Cartaz Scantech', needsLibraryRefresh: true },
   { section: 'conductor', key: 'F6', label: 'Condutor de Impressão', needsLibraryRefresh: true },
 ] as const;
 
 /**
- * Matches unmodified F1–F6 function keys to their corresponding sidebar navigation section.
+ * Matches unmodified function keys (F1–F4, F6) to their corresponding sidebar navigation section.
  * Ignores combinations with Alt/Ctrl/Meta/Shift so OS/browser chords like Alt+F4 or Ctrl+F5 remain untouched.
  */
 export function getSectionShortcutTarget(
@@ -251,7 +249,7 @@ export function getSectionShortcutTarget(
 /**
  * Returns true when the unmodified F7 key is pressed to focus the editor's
  * quick product search (replaces the former Ctrl+K binding, at Lucas's
- * request on 2026-12-18). Follows the F1–F6 section-shortcut family: any
+ * request on 2026-12-18). Follows the section-shortcut family: any
  * modifier (Alt/Ctrl/Meta/Shift) disqualifies the event so OS/browser
  * chords remain untouched.
  */

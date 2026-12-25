@@ -16,6 +16,8 @@ import './saveFlow.test';
 import './saveCompanionSync.test';
 import './saveCompanionBirth.test';
 import './libraryEntryState.test';
+import './artResponsibilities.test';
+import './includeArt.test';
 import './priceExpansion.test';
 import './formatConversion.test';
 import './expositorDriver.test';
@@ -4597,7 +4599,7 @@ test('Edição em lote: atalhos globais ↑/↓ alternam Nome, Complemento e Pre
   assert.match(appSource, /resolveNextBatchField/);
 });
 
-test('Menu lateral: atalhos F1 a F6 alternam entre as abas do programa sem conflitar com modificadores do sistema', async () => {
+test('Menu lateral: atalhos F1–F4 e F6 alternam entre as abas do programa sem conflitar com modificadores do sistema', async () => {
   const { SECTION_SHORTCUTS, getSectionShortcutTarget } = await import(
     '../src/features/cartazes/keyboard'
   );
@@ -4614,7 +4616,7 @@ test('Menu lateral: atalhos F1 a F6 alternam entre as abas do programa sem confl
     shiftKey: Boolean(mods?.shiftKey),
   });
 
-  // F1..F6 mapeados na ordem exata do menu lateral
+  // F1..F4 e F6 mapeados na ordem exata do menu lateral (F5/Scantech removido a pedido do Lucas)
   assert.deepEqual(
     SECTION_SHORTCUTS.map(s => `${s.key}:${s.section}`),
     [
@@ -4622,7 +4624,6 @@ test('Menu lateral: atalhos F1 a F6 alternam entre as abas do programa sem confl
       'F2:library',
       'F3:import',
       'F4:offers',
-      'F5:scantech',
       'F6:conductor',
     ]
   );
@@ -4631,13 +4632,12 @@ test('Menu lateral: atalhos F1 a F6 alternam entre as abas do programa sem confl
   assert.equal(getSectionShortcutTarget(ev('F2'))?.section, 'library');
   assert.equal(getSectionShortcutTarget(ev('F3'))?.section, 'import');
   assert.equal(getSectionShortcutTarget(ev('F4'))?.section, 'offers');
-  assert.equal(getSectionShortcutTarget(ev('F5'))?.section, 'scantech');
+  assert.equal(getSectionShortcutTarget(ev('F5')), null);
   assert.equal(getSectionShortcutTarget(ev('F6'))?.section, 'conductor');
 
   // Abas dependentes da biblioteca pedem refresh quando ainda não carregada
   assert.equal(getSectionShortcutTarget(ev('F2'))?.needsLibraryRefresh, true);
   assert.equal(getSectionShortcutTarget(ev('F4'))?.needsLibraryRefresh, true);
-  assert.equal(getSectionShortcutTarget(ev('F5'))?.needsLibraryRefresh, true);
   assert.equal(getSectionShortcutTarget(ev('F6'))?.needsLibraryRefresh, true);
 
   // Não interfere com Alt+F4, Ctrl+F5, Shift+F3 ou F7+
@@ -4648,7 +4648,7 @@ test('Menu lateral: atalhos F1 a F6 alternam entre as abas do programa sem confl
   assert.equal(getSectionShortcutTarget(ev('F7')), null);
   assert.equal(getSectionShortcutTarget(ev('F12')), null);
 
-  // ShortcutsModal exibe a seção Navegação (Menu Lateral) com F1..F6
+  // ShortcutsModal exibe a seção Navegação (Menu Lateral) com F1..F4 e F6
   const shortcutsHtml = renderToStaticMarkup(
     <ShortcutsModal isOpen={true} onClose={() => {}} />
   );
@@ -4657,10 +4657,10 @@ test('Menu lateral: atalhos F1 a F6 alternam entre as abas do programa sem confl
   assert.match(shortcutsHtml, /Abrir Meus Cartazes/);
   assert.match(shortcutsHtml, /Abrir Condutor de Impressão/);
 
-  // App.tsx exibe os indicadores F1..F6 e conecta o handler global
+  // App.tsx exibe os indicadores F1..F4 e F6 e conecta o handler global
   const appSource = readFileSync('src/App.tsx', 'utf-8');
   assert.match(appSource, /getSectionShortcutTarget/);
-  for (const key of ['F1', 'F2', 'F3', 'F4', 'F5', 'F6']) {
+  for (const key of ['F1', 'F2', 'F3', 'F4', 'F6']) {
     assert.match(appSource, new RegExp(`aria-keyshortcuts="${key}"`));
     assert.match(appSource, new RegExp(`<kbd className="sk-sidebar-kbd">${key}</kbd>`));
   }

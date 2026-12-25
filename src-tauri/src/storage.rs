@@ -346,6 +346,20 @@ pub async fn files(app: tauri::AppHandle, access: tauri::State<'_, Access>, requ
     }
     let p = resolved(&raw)?;
     if !p.starts_with(&root) && !access.is_file_authorized(&p)? { return Err("Escolha o arquivo no diálogo nativo para autorizar o acesso.".into()); }
+    if r.action == "copyFile" {
+        // Cópia binária SEM sobrescrita (Etapa 2, 2026-12-24): materializa a
+        // fonte própria de uma arte duplicada pela biblioteca. A origem é o
+        // caminho já resolvido/autorizado acima; o destino é um arquivo NOVO
+        // dentro da biblioteca (mesma fronteira de rename/move) e nunca
+        // substitui um arquivo existente.
+        let dest_raw = PathBuf::from(r.destination.ok_or("Destino ausente.")?);
+        let dest = inside(&root, &dest_raw)?;
+        extension(&dest)?;
+        if !p.is_file() { return Err("A origem da cópia não é um arquivo.".into()); }
+        if dest.exists() { return Err("O destino já existe. Nada foi substituído.".into()); }
+        fs::copy(&p, &dest).map_err(err)?;
+        return Ok(json!(dest));
+    }
     match r.action.as_str() {
         "exists" => Ok(json!(p.exists())),
         "read" => {

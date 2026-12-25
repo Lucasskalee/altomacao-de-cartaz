@@ -22,6 +22,7 @@ export const chooseOpen = () => files<string | null>({ action: 'openDialog' });
 export const chooseSave = (name: string) => files<string | null>({ action: 'saveDialog', name });
 export const chooseFolder = () => files<string | null>({ action: 'folderDialog' });
 export const createFolder = (path: string, name: string) => files<string>({ action: 'mkdir', path, name });
+export const copyFile = (path: string, destination: string) => files<string>({ action: 'copyFile', path, destination });
 export const rename = (path: string, name: string) => files<string>({ action: 'rename', path, name });
 export const move = (path: string, destination: string) => files<string>({ action: 'move', path, destination });
 export const remove = (path: string) => files<boolean>({ action: 'delete', path });
