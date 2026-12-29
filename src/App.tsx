@@ -146,6 +146,14 @@ import {
   subscribeSaveHistory,
   type SaveHistoryEntry,
 } from './features/cartazes/saveHistory';
+import { HomeDashboard, type HomeActionId } from './screens/Inicio/HomeDashboard';
+import {
+  SettingsModal,
+  DEFAULT_OPERATIONAL_SECURITY,
+  type OperationalSecuritySettings,
+} from './screens/Configuracoes/SettingsModal';
+import { IncluirArteReview } from './screens/IncluirArte/IncluirArteReview';
+import packageJson from '../package.json';
 
 export { useMarqueeSelection };
 
@@ -404,7 +412,7 @@ export default function App() {
   }, [editor.revision, editor.document, editor.path, editor.dirty]);
   const queryParams = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
   const isDemoMode = queryParams?.get('demo') === '1' || !isTauri();
-  const [section, setSection] = useState(() => queryParams?.get('tab') || 'editor');
+  const [section, setSection] = useState(() => queryParams?.get('tab') || (typeof window !== 'undefined' ? 'home' : 'editor'));
   const [data, setData] = useState<LibraryData | null>(() => (isDemoMode ? getDemoLibrary() : null));
   const dataRef = useRef(data);
   dataRef.current = data;
@@ -423,6 +431,31 @@ export default function App() {
   const formatMenuRef = useRef<HTMLDivElement>(null);
   const [showHistoryModal, setShowHistoryModal] = useState(false);
   const [showShortcutsModal, setShowShortcutsModal] = useState(false);
+  const [showSettingsModal, setShowSettingsModal] = useState(false);
+  const [psdImportTrigger, setPsdImportTrigger] = useState(0);
+  const [operationalSecurity, setOperationalSecurity] = useState<OperationalSecuritySettings>(() => {
+    if (typeof window !== 'undefined') {
+      try {
+        const raw = localStorage.getItem('skalee_operational_security');
+        if (raw) {
+          const parsed = JSON.parse(raw) as Partial<OperationalSecuritySettings>;
+          return {
+            visibility: {
+              ...DEFAULT_OPERATIONAL_SECURITY.visibility,
+              ...(parsed.visibility || {}),
+            },
+            restriction: {
+              ...DEFAULT_OPERATIONAL_SECURITY.restriction,
+              ...(parsed.restriction || {}),
+            },
+          };
+        }
+      } catch {
+        // ignore invalid stored security preferences
+      }
+    }
+    return DEFAULT_OPERATIONAL_SECURITY;
+  });
   const [showCustomModal, setShowCustomModal] = useState(false);
   const [showConvertModal, setShowConvertModal] = useState(false);
   const [convertPaper, setConvertPaper] = useState<PaperSize>('A5');
@@ -603,6 +636,7 @@ export default function App() {
     !showCustomModal &&
     !showHistoryModal &&
     !showShortcutsModal &&
+    !showSettingsModal &&
     !linkedArtworkEdit &&
     !confirmationModal;
 
@@ -642,19 +676,46 @@ export default function App() {
   });
   const [printMarginsMm, setPrintMarginsMm] = useState<PrintMarginsMm>(() => loadPrintMarginsMm());
 
-  const handlePrintMarginChange = useCallback((side: keyof PrintMarginsMm, value: number) => {
-    setPrintMarginsMm(prev => {
-      const next = normalizePrintMarginsMm({ ...prev, [side]: value });
-      savePrintMarginsMm(next);
-      return next;
-    });
+  const handleUpdateOperationalSecurity = useCallback((next: OperationalSecuritySettings) => {
+    setOperationalSecurity(next);
+    if (typeof window !== 'undefined') {
+      try {
+        localStorage.setItem('skalee_operational_security', JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+    }
   }, []);
 
+  const handleToggleAutoSave = useCallback((enabled: boolean) => {
+    setAutoSaveEnabled(enabled);
+    if (typeof window !== 'undefined') {
+      try {
+        localStorage.setItem('skalee_autosave_enabled', String(enabled));
+      } catch {
+        // ignore storage errors
+      }
+    }
+  }, []);
+
+  const handlePrintMarginChange = useCallback(
+    (side: keyof PrintMarginsMm, value: number) => {
+      if (operationalSecurity.restriction.lockPrintSettings) return;
+      setPrintMarginsMm(prev => {
+        const next = normalizePrintMarginsMm({ ...prev, [side]: value });
+        savePrintMarginsMm(next);
+        return next;
+      });
+    },
+    [operationalSecurity.restriction.lockPrintSettings]
+  );
+
   const handleResetPrintMargins = useCallback(() => {
+    if (operationalSecurity.restriction.lockPrintSettings) return;
     const reset = { ...DEFAULT_PRINT_MARGINS_MM };
     savePrintMarginsMm(reset);
     setPrintMarginsMm(reset);
-  }, []);
+  }, [operationalSecurity.restriction.lockPrintSettings]);
 
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     if (typeof window !== 'undefined') {
@@ -704,17 +765,19 @@ export default function App() {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
-      if (showShortcutsModal) setShowShortcutsModal(false);
+      if (showSettingsModal) setShowSettingsModal(false);
+      else if (showShortcutsModal) setShowShortcutsModal(false);
       else if (showFormatMenu) setShowFormatMenu(false);
       else if (showCustomModal) setShowCustomModal(false);
       else if (confirmationModal) setConfirmationModal(null);
+      else if (section === 'incluir-arte') setSection('home');
       else if (activeSidePanel) setActiveSidePanel(null);
       else if (canvasMarqueeMode) setCanvasMarqueeMode(false);
       else if (selectedPartKeys.length > 0) setSelectedPartKeys([]);
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [showShortcutsModal, showFormatMenu, showCustomModal, confirmationModal, activeSidePanel, canvasMarqueeMode, selectedPartKeys.length]);
+  }, [showSettingsModal, showShortcutsModal, showFormatMenu, showCustomModal, confirmationModal, section, activeSidePanel, canvasMarqueeMode, selectedPartKeys.length]);
 
   // Etapa 2: foco são das gavetas laterais — ao abrir, o foco entra na
   // gaveta; ao fechar, se o foco se perder com a desmontagem do conteúdo,
@@ -1636,6 +1699,7 @@ export default function App() {
         psdConflictState ||
         showCustomModal ||
         showHistoryModal ||
+        showSettingsModal ||
         showSaveHistoryPanel ||
         Boolean(linkedArtworkEdit) ||
         Boolean(confirmationModal)
@@ -1654,6 +1718,11 @@ export default function App() {
       }
 
       if (showShortcutsModal) return;
+
+      // Nunca capturar F5 na Tela Inicial
+      if (section === 'home' && e.key === 'F5') {
+        return;
+      }
 
       const sectionShortcut = getSectionShortcutTarget(e);
       if (sectionShortcut && !isSurgicalOpen && !hasActiveModalDialog()) {
@@ -1899,6 +1968,7 @@ export default function App() {
     confirmState,
     psdConflictState,
     showShortcutsModal,
+    showSettingsModal,
     showCustomModal,
     showHistoryModal,
     showSaveHistoryPanel,
@@ -2433,200 +2503,234 @@ export default function App() {
     });
     setMessage(`Cartaz "${entry.productName}" enviado ao Condutor de Impressão.`);
   };
+  const isHomeOrReview = section === 'home' || section === 'incluir-arte';
+  const handleHomeAction = (action: HomeActionId) => {
+    if (busy) return;
+    setShowFormatMenu(false);
+    if (action === 'importar-psd') {
+      setSection('library');
+      if (!data) run(refresh);
+      setPsdImportTrigger(t => t + 1);
+      return;
+    }
+    if (action === 'library' || action === 'offers' || action === 'conductor') {
+      setSection(action);
+      if (!data) run(refresh);
+      return;
+    }
+    setSection(action);
+  };
+
   return <div className="app">
     <header className="sk-header">
-      <div className="brand">
+      <button
+        type="button"
+        className="brand sk-brand-home-btn"
+        onClick={() => {
+          setShowFormatMenu(false);
+          setSection('home');
+        }}
+        title="Voltar à Tela Inicial do Skalee Cartaz"
+      >
         <img className="brand-logo" src="/logo.png" alt="Logo oficial Skalee" />
         <div>
           <strong>Skalee Cartaz</strong>
-          <small>Automação de Cartazes Promocionais · Operação Local</small>
+          <small>Automação de Cartazes Promocionais</small>
         </div>
-      </div>
+      </button>
 
       <div className="sk-header-tools">
-        {/* Seletor Visual de Formatos de Cartaz */}
-        <div className="sk-format-selector-wrap" ref={formatMenuRef}>
-          <button
-            type="button"
-            className="sk-format-btn"
-            onClick={() => setShowFormatMenu(prev => !prev)}
-            aria-expanded={showFormatMenu}
-            aria-haspopup="listbox"
-            title="Formato atual do papel para os cartazes"
-          >
-            <span>Formato: <strong className="sk-tabular">{getFormatLabel(activeFormat)}</strong></span>
-            {printerSheetA4 && (activeFormat.paper === 'A5' || activeFormat.paper === 'A6') && (
-              <span
-                className="sk-format-sheet-tag"
-                title="Folha física da impressora travada em A4 com arte centralizada no topo"
-              >
-                · Folha A4 Topo
-              </span>
-            )}
-            <span className="sk-format-caret" aria-hidden="true">▾</span>
-          </button>
-
-          {showFormatMenu && (
-            <div className="sk-format-dropdown" role="listbox" aria-label="Formatos oficiais do Skalee Cartaz">
-              <div className="sk-format-dropdown-heading">Formatos Oficiais</div>
-
+        {!isHomeOrReview && (
+          <>
+            {/* Seletor Visual de Formatos de Cartaz */}
+            <div className="sk-format-selector-wrap" ref={formatMenuRef}>
               <button
                 type="button"
-                className={`sk-format-option ${activeFormat.paper === 'A6' ? 'active' : ''}`}
-                onClick={() => handleSelectFormat('A6', 'portrait')}
-                role="option"
-                aria-selected={activeFormat.paper === 'A6'}
+                className="sk-format-btn"
+                onClick={() => setShowFormatMenu(prev => !prev)}
+                aria-expanded={showFormatMenu}
+                aria-haspopup="listbox"
+                title="Formato atual do papel para os cartazes"
               >
-                <span className="sk-tabular">A6 Vertical (105 × 148 mm)</span>
-                {activeFormat.paper === 'A6' && <span className="sk-format-active-label">Ativo</span>}
+                <span>Formato: <strong className="sk-tabular">{getFormatLabel(activeFormat)}</strong></span>
+                {printerSheetA4 && (activeFormat.paper === 'A5' || activeFormat.paper === 'A6') && (
+                  <span
+                    className="sk-format-sheet-tag"
+                    title="Folha física da impressora travada em A4 com arte centralizada no topo"
+                  >
+                    · Folha A4 Topo
+                  </span>
+                )}
+                <span className="sk-format-caret" aria-hidden="true">▾</span>
               </button>
 
-              <button
-                type="button"
-                className={`sk-format-option ${activeFormat.paper === 'A5' ? 'active' : ''}`}
-                onClick={() => handleSelectFormat('A5', 'portrait')}
-                role="option"
-                aria-selected={activeFormat.paper === 'A5'}
-              >
-                <span className="sk-tabular">A5 Vertical (148 × 210 mm)</span>
-                {activeFormat.paper === 'A5' && <span className="sk-format-active-label">Ativo</span>}
-              </button>
+              {showFormatMenu && (
+                <div className="sk-format-dropdown" role="listbox" aria-label="Formatos oficiais do Skalee Cartaz">
+                  <div className="sk-format-dropdown-heading">Formatos Oficiais</div>
 
-              <button
-                type="button"
-                className={`sk-format-option ${activeFormat.paper === 'A4' ? 'active' : ''}`}
-                onClick={() => handleSelectFormat('A4', 'portrait')}
-                role="option"
-                aria-selected={activeFormat.paper === 'A4'}
-              >
-                <span className="sk-tabular">A4 Vertical (210 × 297 mm)</span>
-                {activeFormat.paper === 'A4' && <span className="sk-format-active-label">Ativo</span>}
-              </button>
+                  <button
+                    type="button"
+                    className={`sk-format-option ${activeFormat.paper === 'A6' ? 'active' : ''}`}
+                    onClick={() => handleSelectFormat('A6', 'portrait')}
+                    role="option"
+                    aria-selected={activeFormat.paper === 'A6'}
+                  >
+                    <span className="sk-tabular">A6 Vertical (105 × 148 mm)</span>
+                    {activeFormat.paper === 'A6' && <span className="sk-format-active-label">Ativo</span>}
+                  </button>
 
-              <button
-                type="button"
-                className={`sk-format-option ${activeFormat.paper === 'A3' ? 'active' : ''}`}
-                onClick={() => handleSelectFormat('A3', 'portrait')}
-                role="option"
-                aria-selected={activeFormat.paper === 'A3'}
-              >
-                <span className="sk-tabular">A3 Vertical (297 × 420 mm)</span>
-                {activeFormat.paper === 'A3' && <span className="sk-format-active-label">Ativo</span>}
-              </button>
+                  <button
+                    type="button"
+                    className={`sk-format-option ${activeFormat.paper === 'A5' ? 'active' : ''}`}
+                    onClick={() => handleSelectFormat('A5', 'portrait')}
+                    role="option"
+                    aria-selected={activeFormat.paper === 'A5'}
+                  >
+                    <span className="sk-tabular">A5 Vertical (148 × 210 mm)</span>
+                    {activeFormat.paper === 'A5' && <span className="sk-format-active-label">Ativo</span>}
+                  </button>
 
-              <button
-                type="button"
-                className={`sk-format-option ${activeFormat.paper === 'expositor-a3-2x2' ? 'active' : ''}`}
-                onClick={() => handleSelectFormat('expositor-a3-2x2', 'portrait')}
-                role="option"
-                aria-selected={activeFormat.paper === 'expositor-a3-2x2'}
-                title="Uma arte distribuída em 4 folhas A3 verticais (2 colunas × 2 linhas)"
-              >
-                <div>
-                  <div className="sk-tabular">Expositor A3 2×2 (594 × 840 mm)</div>
-                  <div className="sk-format-option-sub">4 folhas A3 em 2 colunas × 2 linhas</div>
+                  <button
+                    type="button"
+                    className={`sk-format-option ${activeFormat.paper === 'A4' ? 'active' : ''}`}
+                    onClick={() => handleSelectFormat('A4', 'portrait')}
+                    role="option"
+                    aria-selected={activeFormat.paper === 'A4'}
+                  >
+                    <span className="sk-tabular">A4 Vertical (210 × 297 mm)</span>
+                    {activeFormat.paper === 'A4' && <span className="sk-format-active-label">Ativo</span>}
+                  </button>
+
+                  <button
+                    type="button"
+                    className={`sk-format-option ${activeFormat.paper === 'A3' ? 'active' : ''}`}
+                    onClick={() => handleSelectFormat('A3', 'portrait')}
+                    role="option"
+                    aria-selected={activeFormat.paper === 'A3'}
+                  >
+                    <span className="sk-tabular">A3 Vertical (297 × 420 mm)</span>
+                    {activeFormat.paper === 'A3' && <span className="sk-format-active-label">Ativo</span>}
+                  </button>
+
+                  <button
+                    type="button"
+                    className={`sk-format-option ${activeFormat.paper === 'expositor-a3-2x2' ? 'active' : ''}`}
+                    onClick={() => handleSelectFormat('expositor-a3-2x2', 'portrait')}
+                    role="option"
+                    aria-selected={activeFormat.paper === 'expositor-a3-2x2'}
+                    title="Uma arte distribuída em 4 folhas A3 verticais (2 colunas × 2 linhas)"
+                  >
+                    <div>
+                      <div className="sk-tabular">Expositor A3 2×2 (594 × 840 mm)</div>
+                      <div className="sk-format-option-sub">4 folhas A3 em 2 colunas × 2 linhas</div>
+                    </div>
+                    {activeFormat.paper === 'expositor-a3-2x2' && <span className="sk-format-active-label">Ativo</span>}
+                  </button>
+
+                  {imported && (
+                    <button
+                      type="button"
+                      className="sk-format-option"
+                      onClick={() => {
+                        setShowFormatMenu(false);
+                        setShowConvertModal(true);
+                      }}
+                      title="A troca acima muda só o rótulo do papel (prévia e folha). Para gerar o PSD neste tamanho, com a arte reescalada, use a conversão de formato."
+                    >
+                      <div>
+                        <div>Converter formato do PSD…</div>
+                        <div className="sk-format-option-sub">Gera uma cópia com a arte reescalada para o novo tamanho</div>
+                      </div>
+                    </button>
+                  )}
+
+                  {imported && (
+                    <button
+                      type="button"
+                      className="sk-format-option"
+                      onClick={() => {
+                        setShowFormatMenu(false);
+                        openExpositorModal();
+                      }}
+                      title="Gera uma cópia A3 exata (297 × 420 mm) em alta resolução para abrir no Photoshop e imprimir na Epson com o modo 2x2 Pôster do driver, que monta o expositor de 594 × 840 mm."
+                    >
+                      <div>
+                        <div>Preparar cópia para Expositor 2×2 (driver Epson)…</div>
+                        <div className="sk-format-option-sub">Cópia A3 exata a 300/450/600 PPI para o 2x2 Pôster do driver</div>
+                      </div>
+                    </button>
+                  )}
+
+                  <div className="sk-format-dropdown-heading" style={{ marginTop: 8 }}>Segurança da Impressora</div>
+                  <label className={`sk-format-sheet-card ${printerSheetA4 ? 'is-checked' : ''}`}>
+                    <input
+                      type="checkbox"
+                      checked={printerSheetA4}
+                      disabled={operationalSecurity.restriction.lockPrintSettings}
+                      onChange={e => {
+                        if (operationalSecurity.restriction.lockPrintSettings) return;
+                        const val = e.target.checked;
+                        setPrinterSheetA4(val);
+                        if (typeof window !== 'undefined') {
+                          localStorage.setItem('skalee_printer_sheet_a4', String(val));
+                        }
+                      }}
+                    />
+                    <div className="sk-format-sheet-copy">
+                      <strong>Folha física sempre A4 (Topo Central)</strong>
+                      <span>Trava a saída física em A4. Cartazes A5 e A6 saem no topo central sem desconfigurar a impressora.</span>
+                    </div>
+                  </label>
+
+                  {operationalSecurity.visibility.showAdvancedPrintMargins && (
+                    <PrintMarginsControls
+                      margins={printMarginsMm}
+                      onChange={handlePrintMarginChange}
+                      onReset={handleResetPrintMargins}
+                      compact
+                    />
+                  )}
+
+                  <div className="sk-format-dropdown-heading" style={{ marginTop: 6 }}>Opção Adicional</div>
+
+                  <button
+                    type="button"
+                    className={`sk-format-option ${activeFormat.paper === 'custom' ? 'active' : ''}`}
+                    onClick={() => {
+                      setShowFormatMenu(false);
+                      setShowCustomModal(true);
+                    }}
+                    role="option"
+                    aria-selected={activeFormat.paper === 'custom'}
+                  >
+                    <span>Personalizado (largura × altura mm)…</span>
+                    {activeFormat.paper === 'custom' && <span className="sk-format-active-label">Ativo</span>}
+                  </button>
                 </div>
-                {activeFormat.paper === 'expositor-a3-2x2' && <span className="sk-format-active-label">Ativo</span>}
-              </button>
-
-              {imported && (
-                <button
-                  type="button"
-                  className="sk-format-option"
-                  onClick={() => {
-                    setShowFormatMenu(false);
-                    setShowConvertModal(true);
-                  }}
-                  title="A troca acima muda só o rótulo do papel (prévia e folha). Para gerar o PSD neste tamanho, com a arte reescalada, use a conversão de formato."
-                >
-                  <div>
-                    <div>Converter formato do PSD…</div>
-                    <div className="sk-format-option-sub">Gera uma cópia com a arte reescalada para o novo tamanho</div>
-                  </div>
-                </button>
               )}
-
-              {imported && (
-                <button
-                  type="button"
-                  className="sk-format-option"
-                  onClick={() => {
-                    setShowFormatMenu(false);
-                    openExpositorModal();
-                  }}
-                  title="Gera uma cópia A3 exata (297 × 420 mm) em alta resolução para abrir no Photoshop e imprimir na Epson com o modo 2x2 Pôster do driver, que monta o expositor de 594 × 840 mm."
-                >
-                  <div>
-                    <div>Preparar cópia para Expositor 2×2 (driver Epson)…</div>
-                    <div className="sk-format-option-sub">Cópia A3 exata a 300/450/600 PPI para o 2x2 Pôster do driver</div>
-                  </div>
-                </button>
-              )}
-
-              <div className="sk-format-dropdown-heading" style={{ marginTop: 8 }}>Segurança da Impressora</div>
-              <label className={`sk-format-sheet-card ${printerSheetA4 ? 'is-checked' : ''}`}>
-                <input
-                  type="checkbox"
-                  checked={printerSheetA4}
-                  onChange={e => {
-                    const val = e.target.checked;
-                    setPrinterSheetA4(val);
-                    if (typeof window !== 'undefined') {
-                      localStorage.setItem('skalee_printer_sheet_a4', String(val));
-                    }
-                  }}
-                />
-                <div className="sk-format-sheet-copy">
-                  <strong>Folha física sempre A4 (Topo Central)</strong>
-                  <span>Trava a saída física em A4. Cartazes A5 e A6 saem no topo central sem desconfigurar a impressora.</span>
-                </div>
-              </label>
-
-              <PrintMarginsControls
-                margins={printMarginsMm}
-                onChange={handlePrintMarginChange}
-                onReset={handleResetPrintMargins}
-                compact
-              />
-
-              <div className="sk-format-dropdown-heading" style={{ marginTop: 6 }}>Opção Adicional</div>
-
-              <button
-                type="button"
-                className={`sk-format-option ${activeFormat.paper === 'custom' ? 'active' : ''}`}
-                onClick={() => {
-                  setShowFormatMenu(false);
-                  setShowCustomModal(true);
-                }}
-                role="option"
-                aria-selected={activeFormat.paper === 'custom'}
-              >
-                <span>Personalizado (largura × altura mm)…</span>
-                {activeFormat.paper === 'custom' && <span className="sk-format-active-label">Ativo</span>}
-              </button>
             </div>
-          )}
-        </div>
 
-        {/* Botão de Atalhos do Operador */}
-        <button
-          type="button"
-          className="editor-btn subtle"
-          onClick={() => setShowShortcutsModal(true)}
-          title="Ver atalhos rápidos de teclado (?)"
-        >
-          Atalhos (?)
-        </button>
+            {/* Botão de Atalhos do Operador */}
+            <button
+              type="button"
+              className="editor-btn subtle"
+              onClick={() => setShowShortcutsModal(true)}
+              title="Ver atalhos rápidos de teclado (?)"
+            >
+              Atalhos (?)
+            </button>
 
-        {/* Botão de Histórico de Impressão */}
-        <button
-          type="button"
-          className="editor-btn subtle"
-          onClick={() => setShowHistoryModal(true)}
-          title="Consultar histórico local e persistente de impressões"
-        >
-          Histórico
-        </button>
+            {/* Botão de Histórico de Impressão */}
+            <button
+              type="button"
+              className="editor-btn subtle"
+              onClick={() => setShowHistoryModal(true)}
+              title="Consultar histórico local e persistente de impressões"
+            >
+              Histórico
+            </button>
+          </>
+        )}
 
         {/* Alternador de Modo Escuro / Claro */}
         <button
@@ -2638,9 +2742,34 @@ export default function App() {
         >
           <span>{theme === 'dark' ? 'Modo Claro' : 'Modo Escuro'}</span>
         </button>
+
+        {/* Botão de Configurações (Engrenagem) */}
+        <button
+          type="button"
+          className="sk-gear-btn"
+          onClick={() => setShowSettingsModal(true)}
+          title="Abrir Configurações"
+          aria-label="Abrir Configurações"
+        >
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3" />
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" />
+          </svg>
+        </button>
       </div>
     </header>
 
+    {section === 'home' ? (
+      <HomeDashboard
+        appVersion={packageJson.version}
+        showShortcutsOnTiles={operationalSecurity.visibility.showShortcutsOnTiles}
+        showPriceImportShortcut={operationalSecurity.visibility.showPriceImportShortcut}
+        conductorCount={conductorQueue.length}
+        onSelectAction={handleHomeAction}
+      />
+    ) : section === 'incluir-arte' ? (
+      <IncluirArteReview onBackHome={() => setSection('home')} />
+    ) : (
     <div
       className={`sk-body-layout ${sidebarCollapsed ? 'sidebar-collapsed' : 'sidebar-expanded'}`}
       data-sidebar-collapsed={sidebarCollapsed ? 'true' : 'false'}
@@ -2668,6 +2797,21 @@ export default function App() {
         </div>
 
         <nav className="sk-sidebar-nav" aria-label="Navegação lateral">
+          <button
+            type="button"
+            className="sk-sidebar-item"
+            disabled={busy}
+            onClick={() => setSection('home')}
+            title="Voltar à Tela Inicial"
+          >
+            <div className="sk-sidebar-icon">
+              <svg viewBox="0 0 20 20" fill="currentColor" width="18" height="18">
+                <path d="M10.707 2.293a1 1 0 00-1.414 0l-7 7a1 1 0 001.414 1.414L4 10.414V17a1 1 0 001 1h2a1 1 0 001-1v-2a1 1 0 011-1h2a1 1 0 011 1v2a1 1 0 001 1h2a1 1 0 001-1v-6.586l.293.293a1 1 0 001.414-1.414l-7-7z" />
+              </svg>
+            </div>
+            <span className="sk-sidebar-label">Início</span>
+          </button>
+
           <button
             type="button"
             className={`sk-sidebar-item ${section === 'editor' ? 'active' : ''}`}
@@ -4784,6 +4928,7 @@ export default function App() {
             selectedPaths={librarySelectedPaths}
             onSelectedPathsChange={setLibrarySelectedPaths}
             onNotify={setMessage}
+            openPsdImportTrigger={psdImportTrigger}
             onAddToConductor={(cartaz, cartazPath) => {
               const existing = findDuplicateInQueue(conductorQueue, cartazPath);
               if (existing) {
@@ -4887,6 +5032,7 @@ export default function App() {
     )}
     </div>
     </div>
+    )}
 
     {linkedArtworkEdit && (
       <Suspense fallback={<div className="modal-backdrop" role="status">Carregando ferramentas para editar o PSD…</div>}>
@@ -5389,6 +5535,21 @@ export default function App() {
 
     {/* Modal de Atalhos de Teclado do Operador */}
     <ShortcutsModal isOpen={showShortcutsModal} onClose={() => setShowShortcutsModal(false)} />
+
+    {/* Modal de Configurações */}
+    <SettingsModal
+      open={showSettingsModal}
+      theme={theme}
+      printerSheetA4={printerSheetA4}
+      printMarginsMm={printMarginsMm}
+      autoSaveEnabled={autoSaveEnabled}
+      security={operationalSecurity}
+      onClose={() => setShowSettingsModal(false)}
+      onChangeTheme={setTheme}
+      onChangeMargin={handlePrintMarginChange}
+      onChangeAutoSave={handleToggleAutoSave}
+      onChangeSecurity={handleUpdateOperationalSecurity}
+    />
 
     <div className="print-only">
       {batchPrintPosters && batchPrintPosters.length > 0 ? (

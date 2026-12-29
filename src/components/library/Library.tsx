@@ -51,6 +51,7 @@ type Props = {
   selectedPaths?: Set<string>;
   onSelectedPathsChange?: (next: Set<string>) => void;
   onNotify?: (message: string) => void;
+  openPsdImportTrigger?: number;
 };
 
 export function Library({
@@ -67,6 +68,7 @@ export function Library({
   selectedPaths: controlledSelectedPaths,
   onSelectedPathsChange,
   onNotify,
+  openPsdImportTrigger = 0,
 }: Props) {
   const [folder, setFolder] = useState(() => {
     if (typeof window !== 'undefined') {
@@ -147,6 +149,14 @@ export function Library({
   const [importingPsd, setImportingPsd] = useState(false);
   const [includingArt, setIncludingArt] = useState<{ referencePath: string | null } | null>(null);
   const [activeDropdown, setActiveDropdown] = useState<string | null>(null);
+  const lastPsdTriggerRef = useRef(0);
+
+  useEffect(() => {
+    if (openPsdImportTrigger > lastPsdTriggerRef.current) {
+      lastPsdTriggerRef.current = openPsdImportTrigger;
+      setImportingPsd(true);
+    }
+  }, [openPsdImportTrigger]);
 
   // Fechar dropdowns/seleção com Escape e suportar tecla Delete para exclusão permanente em lote
   const handleBatchDeleteRef = useRef<() => Promise<void>>(async () => {});

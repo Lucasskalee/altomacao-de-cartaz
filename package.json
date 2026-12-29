@@ -9,6 +9,7 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "typecheck": "tsc --noEmit",
+    "lint": "tsc --noEmit",
     "test": "node scripts/test.mjs",
     "test:pixels": "node scripts/test-pixels.mjs",
     "check:config": "node scripts/check-config.mjs"

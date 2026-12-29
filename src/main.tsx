@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import App from './App';
 import './styles.css';
 import './styles/ui2.css';
+import './styles/home.css';
 
 const DEFAULT_UI_VERSION: '1' | '2' = '2';
 
