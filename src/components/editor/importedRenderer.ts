@@ -2369,7 +2369,14 @@ export function computeWholePriceAdjustment(
     netCounterSkewDeg = originalSkewDeg - originalRotDeg;
 
     const isRepeatedOnes = /^1{2,}$/.test(wholeText);
-    if (isRepeatedOnes && (Math.abs(originalRotDeg) > 0.8 || netCounterSkewDeg < 13.5)) {
+    // Correção 2026-12-29 (preço barato — "11" torto): a normalização dos
+    // "uns" repetidos só atua quando a camada tem ROTAÇÃO relevante, que
+    // era o caso que a regra corrigia (Guaraná Sukita, ~6,8°). Sem rotação,
+    // o ramo antigo forçava o desvio para 15,6° mesmo em artes de desvio
+    // baixo (Cenoura ~10,9°, Guaraná Lata ~5,8°), e o "11" passava a
+    // inclinar bem mais que os centavos — o grupo quebrava. Sem rotação,
+    // os "uns" agora seguem as mesmas regras dos demais preços.
+    if (isRepeatedOnes && Math.abs(originalRotDeg) > 0.8) {
       rotateDeltaDeg = Math.abs(originalRotDeg) > 0.8 ? -originalRotDeg : 0;
       const skewAfterRot = originalSkewDeg - rotateDeltaDeg;
       targetSkewDeg = Math.min(17.5, Math.max(skewAfterRot, 15.6));
