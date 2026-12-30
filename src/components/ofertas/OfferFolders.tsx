@@ -3,6 +3,7 @@ import { isTauri } from '@tauri-apps/api/core';
 import { PosterView, type Poster } from '../editor/PosterView';
 import { hasInvertedPsdPriceParts, isVirtualBoxLayerId, repairInvertedPsdArtwork } from '../editor/importedRenderer';
 import { posterFromDocument } from '../../features/cartazes/presentation';
+import { isNativeDocument, NATIVE_PSD_EXPORT_REASON } from '../../features/cartazes/nativeArt';
 import { applyUnitPriceToProduct, effectiveHasBoxPrice, isBoxPriceSuppressedForDocument, productWithEffectiveBoxPrice, resolveEffectiveBoxPriceCents } from '../../features/cartazes/boxPrice';
 import { serialize } from '../../features/cartazes/serialization';
 import { findCartazesByF7, indexCartazes, type IndexedCartaz } from '../../features/cartazes/f7';
@@ -1418,6 +1419,11 @@ export function OfferFolders({
               } catch (e) {
                 errors.push(`PSD ${item.f7}: ${e instanceof Error ? e.message : String(e)}`);
               }
+            } else if (isNativeDocument(doc)) {
+              // Arte nativa (Etapa 2 do Incluir Arte, 2026-12-29): sem
+              // PSD vinculado, a exportação de PSD é bloqueada COM
+              // MOTIVO por item — o lote continua para os demais itens.
+              errors.push(`PSD ${item.f7}: ${NATIVE_PSD_EXPORT_REASON}`);
             } else {
               errors.push(`PSD ${item.f7}: PSD original não localizado ou camadas não mapeadas.`);
             }
@@ -2227,6 +2233,11 @@ export function OfferFolders({
     cartazPath?: string
   ) => {
     if (!doc) throw new Error('Nenhum cartaz selecionado para exportar.');
+    if (isNativeDocument(doc)) {
+      // Arte nativa (Etapa 2, 2026-12-29): motivo próprio, não o genérico
+      // de "PSD não localizado" — ela não tem PSD por identidade.
+      throw new Error(NATIVE_PSD_EXPORT_REASON);
+    }
     if (doc.layout.template !== 'imported-psd' || !doc.layout.artwork?.source?.sourcePath) {
       throw new Error('Este cartaz não possui arquivo PSD original vinculado.');
     }

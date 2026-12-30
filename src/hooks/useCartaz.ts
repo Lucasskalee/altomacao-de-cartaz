@@ -27,6 +27,7 @@ import {
   planSaveWrites,
   resolveSaveFlowKind,
 } from '../features/cartazes/saveFlow';
+import { isNativeDocument } from '../features/cartazes/nativeArt';
 import { digitsOnly } from '../features/cartazes/f7';
 import { resolveAutoSaveTargetPath } from '../features/cartazes/folders';
 import {
@@ -1107,6 +1108,13 @@ export function useCartaz(options?: UseCartazOptions) {
     openedFromPath: string
   ): Promise<{ doc: Cartaz; note?: string; repairedPath?: string }> => {
     if (!isTauri() || doc.layout.template !== 'imported-psd') return { doc };
+    // Arte NATIVA (Etapa 2 do Incluir Arte, 2026-12-29): NUNCA reparar —
+    // ela não tem vínculo com PSD e um PSD homônimo na biblioteca jamais
+    // pode ser associado a ela. A guarda é pelo marcador, explícita: nem
+    // a procura de candidato roda para um documento nativo. (Hoje o
+    // sourcePath nulo já curto-circuitaria logo abaixo; a guarda torna a
+    // regra estrutural, não um efeito colateral do campo vazio.)
+    if (isNativeDocument(doc)) return { doc };
     const sourcePath = doc.layout.artwork?.source?.sourcePath;
     if (!sourcePath || sourcePath.startsWith('/templates/')) return { doc };
     let exists: boolean | null = null;
@@ -1680,7 +1688,10 @@ export function useCartaz(options?: UseCartazOptions) {
       }
 
       const hasDerivedPsd = documentRef.current.layout.template === 'imported-psd';
-      const plan = planSaveWrites(flowKind, hasDerivedPsd);
+      // Arte nativa (Etapa 2, 2026-12-29): o plano força o fluxo de
+      // projeto e bloqueia a geração do PSD com motivo — ver saveFlow.ts.
+      const plan = planSaveWrites(flowKind, hasDerivedPsd, isNativeDocument(documentRef.current));
+      const nativePsdBlockedReason = plan.psdBlockedReason;
 
       // Se os arquivos do cartaz foram apagados fora do app com o cartaz aberto,
       // o caminho guardado aponta para arquivos inexistentes e o salvamento
@@ -1841,6 +1852,7 @@ export function useCartaz(options?: UseCartazOptions) {
           path: selected,
           document: d,
           autoSavedFolderName: autoRoute?.shouldRouteToFolder ? autoRoute.folderName : undefined,
+          ...(nativePsdBlockedReason ? { notice: nativePsdBlockedReason } : {}),
         };
       }
 
@@ -2359,7 +2371,12 @@ export function useCartaz(options?: UseCartazOptions) {
           }),
         };
       }
-      return { path: resolvedSelected, document: d, autoSavedFolderName };
+      return {
+        path: resolvedSelected,
+        document: d,
+        autoSavedFolderName,
+        ...(nativePsdBlockedReason ? { notice: nativePsdBlockedReason } : {}),
+      };
     },
     /**
      * Ação explícita "Converter formato…" (2026-12-12, plano D1–D7):

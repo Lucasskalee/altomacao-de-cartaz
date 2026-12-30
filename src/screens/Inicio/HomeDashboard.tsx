@@ -48,9 +48,8 @@ const HOME_CARDS: HomeCardSpec[] = [
     id: 'incluir-arte',
     label: 'Incluir Arte',
     description: 'Cria uma nova arte de cartaz a partir de uma referência.',
-    tooltip: 'Em construção/revisão: cria uma nova arte de cartaz a partir de uma referência.',
+    tooltip: 'Identifica o produto no catálogo DBF e escolhe a arte de referência para criar uma nova arte nativa.',
     accent: 'green',
-    inReview: true,
   },
   {
     id: 'importar-psd',

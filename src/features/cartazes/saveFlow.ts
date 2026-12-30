@@ -28,6 +28,7 @@
  * Este módulo é puro (sem React/Tauri) para que a regra seja testável de forma
  * permanente: quem decide O QUE cada fluxo grava é `planSaveWrites`.
  */
+import { NATIVE_SAVE_PSD_REASON } from './nativeArt';
 
 export type SaveFlowKind = 'psd' | 'project' | 'autosave';
 
@@ -56,6 +57,14 @@ export type SaveWritePlan = {
   /** Grava o documento .skcartaz no disco (como artefato do fluxo). */
   writeSkcartaz: boolean;
   /**
+   * Arte NATIVA (Etapa 2 do Incluir Arte, 2026-12-29): presente quando o
+   * fluxo pedido geraria um PSD e o documento é nativo — o PSD é
+   * BLOQUEADO e o motivo (pronto para exibir) é este. O salvamento em si
+   * NÃO é bloqueado: ele segue como fluxo de projeto (só o .skcartaz),
+   * que é o único artefato que uma arte nativa tem.
+   */
+  psdBlockedReason?: string;
+  /**
    * Atualiza o .skcartaz companheiro do destino SOMENTE se ele já existir
    * (correção 2026-12-23). Nunca cria um companion novo.
    */
@@ -82,8 +91,26 @@ export type SaveWritePlan = {
  * PSD/.skcartaz: o .skcartaz é a única forma de arquivo deles, então o fluxo
  * "psd" continua gravando o documento — a regra do par vale para os cartazes
  * derivados de PSD, que são os que geravam o arquivo irmão indesejado.
+ *
+ * `isNative` (Etapa 2 do Incluir Arte, 2026-12-29): documento NATIVO
+ * (marcador em nativeArt.ts) usa SEMPRE o fluxo de projeto — o único
+ * artefato dele é o .skcartaz. Se o fluxo pedido é o de PSD, o plano
+ * bloqueia a geração do PSD e carrega o motivo em `psdBlockedReason`
+ * para a interface exibir; o comportamento das artes vinculadas (e dos
+ * documentos clássicos) não muda em nada.
  */
-export function planSaveWrites(kind: SaveFlowKind, hasDerivedPsd: boolean): SaveWritePlan {
+export function planSaveWrites(kind: SaveFlowKind, hasDerivedPsd: boolean, isNative = false): SaveWritePlan {
+  if (isNative && kind === 'psd') {
+    return {
+      kind,
+      writePsd: false,
+      writeSkcartaz: true,
+      syncExistingCompanion: false,
+      createCompanionForNewPsd: false,
+      internalRecoverySnapshot: true,
+      psdBlockedReason: NATIVE_SAVE_PSD_REASON,
+    };
+  }
   switch (kind) {
     case 'autosave':
       return { kind, writePsd: false, writeSkcartaz: false, syncExistingCompanion: false, createCompanionForNewPsd: false, internalRecoverySnapshot: true };

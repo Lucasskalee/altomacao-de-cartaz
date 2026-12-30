@@ -130,7 +130,19 @@ export type Cartaz = {
   id: string;
   product: CartazProduct;
   layout: ClassicLayout | ImportedLayout;
-  metadata: { createdAt: string; updatedAt: string; [key: string]: unknown };
+  metadata: {
+    createdAt: string;
+    updatedAt: string;
+    /**
+     * Identidade da arte (Etapa 2 do Incluir Arte, 2026-12-29):
+     * 'native' = arte nativa, documento .skcartaz independente sem PSD
+     * vinculado (ver nativeArt.ts). Ausente = arte vinculada (legado).
+     * Mora em metadata de propósito: layout.artwork.kind é o
+     * discriminador do motor de renderização e não é tocado.
+     */
+    documentKind?: 'native';
+    [key: string]: unknown;
+  };
   [key: string]: unknown;
 };
 export type Entry = { path: string; name: string; folder: boolean; content?: string; error?: string; modifiedAt?: number };

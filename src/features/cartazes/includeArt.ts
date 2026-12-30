@@ -35,6 +35,14 @@
  *   novo (prévia e exportação leem `product.*`), como em qualquer arte
  *   importada editada no app.
  *
+ * Modo NATIVO (Etapa 2 do módulo, 2026-12-29 — `artKind: 'native'`):
+ * a mesma orquestração, o mesmo clone e o mesmo firewall de dados
+ * comerciais; muda só o nascimento: nenhuma fonte é copiada
+ * (`sourceCopy: null`), o documento ganha o marcador de arte nativa
+ * (nativeArt.ts) e `source.sourcePath` nasce `null`, com
+ * `fileName`/`sha256` preservados como proveniência. A arte nova é um
+ * `.skcartaz` independente desde o nascimento.
+ *
  * Fronteiras desta etapa (registradas, não improvisadas):
  * - F7 de destino que JÁ tem arte na biblioteca: a inclusão é BLOQUEADA
  *   com erro claro, antes de copiar ou gravar qualquer arquivo. Permitir
@@ -70,6 +78,18 @@ export type IncludeArtPlan = {
   destination: string;
 };
 
+/**
+ * Tipo da arte nova (Etapa 2, 2026-12-29):
+ * - 'linked' (padrão): arte VINCULADA — par PSD + companion, o
+ *   comportamento histórico (a fonte da referência é copiada e a arte
+ *   nova nasce com fonte própria);
+ * - 'native': arte NATIVA — documento `.skcartaz` independente, sem
+ *   criar, copiar ou depender de PSD (ver nativeArt.ts). Só se aplica a
+ *   referência de PSD importado; referência clássica já é documento
+ *   independente por natureza e produz o mesmo plano nos dois modos.
+ */
+export type IncludeArtKind = 'linked' | 'native';
+
 export type IncludeArtOptions = {
   /** Dados do produto de destino (F7 novo) — NUNCA os da referência. */
   targetProduct: CartazProduct;
@@ -77,6 +97,8 @@ export type IncludeArtOptions = {
   destinationSkPath: string;
   /** Formato da arte nova; ausente = o formato da referência (padrão do plano). */
   paper?: PaperFormat;
+  /** Tipo da arte nova; ausente = 'linked' (comportamento histórico). */
+  artKind?: IncludeArtKind;
 };
 
 /**
@@ -122,8 +144,13 @@ export function targetProductFromDbf(product: DbfProduct): CartazProduct {
 /** Plano puro do Incluir Arte: decide o documento e a cópia de fonte. */
 export function planIncludeArt(reference: Cartaz, options: IncludeArtOptions): IncludeArtPlan {
   // A base é a duplicação independente da Etapa 2: clone profundo com ID
-  // novo e, para PSD importado, a fonte reapontada para o destino.
-  const base = planLibraryDuplicate(reference, options.destinationSkPath);
+  // novo e, para PSD importado, a fonte reapontada para o destino. No
+  // modo NATIVO (Etapa 2 do módulo, 2026-12-29) é o MESMO plano com a
+  // opção native: sem cópia de fonte, sem vínculo operacional com o PSD
+  // e com o marcador de arte nativa — nenhum mecanismo novo de clone.
+  const base = planLibraryDuplicate(reference, options.destinationSkPath, {
+    native: options.artKind === 'native',
+  });
   const document = base.document;
   // Os dados comerciais são os do destino — nunca os da referência.
   document.product = buildIncludedProduct(reference, options.targetProduct);

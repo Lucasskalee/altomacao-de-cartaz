@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { Cartaz, ImportedTextRole } from '../../features/cartazes/types';
+import { isNativeDocument, NATIVE_EDIT_LINKED_REASON } from '../../features/cartazes/nativeArt';
 import { posterFromDocument } from '../../features/cartazes/presentation';
 import { prepareLinkedArtwork, suggestLinkedArtworkMapping, type EditablePsdTexts } from '../../features/psd/editLinkedArtwork';
 import { analyzePsd, type PsdAnalysis, type PsdTemplateRoleMap } from '../../features/psd/importer';
@@ -20,6 +21,10 @@ type Props = {
 };
 
 export function EditLinkedPsd({ document, close, save }: Props) {
+  // Arte nativa (Etapa 2 do Incluir Arte, 2026-12-29): não tem PSD
+  // vinculado — a preparação de textos pelo PSD é bloqueada com motivo
+  // e NENHUM PSD pode ser selecionado para "reconectar" a arte.
+  const native = isNativeDocument(document);
   const [analysis, setAnalysis] = useState<PsdAnalysis | null>(null);
   const [roles, setRoles] = useState<PsdTemplateRoleMap>({});
   const [texts, setTexts] = useState<EditablePsdTexts>({ category: '', title: '', complement: '', packaging: '' });
@@ -36,6 +41,10 @@ export function EditLinkedPsd({ document, close, save }: Props) {
   };
 
   useEffect(() => {
+    if (native) {
+      setError(NATIVE_EDIT_LINKED_REASON);
+      return;
+    }
     if (document.layout.template !== 'imported-psd') return;
     const path = document.layout.artwork.source.sourcePath;
     if (!path) {
@@ -124,7 +133,7 @@ export function EditLinkedPsd({ document, close, save }: Props) {
           <button type="button" className="subtle" disabled={busy} onClick={close}>Cancelar</button>
         </div>
         <p>PSD esperado: <strong>{originalArtwork?.source.fileName}</strong></p>
-        <button type="button" disabled={busy} onClick={() => void select()}>
+        <button type="button" disabled={busy || native} onClick={() => void select()}>
           {busy ? 'Abrindo PSD vinculado…' : 'Selecionar PSD manualmente'}
         </button>
         {analysis && (

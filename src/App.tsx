@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { PosterView, type Poster } from './components/editor/PosterView';
 import { EditorQuickSearch } from './components/editor/EditorQuickSearch';
 import { SaveHistoryPanel } from './components/editor/SaveHistoryPanel';
@@ -13,6 +13,7 @@ import type { Cartaz, Library as LibraryData } from './features/cartazes/types';
 import { F7Field } from './components/editor/F7Field';
 import { useF7Matches } from './hooks/useF7Matches';
 import { formatCentsBr, posterFromDocument } from './features/cartazes/presentation';
+import { isNativeDocument, NATIVE_PSD_EXPORT_REASON } from './features/cartazes/nativeArt';
 import { boxToggleModelAction, calculateBoxPriceCents, isBoxPriceSuppressedForDocument, normalizeBoxQuantity, productWithEffectiveBoxPrice, resolveEffectiveBoxPriceCents } from './features/cartazes/boxPrice';
 import { PriceImport } from './components/importacao/PriceImport';
 import { OfferFolders, type BatchEditItem } from './components/ofertas/OfferFolders';
@@ -152,7 +153,8 @@ import {
   DEFAULT_OPERATIONAL_SECURITY,
   type OperationalSecuritySettings,
 } from './screens/Configuracoes/SettingsModal';
-import { IncluirArteReview } from './screens/IncluirArte/IncluirArteReview';
+import { IncluirArteFlow } from './screens/IncluirArte/IncluirArteFlow';
+import { indexCartazes } from './features/cartazes/f7';
 import packageJson from '../package.json';
 
 export { useMarqueeSelection };
@@ -414,6 +416,10 @@ export default function App() {
   const isDemoMode = queryParams?.get('demo') === '1' || !isTauri();
   const [section, setSection] = useState(() => queryParams?.get('tab') || (typeof window !== 'undefined' ? 'home' : 'editor'));
   const [data, setData] = useState<LibraryData | null>(() => (isDemoMode ? getDemoLibrary() : null));
+  // Índice da biblioteca para a tela do módulo Incluir Arte (Etapa 3 do
+  // módulo): o mesmo `indexCartazes` que a Biblioteca monta a partir do
+  // mesmo snapshot `data`.
+  const libraryIndexed = useMemo(() => (data ? indexCartazes(data.entries) : []), [data]);
   const dataRef = useRef(data);
   dataRef.current = data;
   const [demoCampaigns] = useState<OfferCampaign[]>(() => (isDemoMode && data ? getDemoCampaigns(data) : []));
@@ -1990,6 +1996,14 @@ export default function App() {
     const compatibleV1 = opts?.compatibleV1 === true;
     const p = validPoster();
     const d = editor.current();
+    // Arte nativa (Etapa 2 do Incluir Arte, 2026-12-29): a exportação de
+    // PSD de artes nativas não é implementada nesta etapa — bloqueio
+    // explícito com motivo, antes de qualquer diálogo de destino. O
+    // exportador das artes vinculadas não é tocado.
+    if (isNativeDocument(d)) {
+      setMessage(NATIVE_PSD_EXPORT_REASON);
+      return;
+    }
     const artwork = d.layout.template === 'imported-psd' ? d.layout.artwork : undefined;
     const originalStorePsdPath =
       artwork?.source?.sourcePath && !isOfficialStarterPsdName(artwork.source.sourcePath)
@@ -2518,6 +2532,10 @@ export default function App() {
       if (!data) run(refresh);
       return;
     }
+    // A tela do Incluir Arte usa o índice da biblioteca (grade de
+    // referências): garante o snapshot carregado ao entrar, como nas
+    // demais seções que leem a biblioteca.
+    if (action === 'incluir-arte' && !data) run(refresh);
     setSection(action);
   };
 
@@ -2768,7 +2786,11 @@ export default function App() {
         onSelectAction={handleHomeAction}
       />
     ) : section === 'incluir-arte' ? (
-      <IncluirArteReview onBackHome={() => setSection('home')} />
+      <IncluirArteFlow
+        indexed={libraryIndexed}
+        libraryReady={data !== null}
+        onBackHome={() => setSection('home')}
+      />
     ) : (
     <div
       className={`sk-body-layout ${sidebarCollapsed ? 'sidebar-collapsed' : 'sidebar-expanded'}`}

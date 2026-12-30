@@ -40,6 +40,7 @@ import type { Cartaz } from './types';
 import { duplicate } from './serialization';
 import { deriveCompanionPaths } from './saveFlow';
 import { normalizeLibraryPath } from './storage';
+import { markDocumentAsNative } from './nativeArt';
 
 export type LibraryDuplicatePlan = {
   /** O documento da cópia: ID novo, clone profundo, fonte reapontada. */
@@ -52,9 +53,43 @@ export type LibraryDuplicatePlan = {
   sourceCopy: { from: string; to: string } | null;
 };
 
+export type LibraryDuplicateOptions = {
+  /**
+   * Modo NATIVO (Etapa 2 do Incluir Arte, 2026-12-29): a cópia nasce como
+   * arte nativa — documento `.skcartaz` independente, SEM cópia de fonte
+   * (`sourceCopy: null` sempre). Só se aplica a arte de PSD importado:
+   * o documento ganha o marcador de nativa (nativeArt.ts) e o vínculo
+   * operacional com o PSD é eliminado (`source.sourcePath: null`),
+   * preservando `fileName`/`sha256` como proveniência. Arte clássica já
+   * é um documento independente por natureza e fica fora da dicotomia
+   * vinculada × nativa: o modo não a altera.
+   */
+  native?: boolean;
+};
+
 /** Plano puro da duplicação: decide o documento e a cópia de fonte. */
-export function planLibraryDuplicate(source: Cartaz, destinationSkPath: string): LibraryDuplicatePlan {
+export function planLibraryDuplicate(
+  source: Cartaz,
+  destinationSkPath: string,
+  options?: LibraryDuplicateOptions
+): LibraryDuplicatePlan {
   const document = duplicate(source);
+  if (options?.native && document.layout.template === 'imported-psd') {
+    const artwork = document.layout.artwork;
+    if (artwork.source) {
+      document.layout = {
+        ...document.layout,
+        artwork: {
+          ...artwork,
+          // Proveniência preservada (fileName/sha256); vínculo operacional
+          // eliminado: nenhum PSD é criado, copiado ou apontado.
+          source: { fileName: artwork.source.fileName, sha256: artwork.source.sha256, sourcePath: null },
+        },
+      };
+    }
+    markDocumentAsNative(document);
+    return { document, sourceCopy: null };
+  }
   if (document.layout.template !== 'imported-psd') {
     return { document, sourceCopy: null };
   }

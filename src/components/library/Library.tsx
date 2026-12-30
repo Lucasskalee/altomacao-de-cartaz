@@ -3,6 +3,7 @@ import { isTauri } from '@tauri-apps/api/core';
 import type { Cartaz, Entry, Library as LibraryData } from '../../features/cartazes/types';
 import { duplicateLibraryEntry } from '../../features/cartazes/duplicateArt';
 import { includeArtFromReference } from '../../features/cartazes/includeArt';
+import { isNativeDocument } from '../../features/cartazes/nativeArt';
 import * as storage from '../../features/cartazes/storage';
 import { PosterView } from '../editor/PosterView';
 import { PosterThumbnail } from './PosterThumbnail';
@@ -560,6 +561,7 @@ export function Library({
         targetProduct: input.targetProduct,
         paper: input.paper,
         destinationSkPath: input.destinationSkPath,
+        artKind: input.artKind,
       },
       {
         openDocument: storage.openDocument,
@@ -573,7 +575,7 @@ export function Library({
     setIncludingArt(null);
     await refresh();
     onNotify?.(
-      `Arte incluída: "${result.document.product.name}" (F7 ${getF7(result.document.product.productCode) ?? ''}).`
+      `Arte incluída: "${result.document.product.name}" (F7 ${getF7(result.document.product.productCode) ?? ''})${isNativeDocument(result.document) ? ' — arte nativa, sem PSD' : ''}.`
     );
     await open(result.destination);
   };

@@ -7,8 +7,9 @@ import {
   type IndexedCartaz,
 } from '../../features/cartazes/f7';
 import { fileName, priceToCents } from '../../features/cartazes/validation';
-import { targetProductFromDbf } from '../../features/cartazes/includeArt';
+import { targetProductFromDbf, type IncludeArtKind } from '../../features/cartazes/includeArt';
 import { parseInWorker, selectDbf } from '../../features/importacao/service';
+import { searchDbfProducts } from '../../features/importacao/search';
 import type { DbfData } from '../../features/importacao/types';
 
 /**
@@ -28,6 +29,8 @@ export type IncludeArtSubmit = {
   targetProduct: CartazProduct;
   paper?: PaperFormat;
   destinationSkPath: string;
+  /** Tipo da arte nova (Etapa 2, 2026-12-29): 'linked' padrão; 'native' = só .skcartaz. */
+  artKind: IncludeArtKind;
 };
 
 type Props = {
@@ -69,6 +72,7 @@ export function IncludeArt({ indexed, initialReferencePath, folderPath, submit, 
   const [unit, setUnit] = useState('');
 
   const [paperChoice, setPaperChoice] = useState<PaperFormat | null>(null);
+  const [artKind, setArtKind] = useState<IncludeArtKind>('linked');
   const [fileNameField, setFileNameField] = useState('cartaz.skcartaz');
   const [fileNameTouched, setFileNameTouched] = useState(false);
 
@@ -92,19 +96,12 @@ export function IncludeArt({ indexed, initialReferencePath, folderPath, submit, 
     return filtered.slice(0, 40);
   }, [indexed, refQuery]);
 
-  const dbfResults = useMemo(() => {
-    if (!dbf) return [];
-    const term = dbfQuery.trim().toLocaleLowerCase('pt-BR');
-    return dbf.data.products
-      .filter(p => p.f7)
-      .filter(
-        p =>
-          !term ||
-          p.f7!.includes(term.replace(/[^0-9]/g, '')) ||
-          p.description.toLocaleLowerCase('pt-BR').includes(term)
-      )
-      .slice(0, 30);
-  }, [dbf, dbfQuery]);
+  // Mecanismo único de busca no catálogo (importacao/search.ts), o mesmo
+  // da tela do módulo Incluir Arte — Etapa 3 do módulo, 2026-12-29.
+  const dbfResults = useMemo(
+    () => (dbf ? searchDbfProducts(dbf.data.products, dbfQuery) : []),
+    [dbf, dbfQuery]
+  );
 
   const f7 = getF7(f7Text.trim());
   const conflicts = useMemo(
@@ -175,6 +172,7 @@ export function IncludeArt({ indexed, initialReferencePath, folderPath, submit, 
         targetProduct,
         paper: paperChoice ?? undefined,
         destinationSkPath: folderPath + separator + fileNameField.trim(),
+        artKind,
       });
       // Sucesso: a Library fecha o diálogo, atualiza e abre a arte nova.
     } catch (e) {
@@ -343,6 +341,40 @@ export function IncludeArt({ indexed, initialReferencePath, folderPath, submit, 
 
         {/* 3 · Formato e arquivo */}
         <h3 className="sk-lib-include-heading">3 · Formato e arquivo novo</h3>
+        {reference?.document.layout.template === 'imported-psd' ? (
+          <fieldset style={{ border: '1px solid #e2e8f0', borderRadius: 8, padding: '10px 12px', margin: '0 0 12px' }}>
+            <legend style={{ ...labelStyle, padding: '0 4px' }}>Tipo da arte nova</legend>
+            <label style={{ display: 'flex', gap: 8, alignItems: 'flex-start', fontSize: 12.5, color: '#334155', marginBottom: 8 }}>
+              <input
+                type="radio"
+                name="include-art-kind"
+                checked={artKind === 'linked'}
+                onChange={() => setArtKind('linked')}
+              />
+              <span>
+                <strong>Vinculada (PSD + documento)</strong> — copia o PSD da referência: a arte nova
+                tem fonte própria e exporta PSD como hoje.
+              </span>
+            </label>
+            <label style={{ display: 'flex', gap: 8, alignItems: 'flex-start', fontSize: 12.5, color: '#334155' }}>
+              <input
+                type="radio"
+                name="include-art-kind"
+                checked={artKind === 'native'}
+                onChange={() => setArtKind('native')}
+              />
+              <span>
+                <strong>Nativa (só documento .skcartaz)</strong> — não cria nem copia PSD: a arte vive
+                só do documento, independente da referência. Nesta etapa, arte nativa não exporta PSD.
+              </span>
+            </label>
+          </fieldset>
+        ) : reference ? (
+          <p style={{ ...hintStyle, margin: '0 0 12px' }}>
+            A referência escolhida é uma arte clássica — ela já é um documento independente,
+            sem PSD envolvido; o tipo acima só se aplica a artes de PSD importado.
+          </p>
+        ) : null}
         <div className="sk-lib-include-grid">
           <label style={labelStyle}>
             Formato
