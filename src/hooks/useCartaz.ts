@@ -2767,6 +2767,39 @@ export function useCartaz(options?: UseCartazOptions) {
       load(cloned, filePath, !filePath);
       return true;
     },
+    /**
+     * Etapa 4 do Incluir Arte (2026-12-31): grava o documento corrente
+     * num destino NOVO da biblioteca — é o "Salvar na Biblioteca" da
+     * inclusão. Usa a gravação de documento com `overwrite = false`:
+     * destino já existente é RECUSADO com erro, nunca sobrescrito em
+     * silêncio. Em caso de sucesso, o editor adota o destino como
+     * caminho do documento (dirty limpo) e devolve o documento gravado
+     * (com o preço do campo e a prévia atualizados, como no Salvar).
+     * Em caso de erro, nada muda no editor: o documento segue aberto e
+     * não salvo, para tentar de novo ou cancelar a inclusão.
+     */
+    async saveAsNewFile(destination: string): Promise<Cartaz> {
+      const d = current();
+      const updatedAt = new Date().toISOString();
+      d.metadata = { ...d.metadata, updatedAt };
+      // Mesma atualização de prévia do Salvar: a miniatura da biblioteca
+      // nasce com os textos/preço atuais do documento.
+      if (d.layout.template === 'imported-psd') {
+        const freshPreview = await renderCartazPreviewDataUrl(d, 420);
+        if (freshPreview) {
+          d.layout = {
+            ...d.layout,
+            artwork: {
+              ...d.layout.artwork,
+              originalPreview: freshPreview,
+            },
+          };
+        }
+      }
+      await storage.saveDocument(destination, d);
+      load(d, destination, false);
+      return d;
+    },
     async restoreVersion(snapshotDoc: Cartaz) {
       let currentDocSnapshot: Cartaz = documentRef.current;
       try {

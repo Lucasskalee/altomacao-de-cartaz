@@ -32,11 +32,16 @@ import { PosterThumbnail } from '../../components/library/PosterThumbnail';
  * - Revisão: mostra produto + referência escolhidos e declara que a
  *   criação da arte acontece na Etapa 4.
  *
- * NADA é gravado aqui: este componente não importa a orquestração
- * (`includeArtFromReference`), o plano (`planIncludeArt`) nem nenhuma
- * escrita de storage — selecionar, voltar e cancelar não criam, copiam
- * nem modificam arquivos. A integração com o Editor e o salvamento
- * definitivo são a Etapa 4.
+ * NADA é gravado aqui: este componente não importa a orquestração, o
+ * plano nem nenhuma escrita de storage — selecionar, voltar e cancelar
+ * não criam, copiam nem modificam arquivos.
+ *
+ * Etapa 4 (2026-12-31): com a prop `onCreateArt` ligada (é o App quem
+ * liga), a Revisão ganha a ação de criar — a tela apenas ENTREGA a
+ * seleção (produto + referência) para o App, que planeja a arte nativa,
+ * abre o Editor como "Nova arte" e grava somente no "Salvar na
+ * Biblioteca" de lá. Sem a prop (prévia/testes), a tela segue só de
+ * seleção, declarando que nada foi gravado.
  *
  * Regras de seleção:
  * - produto NUNCA é selecionado automaticamente: nem com um único
@@ -59,6 +64,16 @@ export type IncluirArteFlowProps = {
   indexed: IndexedCartaz[];
   /** A biblioteca já foi carregada nesta sessão? */
   libraryReady: boolean;
+  /**
+   * Etapa 4: ação de criar a arte a partir da seleção da Revisão.
+   * Quem recebe (o App) planeja a arte nativa e abre o Editor — esta
+   * tela não grava nada. Ausente = modo só-seleção (prévia/testes).
+   */
+  onCreateArt?: (selection: {
+    product: DbfProduct;
+    reference: IndexedCartaz;
+    unit: string;
+  }) => Promise<void>;
   /**
    * Somente prévia/testes: sessão DBF já carregada. No app, quem carrega
    * o catálogo é o botão da própria tela (serviços de importação).
@@ -131,6 +146,7 @@ export function IncluirArteFlow({
   onBackHome,
   indexed,
   libraryReady,
+  onCreateArt,
   initialDbf = null,
   initialProductF7 = null,
   initialReferencePath = null,
@@ -149,6 +165,13 @@ export function IncluirArteFlow({
   const [selectedF7, setSelectedF7] = useState<string | null>(initialProductF7);
   const [refQuery, setRefQuery] = useState('');
   const [referencePath, setReferencePath] = useState<string | null>(initialReferencePath);
+
+  // Etapa 4: estado da ação de criar (a gravação é do App/Editor).
+  const [createBusy, setCreateBusy] = useState(false);
+  const [createError, setCreateError] = useState('');
+  // A unidade não vem do catálogo: é informada na Revisão (sem ela o
+  // documento não é válido para gravar — o validador a exige).
+  const [unitText, setUnitText] = useState('');
 
   const selectedProduct = useMemo(
     () => dbf?.data.products.find(p => p.f7 !== null && p.f7 === selectedF7) ?? null,
@@ -192,6 +215,22 @@ export function IncluirArteFlow({
     }
   };
 
+  const handleCreate = async () => {
+    if (!onCreateArt || !selectedProduct || !reference || createBusy) return;
+    setCreateError('');
+    setCreateBusy(true);
+    try {
+      await onCreateArt({ product: selectedProduct, reference, unit: unitText });
+      // Sucesso: o App troca para o Editor (esta tela desmonta). Se o
+      // App não trocar de tela (ex.: descarte recusado), o busy limpa
+      // no finally e a Revisão segue disponível.
+    } catch (e) {
+      setCreateError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setCreateBusy(false);
+    }
+  };
+
   const stepIndex = STEP_LABELS.findIndex(item => item.id === step);
 
   return (
@@ -208,8 +247,19 @@ export function IncluirArteFlow({
         <p className="sk-incluir-sub">
           Cadastre um produto novo usando uma arte existente como referência de layout.
           Por este fluxo, a arte nova nasce <strong>nativa</strong> — um documento{' '}
-          <code>.skcartaz</code> independente, sem PSD. Nesta etapa você só identifica o
-          produto e escolhe a referência: <strong>nada é gravado</strong>.
+          <code>.skcartaz</code> independente, sem PSD.{' '}
+          {onCreateArt ? (
+            <>
+              Você identifica o produto e escolhe a referência; ao criar, a arte abre no
+              Editor como <strong>Nova arte</strong> e só é gravada quando você salvar na
+              Biblioteca.
+            </>
+          ) : (
+            <>
+              Nesta etapa você só identifica o produto e escolhe a referência:{' '}
+              <strong>nada é gravado</strong>.
+            </>
+          )}
         </p>
 
         <ol className="sk-incluir-steps" aria-label="Etapas do Incluir Arte">
@@ -495,23 +545,73 @@ export function IncluirArteFlow({
                 )}
               </div>
             </div>
-            <div className="sk-incluir-note">
-              Revisão concluída — e nada foi gravado. A criação da arte (abrir no Editor
-              com os dados do produto novo e salvar na Biblioteca como arte nativa)
-              acontece na <strong>Etapa 4</strong>. Até lá, esta seleção fica só na
-              memória desta tela.
-            </div>
-            <div className="sk-incluir-actions">
-              <button type="button" className="sk-incluir-btn" onClick={() => setStep('referencia')}>
-                Voltar
-              </button>
-              <button type="button" className="sk-incluir-btn" onClick={onBackHome}>
-                Cancelar
-              </button>
-              <button type="button" className="sk-incluir-btn sk-incluir-btn-green" onClick={onBackHome}>
-                Concluir e voltar ao Início
-              </button>
-            </div>
+            {onCreateArt ? (
+              <>
+                <div className="sk-incluir-selected">
+                  <h4>Unidade / gramagem do produto novo</h4>
+                  <p className="sk-incluir-hint">
+                    Não vem do catálogo — é o que sai no cartaz (ex.: 170G, KG, UN). Sem a
+                    unidade, a arte não pode ser gravada.
+                  </p>
+                  <input
+                    className="sk-incluir-input"
+                    placeholder="Ex.: 170G, KG, UN"
+                    value={unitText}
+                    onChange={e => setUnitText(e.target.value)}
+                    aria-label="Unidade ou gramagem do produto novo"
+                    maxLength={12}
+                  />
+                </div>
+                <div className="sk-incluir-note">
+                  Ao criar, a arte abre no Editor com os dados do produto novo como{' '}
+                  <strong>Nova arte (F7 {selectedProduct.f7})</strong>. Nada é gravado até
+                  você clicar em <strong>Salvar na Biblioteca</strong> no Editor — e
+                  cancelar a inclusão lá não grava nada.
+                </div>
+                {createError && <p className="sk-incluir-error">{createError}</p>}
+                <div className="sk-incluir-actions">
+                  <button
+                    type="button"
+                    className="sk-incluir-btn"
+                    onClick={() => setStep('referencia')}
+                    disabled={createBusy}
+                  >
+                    Voltar
+                  </button>
+                  <button type="button" className="sk-incluir-btn" onClick={onBackHome} disabled={createBusy}>
+                    Cancelar
+                  </button>
+                  <button
+                    type="button"
+                    className="sk-incluir-btn sk-incluir-btn-green"
+                    onClick={() => void handleCreate()}
+                    disabled={createBusy || !reference || !unitText.trim()}
+                  >
+                    {createBusy ? 'Criando…' : 'Criar arte e abrir no Editor'}
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="sk-incluir-note">
+                  Revisão concluída — e nada foi gravado. A criação da arte (abrir no Editor
+                  com os dados do produto novo e salvar na Biblioteca como arte nativa)
+                  acontece na <strong>Etapa 4</strong>. Até lá, esta seleção fica só na
+                  memória desta tela.
+                </div>
+                <div className="sk-incluir-actions">
+                  <button type="button" className="sk-incluir-btn" onClick={() => setStep('referencia')}>
+                    Voltar
+                  </button>
+                  <button type="button" className="sk-incluir-btn" onClick={onBackHome}>
+                    Cancelar
+                  </button>
+                  <button type="button" className="sk-incluir-btn sk-incluir-btn-green" onClick={onBackHome}>
+                    Concluir e voltar ao Início
+                  </button>
+                </div>
+              </>
+            )}
           </section>
         )}
       </div>

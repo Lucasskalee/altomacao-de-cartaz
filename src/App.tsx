@@ -101,7 +101,7 @@ import {
 } from './features/montagem/calibration';
 import type { MountingState, PrintableArea } from './features/montagem/types';
 import { fetchTemplateBuffer, isQuickEditNoAutoSaveModel } from './features/psd/templateService';
-import { chooseSave } from './features/cartazes/storage';
+import { chooseSave, openDocument as storageOpenDocument } from './features/cartazes/storage';
 import { openInPhotoshop, selectPsd } from './features/psd/service';
 import {
   buildSourceRelinkDialogRequest,
@@ -154,7 +154,13 @@ import {
   type OperationalSecuritySettings,
 } from './screens/Configuracoes/SettingsModal';
 import { IncluirArteFlow } from './screens/IncluirArte/IncluirArteFlow';
-import { indexCartazes } from './features/cartazes/f7';
+import { indexCartazes, type IndexedCartaz } from './features/cartazes/f7';
+import {
+  assertInclusionStart,
+  inclusionDestination,
+  planNativeInclusion,
+} from './features/cartazes/inclusionFlow';
+import type { DbfProduct } from './features/importacao/types';
 import packageJson from '../package.json';
 
 export { useMarqueeSelection };
@@ -426,6 +432,15 @@ export default function App() {
   const f7Matches = useF7Matches(editor.document.product.productCode, editor.path, data?.entries);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
+  // Etapa 4 do Incluir Arte (2026-12-31): inclusão pendente — a arte nova
+  // está aberta no Editor como "Nova arte" (em memória, sem arquivo) e só
+  // é gravada no destino planejado pelo "Salvar na Biblioteca" da faixa.
+  const [pendingInclusion, setPendingInclusion] = useState<{
+    destination: string;
+    f7: string;
+    productName: string;
+  } | null>(null);
+  const [inclusionBusy, setInclusionBusy] = useState(false);
   const [busy, setBusy] = useState(false);
   const locked = useRef(false);
   const [conductorQueue, setConductorQueue] = useState<ConductorQueueItem[]>([]);
@@ -1400,12 +1415,73 @@ export default function App() {
       }
       // Incremental in-memory update avoids re-scanning 3,000+ files from disk on every save.
       if (saved.path) setData(prev => upsertLibraryEntry(prev, saved.path as string, saved.document));
+      // Se havia uma inclusão pendente e o documento foi salvo por outro
+      // caminho (Salvar/Salvar Como/Salvar projeto), a arte está gravada:
+      // a faixa de inclusão se encerra junto.
+      if (pendingInclusion) setPendingInclusion(null);
       return true;
     }
     return false;
   };
   const performSaveRef = useRef(performSaveInternal);
   performSaveRef.current = performSaveInternal;
+
+  // --- Etapa 4 do Incluir Arte: criar, salvar na Biblioteca, cancelar ---
+  // Criar: valida a partida (F7 livre), lê a referência do disco, planeja
+  // a arte nativa pelo mecanismo único e abre o documento no Editor sem
+  // caminho — NADA é gravado. Erros sobem para a tela do fluxo exibir.
+  const handleCreateInclusion = async (selection: {
+    product: DbfProduct;
+    reference: IndexedCartaz;
+    unit: string;
+  }): Promise<void> => {
+    assertInclusionStart(selection.product, libraryIndexed, selection.unit);
+    const root = dataRef.current?.root ?? null;
+    if (!root) throw new Error('A biblioteca ainda não foi carregada.');
+    const referenceDoc = await storageOpenDocument(selection.reference.path);
+    const destination = inclusionDestination(root, selection.product.description, libraryIndexed);
+    const plan = planNativeInclusion(referenceDoc, selection.product, destination, selection.unit);
+    const opened = await editor.openSnapshot(plan.document, null);
+    if (!opened) return; // descarte do documento atual recusado: fica no fluxo
+    setPendingInclusion({
+      destination,
+      f7: selection.product.f7 ?? '',
+      productName: plan.document.product.name,
+    });
+    setSection('editor');
+  };
+
+  // Salvar na Biblioteca: grava no destino planejado (sem sobrescrever) e
+  // adota o caminho no Editor. Se falhar, a inclusão segue pendente para
+  // tentar de novo ou cancelar — nenhum arquivo parcial fica para trás.
+  const savePendingInclusion = async (): Promise<void> => {
+    if (!pendingInclusion || inclusionBusy) return;
+    setInclusionBusy(true);
+    setError('');
+    try {
+      const savedDoc = await editor.saveAsNewFile(pendingInclusion.destination);
+      setData(prev => upsertLibraryEntry(prev, pendingInclusion.destination, savedDoc));
+      setMessage(
+        `Arte criada na Biblioteca: "${savedDoc.product.name}" (F7 ${pendingInclusion.f7}) — arte nativa, sem PSD.`
+      );
+      setPendingInclusion(null);
+    } catch (ex) {
+      setError(ex instanceof Error ? ex.message : String(ex));
+    } finally {
+      setInclusionBusy(false);
+    }
+  };
+
+  // Cancelar a inclusão: descarta o documento em memória (com a confirmação
+  // de descarte do próprio app) e volta ao Início. Nada foi gravado.
+  const cancelPendingInclusion = async (): Promise<void> => {
+    if (!pendingInclusion || inclusionBusy) return;
+    if (await editor.newDocument()) {
+      setPendingInclusion(null);
+      setSection('home');
+      setMessage('Inclusão cancelada: nada foi gravado.');
+    }
+  };
 
   useEffect(() => {
     const saver = createDebouncedAsyncSaver({
@@ -2796,6 +2872,7 @@ export default function App() {
         indexed={libraryIndexed}
         libraryReady={data !== null}
         onBackHome={() => setSection('home')}
+        onCreateArt={handleCreateInclusion}
       />
     ) : (
     <div
@@ -3004,6 +3081,37 @@ export default function App() {
                 Encerrar
               </button>
             </div>
+          </div>
+        )}
+
+        {pendingInclusion && (
+          <div className="sk-inclusion-banner" role="status">
+            <span className="sk-inclusion-banner-text">
+              <strong>Nova arte</strong> — F7 {pendingInclusion.f7} · {pendingInclusion.productName}
+              <span className="sk-inclusion-banner-file">
+                {' '}
+                · será salva como {pendingInclusion.destination.split(/[\\/]/).pop()} na Biblioteca
+                (arte nativa, sem PSD) — ainda não foi gravada
+              </span>
+            </span>
+            <span className="sk-inclusion-banner-actions">
+              <button
+                type="button"
+                className="editor-btn subtle"
+                onClick={() => void cancelPendingInclusion()}
+                disabled={inclusionBusy}
+              >
+                Cancelar inclusão
+              </button>
+              <button
+                type="button"
+                className="editor-btn primary"
+                onClick={() => void savePendingInclusion()}
+                disabled={inclusionBusy}
+              >
+                {inclusionBusy ? 'Salvando…' : 'Salvar na Biblioteca'}
+              </button>
+            </span>
           </div>
         )}
 
