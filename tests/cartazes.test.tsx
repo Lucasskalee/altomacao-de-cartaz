@@ -20,6 +20,7 @@ import './artResponsibilities.test';
 import './includeArt.test';
 import './nativeArt.test';
 import './incluirArteFlow.test';
+import './strokeOverride.test';
 import './priceExpansion.test';
 import './formatConversion.test';
 import './expositorDriver.test';

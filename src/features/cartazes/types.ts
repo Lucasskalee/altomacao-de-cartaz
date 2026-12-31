@@ -35,6 +35,11 @@ export type ImportedPricePart = {
   verticalScale?: number;
   color: string; shadow?: { dx: number; dy: number; blur: number; color: string };
   stroke?: { size: number; color: string };
+  /** Tamanho do traçado definido no app, por cima do traçado do PSD:
+   * 0 = sem traçado; ausente = traçado original. Só modula um traçado
+   * existente (nunca cria um novo) e só vale para partes de texto do
+   * modelo (templateParts) — partes de preço não usam este campo. */
+  strokeSizeOverride?: number;
   adjustments?: PartAdjustment;
   label?: string;
   customText?: string;

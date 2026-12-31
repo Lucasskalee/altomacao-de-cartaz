@@ -1,5 +1,6 @@
 import type { ImportedArtwork, ImportedBoxRole, ImportedPricePart, ImportedRole, PartAdjustment } from '../../features/cartazes/types';
 import { computeTextLayoutAdjustment, type TextLayoutAdjustment } from '../../features/psd/textAdjustment';
+import { withEffectiveStrokes } from '../../features/cartazes/strokeOverride';
 import type { PreparedPosterRenderPlan } from './posterRenderPlan';
 import {
   BOX_DECIMAL_BASELINE_OFFSET,
@@ -2545,7 +2546,9 @@ export async function drawImported(
     ? { whole: preparedPlan.whole, fraction: preparedPlan.fraction }
     : sanitizePrice(price);
   const parts = preparedPlan?.normalizedPriceParts ?? normalizePsdPriceParts(artwork);
-  const templateParts = preparedPlan?.templateParts ?? artwork.templateParts ?? [];
+  // Override de traçado definido no app (strokeSizeOverride) aplicado só
+  // às partes de texto do modelo; sem override, é o array original.
+  const templateParts = withEffectiveStrokes(preparedPlan?.templateParts ?? artwork.templateParts ?? []);
   const rawExtraParts =
     artwork.posterModel === 'destaque'
       ? await resolveDestaqueExtraPartsAsync(artwork)

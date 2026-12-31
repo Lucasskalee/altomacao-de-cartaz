@@ -538,7 +538,9 @@ export function buildSuggestedSaveFileName(d: Cartaz): string {
 }
 
 function hasNonTransformOverride(part: ImportedPricePart): boolean {
-  return Boolean(part.customColor || part.hidden || part.customText !== undefined);
+  return Boolean(
+    part.customColor || part.hidden || part.customText !== undefined || part.strokeSizeOverride !== undefined
+  );
 }
 
 /**
@@ -571,7 +573,7 @@ export function applyPartAdjustmentToDocument(
       if (isIdentity) {
         const { adjustments: _removed, ...rest } = part;
         if (resetAll) {
-          const { customColor: _c, hidden: _h, ...cleanRest } = rest;
+          const { customColor: _c, hidden: _h, strokeSizeOverride: _s, ...cleanRest } = rest;
           return cleanRest;
         }
         return rest;
@@ -735,6 +737,10 @@ export type PartPropertyPatch = {
   customText?: string | null;
   customColor?: string | null;
   hidden?: boolean;
+  /** Override de traçado da parte de texto (ver strokeOverride.ts):
+   * número >= 0 define o tamanho (0 = sem traçado); null restaura o
+   * traçado original do PSD removendo o campo. */
+  strokeSizeOverride?: number | null;
 };
 
 /**
@@ -770,6 +776,17 @@ export function applyPartPropertyUpdateToDocument(
         next.hidden = true;
       } else {
         delete next.hidden;
+      }
+    }
+    if (patch.strokeSizeOverride !== undefined) {
+      if (patch.strokeSizeOverride === null) {
+        delete next.strokeSizeOverride;
+      } else if (
+        typeof patch.strokeSizeOverride === 'number' &&
+        Number.isFinite(patch.strokeSizeOverride) &&
+        patch.strokeSizeOverride >= 0
+      ) {
+        next.strokeSizeOverride = patch.strokeSizeOverride;
       }
     }
     return next;

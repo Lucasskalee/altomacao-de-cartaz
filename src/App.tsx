@@ -937,6 +937,12 @@ export default function App() {
     ? editableParts.filter(part => selectedPartKeys.includes(getPartKey(part)))
     : [];
   const selectedPart = selectedParts[0] ?? null;
+  // Parte de texto do modelo (título/categoria/complemento/embalagem) —
+  // é nela que vive o controle de traçado (strokeSizeOverride).
+  const selectedTemplatePart =
+    selectedPart && poster.artwork?.templateParts?.some(p => getPartKey(p) === selectedPartKey)
+      ? selectedPart
+      : null;
   const selectedPartAdj = selectedPart ? clampPartAdjustment(selectedPart.adjustments) : null;
   const lockedGroupParts =
     selectedPart && lockPriceGroup ? getLockedGroupParts(editableParts, selectedPart.role) : [];
@@ -4375,6 +4381,80 @@ export default function App() {
                             )}
                           </label>
                         )}
+
+                        {selectedTemplatePart?.stroke && (() => {
+                          const originalStrokeSize = selectedTemplatePart.stroke.size;
+                          const strokeOverride = selectedTemplatePart.strokeSizeOverride;
+                          const effectiveStrokeSize = strokeOverride ?? originalStrokeSize;
+                          const fmtPx = (n: number) => String(Math.round(n * 10) / 10).replace('.', ',');
+                          const strokePreset =
+                            strokeOverride === undefined
+                              ? 'original'
+                              : strokeOverride === 0
+                                ? 'none'
+                                : strokeOverride === originalStrokeSize / 2
+                                  ? 'half'
+                                  : 'custom';
+                          return (
+                            <label
+                              className="sk-nudge-field"
+                              title="Traçado (contorno) deste texto: o original do PSD fica guardado e pode ser restaurado"
+                            >
+                              <span>Traçado</span>
+                              <select
+                                className="editor-select"
+                                value={strokePreset}
+                                onChange={e => {
+                                  const v = e.target.value;
+                                  if (v === 'original') {
+                                    editor.updatePartProperty(selectedPartKey, { strokeSizeOverride: null });
+                                  } else if (v === 'none') {
+                                    editor.updatePartProperty(selectedPartKey, { strokeSizeOverride: 0 });
+                                  } else if (v === 'half') {
+                                    editor.updatePartProperty(selectedPartKey, {
+                                      strokeSizeOverride: originalStrokeSize / 2,
+                                    });
+                                  }
+                                }}
+                              >
+                                <option value="original">Original ({fmtPx(originalStrokeSize)} px)</option>
+                                <option value="half">Metade ({fmtPx(originalStrokeSize / 2)} px)</option>
+                                <option value="none">Sem traçado</option>
+                                {strokePreset === 'custom' && (
+                                  <option value="custom">{fmtPx(effectiveStrokeSize)} px (personalizado)</option>
+                                )}
+                              </select>
+                              <input
+                                type="number"
+                                className="editor-input sk-tabular"
+                                style={{ width: 62 }}
+                                min={0}
+                                max={20}
+                                step={0.5}
+                                value={effectiveStrokeSize}
+                                onChange={e => {
+                                  const v = Number(String(e.target.value).replace(',', '.'));
+                                  if (Number.isFinite(v) && v >= 0 && v <= 20) {
+                                    editor.updatePartProperty(selectedPartKey, { strokeSizeOverride: v });
+                                  }
+                                }}
+                                title="Tamanho do traçado em pixels (0 = sem traçado)"
+                              />
+                              {strokeOverride !== undefined && (
+                                <button
+                                  type="button"
+                                  className="editor-btn subtle"
+                                  onClick={() =>
+                                    editor.updatePartProperty(selectedPartKey, { strokeSizeOverride: null })
+                                  }
+                                  title="Restaurar traçado original do PSD"
+                                >
+                                  ↺
+                                </button>
+                              )}
+                            </label>
+                          );
+                        })()}
                         <button
                           type="button"
                           className={`editor-btn subtle sk-canvas-tool-btn ${selectedPart.hidden ? 'is-active' : ''}`}
